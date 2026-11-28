@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildSourceDirectory } from '../lib/source-directory.ts';
-import { filterSourceDirectoryRows } from '../lib/source-directory-view.ts';
+import {
+  filterSourceDirectoryRows,
+  selectSourceDirectoryScope,
+} from '../lib/source-directory-view.ts';
 
 function registration(id, name, allowed_hosts, active = true) {
   return { id, name, type: 'website', active, allowed_hosts };
@@ -194,4 +197,38 @@ test('groups source sites through the signal topic hierarchy and scopes the full
   assert.deepEqual(uncited.domainIds, ['uncited']);
   assert.deepEqual(uncited.references, []);
   assert.equal(uncited.latestDate, null);
+});
+
+test('cited, uncited and all scopes combine with domain filters and their evidence', () => {
+  const topics = [
+    { id: 'topic-ai', parentId: null, name: '人工智能' },
+    { id: 'topic-chips', parentId: null, name: '半导体' },
+  ];
+  const { rows } = buildSourceDirectory(
+    [registration('unused', '无引用', ['unused.org'])],
+    [
+      {
+        ...signal('cited', '2026-11-01', 'https://site.org/a'),
+        topicIds: ['topic-ai', 'topic-chips'],
+      },
+      signal('unclassified', '2026-11-02', 'https://site.org/b', 'https://other.org/c'),
+    ],
+    topics,
+  );
+  const cited = selectSourceDirectoryScope(rows, 'cited');
+  const uncited = selectSourceDirectoryScope(rows, 'uncited');
+  assert.equal(selectSourceDirectoryScope(rows, 'all'), rows);
+  assert.deepEqual(
+    cited.map(({ domain }) => domain),
+    ['site.org', 'other.org'],
+  );
+  assert.deepEqual(
+    uncited.map(({ domain }) => domain),
+    ['unused.org'],
+  );
+  const [ai] = filterSourceDirectoryRows(cited, 'topic-ai');
+  assert.equal(ai.domain, 'site.org');
+  assert.equal(ai.signalCount, 1);
+  assert.deepEqual(ai.references[0].urls, ['https://site.org/a']);
+  assert.deepEqual(filterSourceDirectoryRows(uncited, 'topic-ai'), []);
 });
