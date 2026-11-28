@@ -19,7 +19,23 @@ export default async function AdminSourceRegistryPage() {
           返回管理后台
         </Link>
       </nav>
-      <h1 className={styles.title}>信源</h1>
+      <header className={styles.header}>
+        <h1 className={styles.title}>信源目录</h1>
+        <details className={styles.registration}>
+          <summary>如何登记信源？</summary>
+          <p>
+            在仓库的{' '}
+            <a
+              href="https://github.com/hzense/tech-intelligence-hub/blob/main/data/seed/sources.yaml"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              data/seed/sources.yaml
+            </a>{' '}
+            中按现有条目格式登记信源。名录更新后，尚无公开信号引用的站点可在「已登记未引用」中查看。
+          </p>
+        </details>
+      </header>
       {directory ? (
         <AdminSourceDirectory directory={directory} />
       ) : (

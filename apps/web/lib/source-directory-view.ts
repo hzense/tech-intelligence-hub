@@ -1,5 +1,15 @@
 import type { SourceDirectoryReference, SourceDirectoryRow } from './source-directory.ts';
 
+export type SourceDirectoryScope = 'cited' | 'uncited' | 'all';
+
+export function selectSourceDirectoryScope(
+  rows: SourceDirectoryRow[],
+  scope: SourceDirectoryScope,
+) {
+  if (scope === 'all') return rows;
+  return rows.filter((row) => (scope === 'cited' ? row.signalCount > 0 : row.signalCount === 0));
+}
+
 export function summarizeSourceReferences(references: SourceDirectoryReference[]) {
   return {
     references,

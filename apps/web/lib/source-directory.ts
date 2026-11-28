@@ -24,6 +24,7 @@ export interface SourceDirectoryReference {
 
 export interface SourceDirectoryRow {
   domain: string;
+  displayName: string;
   registeredHosts: string[];
   domainIds: string[];
   registrations: SourceRegistration[];
@@ -61,7 +62,8 @@ function sourceArticle(value: string) {
     return null;
   const url = new URL(value);
   if (url.username || url.password) return null;
-  const domain = siteDomain(normalizeHost(url.hostname));
+  const hostname = normalizeHost(url.hostname);
+  const domain = siteDomain(hostname);
   if (!domain) return null;
 
   url.hash = '';
@@ -73,11 +75,12 @@ function sourceArticle(value: string) {
       return !/^(?:utm_.*|gclid|fbclid|msclkid)$/i.test(key);
     })
     .join('&');
-  return { domain, url: url.href };
+  return { domain, hostname, url: url.href };
 }
 
 interface SiteContents {
   registeredHosts: Set<string>;
+  citedHosts: Set<string>;
   registrations: Map<string, SourceRegistration>;
   references: Map<string, Omit<SourceDirectoryReference, 'urls'> & { urls: Set<string> }>;
 }
@@ -102,7 +105,12 @@ export function buildSourceDirectory(
   function siteFor(domain: string): SiteContents {
     let site = sites.get(domain);
     if (!site) {
-      site = { registeredHosts: new Set(), registrations: new Map(), references: new Map() };
+      site = {
+        registeredHosts: new Set(),
+        citedHosts: new Set(),
+        registrations: new Map(),
+        references: new Map(),
+      };
       sites.set(domain, site);
     }
     return site;
@@ -128,6 +136,7 @@ export function buildSourceDirectory(
       if (!article) continue;
       citedSignals.add(signal.id);
       const site = siteFor(article.domain);
+      site.citedHosts.add(article.hostname);
       let reference = site.references.get(signal.id);
       if (!reference) {
         reference = {
@@ -159,9 +168,20 @@ export function buildSourceDirectory(
         option.siteCount++;
       }
     }
+    const registeredHosts = [...site.registeredHosts].sort();
+    const sole = registrations.length === 1 ? registrations[0] : undefined;
+    // A shared root domain does not establish that sibling hosts belong to the registrant.
+    const displayName =
+      sole &&
+      [...site.citedHosts].every((host) =>
+        registeredHosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`)),
+      )
+        ? sole.name
+        : domain;
     return {
       domain,
-      registeredHosts: [...site.registeredHosts].sort(),
+      displayName,
+      registeredHosts,
       domainIds,
       registrations,
       ...summarizeSourceReferences(references),

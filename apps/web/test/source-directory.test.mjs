@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildSourceDirectory } from '../lib/source-directory.ts';
-import { filterSourceDirectoryRows } from '../lib/source-directory-view.ts';
+import {
+  filterSourceDirectoryRows,
+  selectSourceDirectoryScope,
+} from '../lib/source-directory-view.ts';
 
 function registration(id, name, allowed_hosts, active = true) {
   return { id, name, type: 'website', active, allowed_hosts };
@@ -55,6 +58,36 @@ test('groups registered hosts, private suffix tenants and cited-only sites witho
   assert.equal(inactive.registrations[0].active, false);
   assert.equal(inactive.urlCount, 0);
   assert.equal(inactive.latestDate, null);
+});
+
+test('uses a registrant name only while every cited host is within its registered hosts', () => {
+  const topics = [{ id: 'topic-ai', parentId: null, name: 'AI' }];
+  const { rows } = buildSourceDirectory(
+    [
+      registration('one', '已登记专栏', ['columns.shared.org']),
+      registration('two', '研究团队', ['Lab.Journal.Net.']),
+      registration('three', '技术研究所', ['science.org']),
+      registration('four', '通讯', ['digest.info']),
+    ],
+    [
+      {
+        ...signal('column', '2026-11-15', 'https://columns.shared.org/post'),
+        topicIds: ['topic-ai'],
+      },
+      signal('other', '2026-11-16', 'https://othercolumns.shared.org/post'),
+      signal('deep', '2026-11-17', 'https://news.lab.journal.net/post'),
+      signal('root', '2026-11-18', 'https://new.science.org/post'),
+    ],
+    topics,
+  );
+  assert.deepEqual(Object.fromEntries(rows.map((row) => [row.domain, row.displayName])), {
+    'shared.org': 'shared.org',
+    'journal.net': '研究团队',
+    'science.org': '技术研究所',
+    'digest.info': '通讯',
+  });
+  // Selecting only the registered subdomain's citation keeps the same site identity.
+  assert.equal(filterSourceDirectoryRows(rows, 'topic-ai')[0].displayName, 'shared.org');
 });
 
 test('tracks distinct signals and articles separately and preserves article query parameters', () => {
@@ -194,4 +227,38 @@ test('groups source sites through the signal topic hierarchy and scopes the full
   assert.deepEqual(uncited.domainIds, ['uncited']);
   assert.deepEqual(uncited.references, []);
   assert.equal(uncited.latestDate, null);
+});
+
+test('cited, uncited and all scopes combine with domain filters and their evidence', () => {
+  const topics = [
+    { id: 'topic-ai', parentId: null, name: '人工智能' },
+    { id: 'topic-chips', parentId: null, name: '半导体' },
+  ];
+  const { rows } = buildSourceDirectory(
+    [registration('unused', '无引用', ['unused.org'])],
+    [
+      {
+        ...signal('cited', '2026-11-01', 'https://site.org/a'),
+        topicIds: ['topic-ai', 'topic-chips'],
+      },
+      signal('unclassified', '2026-11-02', 'https://site.org/b', 'https://other.org/c'),
+    ],
+    topics,
+  );
+  const cited = selectSourceDirectoryScope(rows, 'cited');
+  const uncited = selectSourceDirectoryScope(rows, 'uncited');
+  assert.equal(selectSourceDirectoryScope(rows, 'all'), rows);
+  assert.deepEqual(
+    cited.map(({ domain }) => domain),
+    ['site.org', 'other.org'],
+  );
+  assert.deepEqual(
+    uncited.map(({ domain }) => domain),
+    ['unused.org'],
+  );
+  const [ai] = filterSourceDirectoryRows(cited, 'topic-ai');
+  assert.equal(ai.domain, 'site.org');
+  assert.equal(ai.signalCount, 1);
+  assert.deepEqual(ai.references[0].urls, ['https://site.org/a']);
+  assert.deepEqual(filterSourceDirectoryRows(uncited, 'topic-ai'), []);
 });
