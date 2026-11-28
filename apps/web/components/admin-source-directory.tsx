@@ -20,8 +20,7 @@ const scopes = [
   { key: 'all', label: '全部站点' },
 ] as const;
 const sortValues = {
-  domain: (row: SourceDirectoryRow) =>
-    row.registrations.length === 1 ? row.registrations[0]!.name : row.domain,
+  domain: (row: SourceDirectoryRow) => row.displayName,
   signals: (row: SourceDirectoryRow) => row.signalCount,
   urls: (row: SourceDirectoryRow) => row.urlCount,
   latest: (row: SourceDirectoryRow) => row.latestDate,

@@ -32,7 +32,7 @@ export default async function AdminSourceRegistryPage() {
             >
               data/seed/sources.yaml
             </a>{' '}
-            中添加名称、类型和主机。名录更新后，即使暂时没有公开信号引用，该站点也会显示在「已登记未引用」中。
+            中按现有条目格式登记信源。名录更新后，尚无公开信号引用的站点可在「已登记未引用」中查看。
           </p>
         </details>
       </header>

@@ -60,6 +60,36 @@ test('groups registered hosts, private suffix tenants and cited-only sites witho
   assert.equal(inactive.latestDate, null);
 });
 
+test('uses a registrant name only while every cited host is within its registered hosts', () => {
+  const topics = [{ id: 'topic-ai', parentId: null, name: 'AI' }];
+  const { rows } = buildSourceDirectory(
+    [
+      registration('one', '已登记专栏', ['columns.shared.org']),
+      registration('two', '研究团队', ['Lab.Journal.Net.']),
+      registration('three', '技术研究所', ['science.org']),
+      registration('four', '通讯', ['digest.info']),
+    ],
+    [
+      {
+        ...signal('column', '2026-11-15', 'https://columns.shared.org/post'),
+        topicIds: ['topic-ai'],
+      },
+      signal('other', '2026-11-16', 'https://othercolumns.shared.org/post'),
+      signal('deep', '2026-11-17', 'https://news.lab.journal.net/post'),
+      signal('root', '2026-11-18', 'https://new.science.org/post'),
+    ],
+    topics,
+  );
+  assert.deepEqual(Object.fromEntries(rows.map((row) => [row.domain, row.displayName])), {
+    'shared.org': 'shared.org',
+    'journal.net': '研究团队',
+    'science.org': '技术研究所',
+    'digest.info': '通讯',
+  });
+  // Selecting only the registered subdomain's citation keeps the same site identity.
+  assert.equal(filterSourceDirectoryRows(rows, 'topic-ai')[0].displayName, 'shared.org');
+});
+
 test('tracks distinct signals and articles separately and preserves article query parameters', () => {
   const canonical = 'https://news.example.org/story?id=a%20b';
   const first = signal(

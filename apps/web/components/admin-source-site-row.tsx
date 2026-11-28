@@ -17,8 +17,9 @@ export function AdminSourceSiteRow({
 }) {
   const [expanded, setExpanded] = useState(false);
   const detailId = useId();
-  const nameId = useId();
   const sole = row.registrations.length === 1 ? row.registrations[0] : undefined;
+  const identity =
+    row.displayName === row.domain ? row.domain : `${row.displayName}（${row.domain}）`;
   const labels = row.domainIds.map((id) => domainLabels.get(id) ?? id);
   const date = row.latestDate ? (
     <time dateTime={row.latestDate}>{row.latestDate}</time>
@@ -35,18 +36,16 @@ export function AdminSourceSiteRow({
             className={styles.toggle}
             aria-expanded={expanded}
             aria-controls={expanded ? detailId : undefined}
-            aria-label={`${expanded ? '收起' : '查看'} ${row.domain} 的详情`}
-            aria-describedby={sole && sole.name !== row.domain ? nameId : undefined}
+            aria-label={`${expanded ? '收起' : '查看'} ${identity} 的详情`}
             onClick={() => setExpanded((value) => !value)}
           >
             <span className={styles.chevron} aria-hidden="true" />
             <span className={styles.identity}>
-              <span className={styles.name} id={nameId}>
-                {sole?.name ?? row.domain}
-              </span>
+              <span className={styles.name}>{row.displayName}</span>
               {sole && (sole.name !== row.domain || !sole.active) && (
                 <span className={styles.metadata}>
-                  {sole.name !== row.domain && row.domain}
+                  {row.displayName !== row.domain && row.domain}
+                  {row.displayName !== sole.name && <span>登记名称：{sole.name}</span>}
                   {!sole.active && <span>已停用</span>}
                 </span>
               )}

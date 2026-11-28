@@ -31,6 +31,16 @@ test(
             signals.push({ id, title: id, date: '2026-11-17', topicIds: [], sources: [{ url: 'https://' + id + '.org/article' }] });
           }
         }
+        if (new URLSearchParams(location.search).has('identity')) {
+          registry.push(
+            { id: 'matched', name: 'Bravo', type: 'news_media', active: true, allowed_hosts: ['lab.z-team.net'] },
+            { id: 'sibling', name: 'Zulu', type: 'newsletter', active: true, allowed_hosts: ['newsletter.a-cited.org'] },
+          );
+          signals.push(
+            { id: 'matched-signal', title: '研究进展', date: '2026-11-21', topicIds: [], sources: [{ url: 'https://us.lab.z-team.net/a' }] },
+            { id: 'sibling-signal', title: '独立专栏', date: '2026-11-21', topicIds: [], sources: [{ url: 'https://other.a-cited.org/b' }] },
+          );
+        }
         const topics = [
           { id: 'topic-artificial-intelligence', name: '人工智能', parentId: null },
           { id: 'topic-language-models', name: '语言模型', parentId: 'topic-artificial-intelligence' },
@@ -184,9 +194,12 @@ test(
         await expect(table.getByRole('columnheader', { name: '登记主机' })).toBeVisible();
         await expect(table.getByRole('columnheader', { name: '信源类型' })).toBeVisible();
         await expect(table.getByRole('columnheader', { name: '关联信号数' })).toBeHidden();
-        await details('weekly.net').click();
-        await expect(details('weekly.net', true)).toHaveAttribute('aria-expanded', 'true');
-        await details('weekly.net', true).click();
+        await details('每周通讯（weekly.net）').click();
+        await expect(details('每周通讯（weekly.net）', true)).toHaveAttribute(
+          'aria-expanded',
+          'true',
+        );
+        await details('每周通讯（weekly.net）', true).click();
         await reset.click();
         await expect(uncited).toHaveAttribute('aria-pressed', 'true');
         await expect(search).toHaveValue('');
@@ -214,12 +227,26 @@ test(
         await uncited.click();
         await expect(mobileField).toBeHidden();
         await expect(registration).toBeHidden();
-        await expect(details('weekly.net')).toBeVisible();
+        await expect(details('每周通讯（weekly.net）')).toBeVisible();
         await mobileSort.selectOption('domain-asc');
         await all.click();
         await expect(mobileField).toHaveValue('all');
         await expect(mobileSort).toHaveValue('domain-asc');
         await expect(shownDetails).toHaveCount(3);
+      },
+    );
+
+    await t.test(
+      'site names, keyboard controls and sorting distinguish registration from a sibling host citation',
+      async () => {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.goto('http://127.0.0.1/?identity');
+        await table.getByRole('button', { name: '信源', exact: true }).click();
+        await expectSites(['a-cited.org', 'z-team.net', 'press.com', 'research.org']);
+        await expect(details('a-cited.org')).toContainText('登记名称：Zulu');
+        await expect(details('Bravo（z-team.net）')).toContainText('Bravo');
+        await details('Bravo（z-team.net）').press('Enter');
+        await expect(details('Bravo（z-team.net）', true)).toHaveAttribute('aria-expanded', 'true');
       },
     );
 
