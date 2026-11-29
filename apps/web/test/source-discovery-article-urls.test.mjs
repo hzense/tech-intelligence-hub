@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDiscoveryResponse, discoveryRules } from '../lib/source-discovery-core.ts';
+import { discoveryRules } from '@hzense/content/source-discovery-skill';
+import { parseDiscoveryResponse } from '../lib/source-discovery-core.ts';
 import { discoveryJsonSchema } from '../lib/source-discovery-output.ts';
 import { isExplicitNonArticleUrl } from '../lib/source-discovery-url-kind.ts';
 import { discoveryValidationItems } from '../lib/source-discovery-diagnostics.ts';

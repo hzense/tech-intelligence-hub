@@ -1,3 +1,5 @@
+import { discoveryRules } from '@hzense/content/source-discovery-skill';
+import type { DiscoverySourceHint } from './source-discovery-hints.ts';
 import type { GenerationAccess } from './signal-generation-core.ts';
 import { generationCost } from './signal-generation-core.ts';
 import type { AutomationConfig } from '../../../packages/database/src/automation-contract.mjs';
@@ -24,7 +26,6 @@ import {
 import {
   discoveryOutputTokens,
   discoverySearchLimit,
-  discoveryRules,
   discoveryWindow,
   parseDiscoveryResponse,
 } from './source-discovery-core.ts';
@@ -91,6 +92,7 @@ export function createDiscoveryInvoker(
     config: AutomationConfig;
     now: Date | string;
     topics: { id: string; name: string }[];
+    registeredSources: readonly DiscoverySourceHint[];
     knownUrls: string[];
     publicKnownUrls?: string[];
     allowedHosts: readonly string[];
@@ -116,26 +118,22 @@ export function createDiscoveryInvoker(
         dependencies,
       );
       const window = discoveryWindow(input.config, input.now);
+      const searchInput = {
+        topics: input.topics,
+        keywords: input.config.discovery.keywords,
+        ...window,
+        maxSources: input.config.discovery.maxSources,
+        searchPlan: createDiscoverySearchPlan(
+          input.topics,
+          input.now,
+          profile.stages.analyze.model_id,
+        ),
+        excludedSourceUrls: publicDiscoveryExclusions(input.publicKnownUrls ?? []),
+      };
+      const userMessage = { role: 'user', content: JSON.stringify(searchInput) };
       const request = {
         model: profile.stages.analyze.model_id,
-        messages: [
-          { role: 'system', content: discoveryRules },
-          {
-            role: 'user',
-            content: JSON.stringify({
-              topics: input.topics,
-              keywords: input.config.discovery.keywords,
-              ...window,
-              maxSources: input.config.discovery.maxSources,
-              searchPlan: createDiscoverySearchPlan(
-                input.topics,
-                input.now,
-                profile.stages.analyze.model_id,
-              ),
-              excludedSourceUrls: publicDiscoveryExclusions(input.publicKnownUrls ?? []),
-            }),
-          },
-        ],
+        messages: [{ role: 'system', content: discoveryRules }, userMessage],
         tools: [
           {
             type: 'openrouter:web_search',
@@ -176,9 +174,23 @@ export function createDiscoveryInvoker(
         ['tools', 'structured'],
         { inputTokens: discoveryInputTokens, outputTokens: discoveryOutputTokens },
       );
-      const serializedRequest = JSON.stringify({ ...request, ...options });
+      const routedRequest = { ...request, ...options };
+      let serializedRequest = JSON.stringify(routedRequest);
       if (Buffer.byteLength(serializedRequest, 'utf8') > discoveryRequestByteLimit)
         throw new Error('discovery_input_too_large');
+      // Fit optional hints into the final wire envelope without displacing the search plan or exclusions.
+      const hints = input.registeredSources;
+      for (let count = hints.length; count > 0; count--) {
+        userMessage.content = JSON.stringify({
+          ...searchInput,
+          registeredSources: hints.slice(0, count),
+        });
+        const candidate = JSON.stringify(routedRequest);
+        if (Buffer.byteLength(candidate, 'utf8') <= discoveryRequestByteLimit) {
+          serializedRequest = candidate;
+          break;
+        }
+      }
       await input.beforeCall();
       called = true;
       // Raw compatible transport is intentional: SDK tool conversion must not strip the

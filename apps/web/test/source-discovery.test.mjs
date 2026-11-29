@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { discoveryRules } from '@hzense/content/source-discovery-skill';
 import { normalizeAutomationConfig } from '../../../packages/database/src/automation-contract.mjs';
 import {
   discoveryWindow,
@@ -464,6 +466,7 @@ function harness(response = envelope(), parameters = discoveryParameters, model 
         config,
         now: window.windowEnd,
         topics: [{ id: 'topic-ai', name: '人工智能' }],
+        registeredSources: [],
         knownUrls: [],
         allowedHosts: ['openrouter.ai'],
         beforeCall: async () => {
@@ -507,6 +510,7 @@ test('provider uses one bounded server-tool request with no credential or reason
   assert.equal(body.tools[0].parameters.max_total_results, 24);
   assert.equal(body.provider.require_parameters, true);
   assert.equal(body.max_tokens, 4096);
+  assert.equal(body.messages[0].content, discoveryRules);
   assert.equal(body.tools.length, 1);
   assert.equal(body.reasoning.exclude, true);
   assert.equal(
@@ -516,6 +520,40 @@ test('provider uses one bounded server-tool request with no credential or reason
   assert.equal(JSON.stringify(result).includes(access.apiKey), false);
   assert.equal(result.costMicrousd, 25000);
   assert.equal(result.costSource, 'provider');
+});
+test('registered sources guide discovery while a cited original from another site remains eligible', async () => {
+  const openWebArticle = article('https://independent.org/research/paper');
+  const listedArticle = article('https://lab.org/news/announcement');
+  const h = harness(envelope([listedArticle, openWebArticle], [openWebArticle.url]));
+  const registeredSources = [{ name: 'Research lab', hosts: ['lab.org'] }];
+  const { result } = await h.run({ registeredSources });
+  const request = JSON.parse(h.calls.find((call) => call.method === 'POST').body);
+  assert.deepEqual(JSON.parse(request.messages[1].content).registeredSources, registeredSources);
+  assert.deepEqual(result.articles, [openWebArticle]);
+  assert.equal(result.rejected, 1, 'registration cannot replace the search citation');
+});
+test('fits ranked source hints into the serialized byte budget without dropping existing public exclusions', async () => {
+  const publicKnownUrls = Array.from(
+    { length: 40 },
+    (_, i) => 'https://public.org/' + 'a'.repeat(77) + i,
+  );
+  const registeredSources = Array.from({ length: 12 }, (_, i) => ({
+    name: '来源'.repeat(170) + i,
+    hosts: ['registry' + i + '.org'],
+  }));
+  const h = harness();
+  await h.run({ registeredSources, publicKnownUrls });
+  const sent = h.calls.find((call) => call.method === 'POST').body;
+  const user = JSON.parse(JSON.parse(sent).messages[1].content);
+  assert.ok(Buffer.byteLength(sent) <= 16_000);
+  assert.deepEqual(user.excludedSourceUrls, publicKnownUrls);
+  assert.ok(
+    user.registeredSources.length > 0 && user.registeredSources.length < registeredSources.length,
+  );
+  assert.deepEqual(
+    user.registeredSources,
+    registeredSources.slice(0, user.registeredSources.length),
+  );
 });
 test('requests cover every topic and expose only explicitly public exclusions; private history still deduplicates locally', async () => {
   const privateUrl = 'https://example.com/private-unpublished-source';
