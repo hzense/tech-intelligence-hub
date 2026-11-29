@@ -6,10 +6,14 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./dist/src/index.js"
+    },
+    "./source-discovery-skill": {
+      "types": "./src/source-discovery-skill.d.ts",
+      "default": "./dist/source-discovery-skill.js"
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/build-source-discovery-skill.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "lint": "eslint src test",

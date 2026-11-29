@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { URL } from 'node:url';
+import { URL, fileURLToPath } from 'node:url';
 import { Buffer } from 'node:buffer';
 import { build } from 'esbuild';
 
@@ -24,10 +24,11 @@ test('discovery server persists safe receipts without replaying a paid search', 
   );
   const mocks = {
     'server-only': '',
-    '@hzense/content': 'export async function loadTaxonomy(){return {topics:[]}}',
     './admin-ai': 'export async function aiStageAccess(){return {}}',
-    '../seed-runtime':
-      "export async function getSignalEntries(){return [{public_sources:[{url:'https://example.com/published'}]}]}",
+    '../seed-runtime': `
+      export async function getSignalEntries(){return globalThis.__discoveryServer.signals}
+      export async function getSourceRegistryAndTaxonomy(){return globalThis.__discoveryServer.registry}
+    `,
     '../source-discovery-core':
       'export function discoveryTopics(){return globalThis.__discoveryServer.selectedTopics}',
     '../source-discovery-topics': await readFile(
@@ -89,6 +90,7 @@ test('discovery server persists safe receipts without replaying a paid search', 
       export function discoveryEstimate(){return globalThis.__discoveryServer.estimate}
       export async function invokeSourceDiscovery(input){
         const f=globalThis.__discoveryServer;f.invocations++;f.knownUrls=input.knownUrls;f.publicKnownUrls=input.publicKnownUrls;
+        f.registeredSources=input.registeredSources;
         if(f.preCallError){
           if(f.concurrentWinner)Object.assign(f.run,{phase:'discovering',reserved_microusd:2500000});
           throw new DiscoveryFailure(f.preCallError);
@@ -101,7 +103,11 @@ test('discovery server persists safe receipts without replaying a paid search', 
     `,
   };
   const fixture = await build({
-    stdin: { contents: source, loader: 'ts' },
+    stdin: {
+      contents: source,
+      loader: 'ts',
+      resolveDir: fileURLToPath(new URL('../lib/server/', import.meta.url)),
+    },
     bundle: true,
     write: false,
     format: 'esm',
@@ -134,6 +140,26 @@ test('discovery server persists safe receipts without replaying a paid search', 
       dailyUsed: 0,
       selectedTopics: [{ id: 'topic-ai', name: '人工智能' }],
       publishableTopics: [{ id: 'topic-ai', title: '人工智能' }],
+      signals: [
+        {
+          id: 'published',
+          topics: ['topic-ai'],
+          public_sources: [{ url: 'https://example.com/published' }],
+        },
+      ],
+      registry: {
+        taxonomy: { topics: [{ id: 'topic-ai', parentId: null, name: '人工智能' }] },
+        sources: [
+          {
+            id: 'source-research',
+            name: 'Research',
+            active: true,
+            allowed_hosts: ['example.com'],
+            type: 'research_lab',
+            trust_score: 90,
+          },
+        ],
+      },
       updates: [],
       updateErrors: [],
       receipt: {
@@ -164,7 +190,7 @@ test('discovery server persists safe receipts without replaying a paid search', 
         reserved_microusd: 1250000,
         result: null,
         snapshot: {
-          discovery: { maxSources: 5 },
+          discovery: { maxSources: 5, keywords: [] },
           profileId: 'profile',
           profileRevision: 1,
           topicIds: [],
@@ -497,6 +523,7 @@ test('discovery server persists safe receipts without replaying a paid search', 
           'https://example.com/published',
         ]);
         assert.deepEqual(f.publicKnownUrls, ['https://example.com/published']);
+        assert.deepEqual(f.registeredSources, [{ name: 'Research', hosts: ['example.com'] }]);
         await assert.rejects(discoverSources('owner', f.run.id), /stale_attempt/);
         assert.equal(f.paidCalls, 1);
       },

@@ -1,9 +1,8 @@
 import 'server-only';
-import { resolve } from 'node:path';
-import { loadTaxonomy } from '@hzense/content';
 import { aiStageAccess } from './admin-ai';
-import { getSignalEntries } from '../seed-runtime';
+import { getSignalEntries, getSourceRegistryAndTaxonomy } from '../seed-runtime';
 import { discoveryTopics } from '../source-discovery-core';
+import { selectDiscoverySourceHints } from '../source-discovery-hints';
 import { unavailableDiscoveryTopics } from '../source-discovery-topics';
 import { editorialTopicOptions } from './editorial-topics';
 import { readAiBackendConfiguration } from '../admin-ai-core';
@@ -30,13 +29,14 @@ export async function discoverSources(owner: string, id: string): Promise<string
   let missingTopics: Array<{ id: string; name: string }> = [];
   let receipt: Awaited<ReturnType<typeof invokeSourceDiscovery>> | undefined;
   try {
-    const [access, taxonomy, signals, previousUrls, publishableTopics] = await Promise.all([
-      aiStageAccess(config.profileId!, config.profileRevision!, 'analyze', true),
-      loadTaxonomy(resolve(process.cwd(), '../../data/taxonomy/taxonomy.yaml')),
-      getSignalEntries(),
-      store.readCollectedSourceUrls({ pool: automationPool, owner }),
-      editorialTopicOptions(),
-    ]);
+    const [access, { sources, taxonomy }, signals, previousUrls, publishableTopics] =
+      await Promise.all([
+        aiStageAccess(config.profileId!, config.profileRevision!, 'analyze', true),
+        getSourceRegistryAndTaxonomy(),
+        getSignalEntries(),
+        store.readCollectedSourceUrls({ pool: automationPool, owner }),
+        editorialTopicOptions(),
+      ]);
     const selected = discoveryTopics(config.topicIds, taxonomy.topics);
     // Do not pay to discover a domain that generation/publication cannot classify.
     // Keep the complete requested scope; a stale database projection must be synced,
@@ -50,6 +50,14 @@ export async function discoverSources(owner: string, id: string): Promise<string
       config,
       now: run.created_at,
       topics: selected,
+      registeredSources: selectDiscoverySourceHints(
+        sources,
+        selected,
+        taxonomy.topics,
+        config.discovery.keywords,
+        run.created_at,
+        signals,
+      ),
       publicKnownUrls: signals.flatMap((s) => (s.public_sources ?? []).map((source) => source.url)),
       knownUrls: [
         ...previousUrls,
