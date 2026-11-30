@@ -1349,6 +1349,43 @@ test('a generic shared subject without an event action is not enough to group tw
   assert.deepEqual(parseDiscoveryResponse(envelope(rows), config, window, []).articles, rows);
 });
 
+const companyBulletins = ['https://alpha.org/news/results', 'https://beta.org/news/results'].map(
+  (url) => ({ ...article(url), title: '公司正式发布第三季度经营业绩公告' }),
+);
+test('two companies can publish separate quarterly results under the same generic headline', () => {
+  assert.deepEqual(
+    parseDiscoveryResponse(envelope(companyBulletins), config, window, []).articles,
+    companyBulletins,
+  );
+});
+
+test('a known announcement does not suppress another company with the same generic headline', () => {
+  assert.deepEqual(
+    parseDiscoveryResponse(
+      envelope(companyBulletins),
+      config,
+      window,
+      [companyBulletins[0].url],
+      [{ ...companyBulletins[0], organizations: ['甲集团'] }],
+    ).articles,
+    [companyBulletins[1]],
+  );
+});
+
+test('a named organization in the headline can identify reprints without a model number', () => {
+  const reports = companyBulletins.map((row) => ({
+    ...row,
+    title: '甲集团正式发布第三季度经营业绩公告',
+  }));
+  const knownEntities = [
+    { title: '此前公告', publishedAt: '2026-01-01', organizations: ['甲集团'] },
+  ];
+  assert.deepEqual(
+    parseDiscoveryResponse(envelope(reports), config, window, [], knownEntities).articles,
+    [{ ...reports[0], alternatives: [reports[1]] }],
+  );
+});
+
 test('an independently cited fallback from a grouped report remains available', () => {
   const title = 'Acme releases the Aurora X2 inference model';
   const primary = { ...article('https://lab.org/release'), title };

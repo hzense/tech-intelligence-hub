@@ -24,6 +24,7 @@ import {
   type DiscoveryDiagnostics,
 } from './source-discovery-diagnostics.ts';
 import {
+  type DiscoveryKnownEvent,
   discoveryOutputTokens,
   discoverySearchLimit,
   discoveryWindow,
@@ -100,7 +101,7 @@ export function createDiscoveryInvoker(
     registeredSources: readonly DiscoverySourceHint[];
     knownUrls: string[];
     publicKnownUrls?: string[];
-    knownEvents?: { title: string; publishedAt: string }[];
+    knownEvents?: readonly DiscoveryKnownEvent[];
     allowedHosts: readonly string[];
     beforeCall(receipt: DiscoveryRequestReceipt): Promise<void>;
   }) => {

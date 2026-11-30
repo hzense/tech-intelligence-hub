@@ -56,6 +56,39 @@ test('lightweight summary matches the detailed authority and does not grow with 
   assert.doesNotMatch(payload, /公开记录|实验室|example\.org|event-\d|signalIndex|signalIds/);
 });
 
+test('legacy radar resets open detail when a resource or previous period changes without revising visible signals', () => {
+  const records = Array.from({ length: 10 }, (_, i) => ({ ...fixture(i), entities: ['alice'] }));
+  const entities = [{ id: 'alice', name: 'Alice', type: 'person' }];
+  const detail = (rows, after) =>
+    radarDetail(
+      buildSignalRadar(rows, topics, { now, entities }),
+      defaultRadarRange,
+      'chips',
+      after,
+    );
+  const first = detail(records);
+  assert.ok(first.next);
+  assert.deepEqual(
+    first.hotspot.resources.map((resource) => resource.name),
+    ['Alice'],
+  );
+  assert.equal(detail(records, first.next).append, true);
+
+  const corrected = detail(
+    records.map((row) => ({ ...row, entities: [] })),
+    first.next,
+  );
+  assert.notEqual(corrected.revision, first.revision);
+  assert.deepEqual(corrected.hotspot.resources, []);
+  assert.deepEqual(corrected.signals, first.signals);
+
+  const prior = { ...fixture(20), occurred_at: '2026-10-12T09:00:00.000Z' };
+  const historical = detail([...records, prior], first.next);
+  assert.notEqual(historical.revision, first.revision);
+  assert.equal(historical.hotspot.previousCount, 1);
+  assert.deepEqual(historical.signals, first.signals);
+});
+
 test('bounded detail pages discard stale continuations after withdrawal and never expose removed evidence', () => {
   const records = Array.from({ length: 20 }, (_, i) => fixture(i));
   const model = (rows) => buildRadarOverview(rows, topics, now).model;

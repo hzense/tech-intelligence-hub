@@ -63,6 +63,7 @@ export async function discoverSources(owner: string, id: string): Promise<string
       knownEvents: signals.map((signal) => ({
         title: signal.title,
         publishedAt: signal.occurred_at.slice(0, 10),
+        organizations: (signal.public_organizations ?? []).map(({ name }) => name),
       })),
       publicKnownUrls: signals.flatMap((s) => (s.public_sources ?? []).map((source) => source.url)),
       knownUrls: [

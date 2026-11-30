@@ -24,6 +24,9 @@ export interface DiscoveryArticle extends DiscoverySource {
   alternatives?: DiscoverySource[];
   additionalReports?: DiscoverySource[];
 }
+export type DiscoveryKnownEvent = Pick<DiscoverySource, 'title' | 'publishedAt'> & {
+  organizations?: readonly string[];
+};
 export interface DiscoveryResult {
   articles: DiscoveryArticle[];
   searchRequests: number | null;
@@ -81,7 +84,7 @@ export function parseDiscoveryResponse(
   config: AutomationConfig,
   window: { windowStart: string; windowEnd: string },
   knownUrls: string[],
-  knownEvents: readonly Pick<DiscoverySource, 'title' | 'publishedAt'>[] = [],
+  knownEvents: readonly DiscoveryKnownEvent[] = [],
 ): DiscoveryResult {
   if (!config.discovery || !body || typeof body !== 'object' || Array.isArray(body))
     throw new Error('discovery_invalid_output');
@@ -152,6 +155,15 @@ export function parseDiscoveryResponse(
     for (const reason of reasons)
       validation.reasonCounts[reason] = (validation.reasonCounts[reason] ?? 0) + 1;
   };
+  const organizations = new Set(
+    knownEvents.flatMap((row) =>
+      (row.organizations ?? [])
+        .map((name) => name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+  const headlineKey = (row: Pick<DiscoverySource, 'title' | 'publishedAt'>) =>
+    specificEventHeadline(row.title, row.publishedAt, organizations);
   const knownHeadlines = new Set(
     knownEvents
       .filter(
@@ -159,7 +171,7 @@ export function parseDiscoveryResponse(
           row.publishedAt >= window.windowStart.slice(0, 10) &&
           row.publishedAt <= window.windowEnd.slice(0, 10),
       )
-      .map((row) => specificEventHeadline(row.title, row.publishedAt))
+      .map(headlineKey)
       .filter(Boolean),
   );
   const collected = new Set(seen);
@@ -174,7 +186,7 @@ export function parseDiscoveryResponse(
     }
     if (seen.has(source.url)) {
       if (collected.has(source.url)) {
-        const key = specificEventHeadline(source.title, source.publishedAt);
+        const key = headlineKey(source);
         if (key) knownHeadlines.add(key);
       }
       duplicates++;
@@ -187,7 +199,7 @@ export function parseDiscoveryResponse(
   const matches = new Map<string, typeof sources>();
   let groupedReportCount = 0;
   for (const row of sources) {
-    const key = specificEventHeadline(row.source.title, row.source.publishedAt);
+    const key = headlineKey(row.source);
     if (key && knownHeadlines.has(key)) {
       duplicates++;
       continue;

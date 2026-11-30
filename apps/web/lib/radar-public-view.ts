@@ -116,10 +116,27 @@ export function radarDetail(
   if (hotspot === undefined) return null;
   const ids = hotspot ? new Set(hotspot.signalIds) : null;
   const selected = ids ? window.signalIndex.filter((row) => ids.has(row.id)) : window.signalIndex;
+  const detailPeriod = period(window);
+  let detailHotspot: RadarDetailHotspot | null = null;
+  if (hotspot) {
+    const { signalIds, resources, ...metadata } = hotspot;
+    void signalIds;
+    detailHotspot = {
+      ...metadata,
+      resources: resources.map(({ signalIds: linkedIds, ...resource }) => {
+        void linkedIds;
+        return resource;
+      }),
+    };
+  }
   // A continuation must discard previously rendered pages when evidence changes.
   let revision = radarSelectionRevision(source, range, topic);
   if (!revision) {
-    const stamp = createHash('sha256').update(JSON.stringify([source.asOf, range, topic]));
+    // The legacy reader has no catalog revision. A resource or trend correction
+    // changes the open detail even when every current event is identical.
+    const stamp = createHash('sha256').update(
+      JSON.stringify([range, topic, detailPeriod, detailHotspot]),
+    );
     for (const row of selected) stamp.update(JSON.stringify(row)).update('\n');
     revision = stamp.digest('hex');
   }
@@ -140,20 +157,8 @@ export function radarDetail(
       : null;
   if (append) return { append: true, revision, signals, next };
   const assessment = hotspot ? buildRadarAssessment(hotspot, selected) : null;
-  let detailHotspot: RadarDetailHotspot | null = null;
-  if (hotspot) {
-    const { signalIds, resources, ...metadata } = hotspot;
-    void signalIds;
-    detailHotspot = {
-      ...metadata,
-      resources: resources.map(({ signalIds: linkedIds, ...resource }) => {
-        void linkedIds;
-        return resource;
-      }),
-    };
-  }
   return {
-    period: period(window),
+    period: detailPeriod,
     hotspot: detailHotspot,
     assessment: assessment && {
       ...assessment,
