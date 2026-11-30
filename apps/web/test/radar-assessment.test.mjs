@@ -47,7 +47,7 @@ test('assessment uses only selected identities, preserves published judgment att
   assert.equal(result.judgments[0].text, '原文认为仍需长期验证。');
   assert.equal(result.judgments[1].truncated, true);
   assert.ok(result.themes.every((theme) => theme.signalIds.every((id) => id !== 'outside')));
-  assert.match(result.activity, /当前 4 条/);
+  assert.match(result.activity, /当前 4 个事件/);
   assert.match(result.direction, /涉及/);
   assert.doesNotMatch(result.direction, /已经实现|商业突破|已经成熟/);
 });

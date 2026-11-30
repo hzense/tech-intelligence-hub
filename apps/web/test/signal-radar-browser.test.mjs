@@ -5,10 +5,12 @@ import { fileURLToPath, URL } from 'node:url';
 import process from 'node:process';
 import { build } from 'esbuild';
 import { chromium, expect } from '@playwright/test';
+import { radarSummary, radarDetail } from '../lib/radar-public-view.ts';
+import { parseRadarRequest } from '../lib/radar-request.ts';
 import { buildSignalRadar } from '../lib/signal-radar-model.ts';
 
 test(
-  'radial cloud centers the hottest term and opens evidenced details only on demand without fetching',
+  'radial cloud centers the hottest term and opens evidenced details through a paginated detail request',
   { skip: process.env.HZENSE_RADAR_BROWSER_TEST !== '1' },
   async () => {
     const root = fileURLToPath(new URL('..', import.meta.url));
@@ -101,9 +103,9 @@ test(
         contents: `
           import {StrictMode} from 'react';
           import {createRoot} from 'react-dom/client';
-          import {SignalRadar} from './components/signal-radar';
-          const model = location.pathname === '/dense' ? ${JSON.stringify(denseModel)} : location.pathname === '/filtered' ? ${JSON.stringify(filteredModel)} : ${JSON.stringify(model)};
-          createRoot(document.getElementById('root')).render(<StrictMode><SignalRadar model={model}/></StrictMode>);
+          import {SignalRadarExplorer} from './components/signal-radar-explorer';
+          const initial = location.pathname === '/dense' ? ${JSON.stringify(radarSummary(denseModel))} : location.pathname === '/filtered' ? ${JSON.stringify(radarSummary(filteredModel))} : ${JSON.stringify(radarSummary(model))};
+          createRoot(document.getElementById('root')).render(<StrictMode><SignalRadarExplorer initial={initial}/></StrictMode>);
         `,
         resolveDir: root,
         loader: 'tsx',
@@ -138,6 +140,28 @@ test(
       compiled.outputFiles.map((file) => [`/${file.path.split('/').at(-1)}`, file.contents]),
     );
     const server = createServer((request, response) => {
+      if (request.url.startsWith('/api/radar?')) {
+        response.setHeader('Content-Type', 'application/json');
+        try {
+          const { selection, range } = parseRadarRequest(
+            new URL(request.url, 'http://fixture').searchParams,
+            now,
+          );
+          const pathname = new URL(request.headers.referer).pathname;
+          const source =
+            pathname === '/dense' ? denseModel : pathname === '/filtered' ? filteredModel : model;
+          return response.end(
+            JSON.stringify(
+              selection
+                ? radarDetail(source, range, selection.topic, selection.after)
+                : radarSummary(source, range),
+            ),
+          );
+        } catch (error) {
+          response.statusCode = 400;
+          return response.end(JSON.stringify({ message: error.message }));
+        }
+      }
       response.setHeader(
         'Content-Type',
         assets.has(request.url)
@@ -232,10 +256,10 @@ test(
       };
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术热点词云');
       await expect(range).toHaveValue('30');
-      await expect(status).toHaveText('当前：近 30 日 · 12 条信号');
+      await expect(status).toHaveText('当前：近 30 日 · 12 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(hotspot('models')).toBeVisible();
       await expect(hotspot('privacy')).toHaveCount(0);
-      await expect(page.getByText('字号：所选时段信号量', { exact: true })).toBeVisible();
+      await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toBeVisible();
       await expect(hotspot('models')).not.toHaveAttribute('data-heat');
       await expect(panel).toBeHidden();
       await expect(page.getByRole('heading', { name: '相关组织', exact: true })).toHaveCount(0);
@@ -271,9 +295,9 @@ test(
       await hotspot('models').click();
       await expect(signalList).toBeHidden();
       await openSignals();
-      await expect(signalList.locator('li')).toHaveCount(8);
+      await expect(signalList.locator(':scope > li')).toHaveCount(8);
       await panel.getByRole('button', { name: /^显示更多信号/ }).click();
-      await expect(signalList.locator('li')).toHaveCount(12);
+      await expect(signalList.locator(':scope > li')).toHaveCount(12);
       await expect(
         signalList.getByRole('link', { name: '信号 recent-0', exact: true }),
       ).toHaveAttribute('href', '/signals/recent-0');
@@ -286,18 +310,18 @@ test(
       await expect(hotspot('models')).toBeFocused();
 
       await range.selectOption('7');
-      await expect(status).toHaveText('当前：近 7 日 · 10 条信号');
+      await expect(status).toHaveText('当前：近 7 日 · 10 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(panel).toBeHidden();
-      await expect(hotspot('models')).toHaveAttribute('aria-label', /近 7 日 10 条/);
+      await expect(hotspot('models')).toHaveAttribute('aria-label', /近 7 日 10 个事件/);
       await hotspot('models').click();
       await openSignals();
-      await expect(signalList.locator('li')).toHaveCount(8);
+      await expect(signalList.locator(':scope > li')).toHaveCount(8);
       await expect(signalList.getByRole('link', { name: /^信号 month-/ })).toHaveCount(0);
       await closeDetails();
 
       await range.selectOption('90');
-      await expect(status).toHaveText('当前：近 90 日 · 18 条信号');
-      await expect(hotspot('privacy')).toHaveAttribute('aria-label', /近 90 日 6 条/);
+      await expect(status).toHaveText('当前：近 90 日 · 18 个独立事件 · 1 篇报道 · 1 个来源站点');
+      await expect(hotspot('privacy')).toHaveAttribute('aria-label', /近 90 日 6 个事件/);
       await assertCloudFits('models');
       await hotspot('privacy').focus();
       await page.keyboard.press('Enter');
@@ -310,7 +334,7 @@ test(
         '/resources/company-older',
       );
       await openSignals();
-      await expect(signalList.locator('li')).toHaveCount(6);
+      await expect(signalList.locator(':scope > li')).toHaveCount(6);
       await expect(
         signalList.getByRole('link', { name: '信号 older-5', exact: true }),
       ).toBeVisible();
@@ -318,13 +342,13 @@ test(
       await closeDetails();
 
       await range.selectOption('all');
-      await expect(status).toHaveText('当前：全部时间 · 31 条信号');
+      await expect(status).toHaveText('当前：全部时间 · 31 个独立事件 · 1 篇报道 · 1 个来源站点');
       await assertCloudFits('privacy');
       await expect(hotspot('privacy')).toHaveAttribute('data-heat', 'peak');
       await expect(hotspot('models')).toHaveAttribute('data-heat', 'high');
-      await expect(page.getByText('字号与颜色：累计信号量', { exact: true })).toBeVisible();
-      await expect(page.getByText('按相对信号量分档，不表示升降温', { exact: true })).toBeVisible();
-      await expect(page.getByText('字号：所选时段信号量', { exact: true })).toHaveCount(0);
+      await expect(page.getByText('字号与颜色：累计独立事件数', { exact: true })).toBeVisible();
+      await expect(page.getByText('按事件数分档', { exact: true })).toBeVisible();
+      await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toHaveCount(0);
       assert.notEqual(
         await hotspot('privacy').evaluate(
           (node) => node.ownerDocument.defaultView.getComputedStyle(node).color,
@@ -346,18 +370,18 @@ test(
       await page.getByRole('button', { name: '全部信号', exact: true }).click();
       await expect(detailHeading).toHaveText('全部信号');
       await openSignals();
-      await expect(signalList.locator('li')).toHaveCount(8);
+      await expect(signalList.locator(':scope > li')).toHaveCount(8);
       await closeDetails();
 
       await range.selectOption('custom');
       await page.getByLabel('开始日期', { exact: true }).fill('2026-08-20');
       await page.getByLabel('结束日期', { exact: true }).fill('2026-08-20');
-      await expect(status).toHaveText('当前：全部时间 · 31 条信号');
+      await expect(status).toHaveText('当前：全部时间 · 31 个独立事件 · 1 篇报道 · 1 个来源站点');
       await page.getByRole('button', { name: '应用日期', exact: true }).click();
-      await expect(status).toHaveText('当前：自定义时段 · 6 条信号');
+      await expect(status).toHaveText('当前：自定义时段 · 6 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(hotspot('privacy')).not.toHaveAttribute('data-heat');
-      await expect(page.getByText('字号：所选时段信号量', { exact: true })).toBeVisible();
-      await expect(page.getByText('字号与颜色：累计信号量', { exact: true })).toHaveCount(0);
+      await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toBeVisible();
+      await expect(page.getByText('字号与颜色：累计独立事件数', { exact: true })).toHaveCount(0);
       await expect(panel).toBeHidden();
       await expect(hotspot('models')).toHaveCount(0);
       await assertCloudFits('privacy');
@@ -366,7 +390,7 @@ test(
       await expect(resource('company-older')).toBeVisible();
       await expect(resource('company-ancient')).toHaveCount(0);
       await openSignals();
-      await expect(signalList.locator('li')).toHaveCount(6);
+      await expect(signalList.locator(':scope > li')).toHaveCount(6);
       await expect(
         signalList.getByRole('link', { name: '信号 older-5', exact: true }),
       ).toBeVisible();
@@ -374,7 +398,7 @@ test(
       await page.getByLabel('开始日期', { exact: true }).fill('2026-08-21');
       await page.getByRole('button', { name: '应用日期', exact: true }).click();
       await expect(page.getByRole('alert')).toHaveText('开始日期不能晚于结束日期。');
-      await expect(status).toHaveText('当前：自定义时段 · 6 条信号');
+      await expect(status).toHaveText('当前：自定义时段 · 6 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(panel).toBeHidden();
 
       await page.setViewportSize({ width: 390, height: 844 });
@@ -385,14 +409,14 @@ test(
       await page.getByLabel('开始日期', { exact: true }).fill('2026-02-01');
       await page.getByLabel('结束日期', { exact: true }).fill('2026-02-02');
       await page.getByRole('button', { name: '应用日期', exact: true }).click();
-      await expect(status).toHaveText('当前：自定义时段 · 0 条信号');
+      await expect(status).toHaveText('当前：自定义时段 · 0 个独立事件 · 0 篇报道 · 0 个来源站点');
       await expect(
         page.getByText('所选时间范围暂无公开信号，请扩大范围或选择全部时间。'),
       ).toBeVisible();
       await expect(cloud.locator('button[data-hotspot-id]')).toHaveCount(0);
       await expect(panel).toBeHidden();
       await range.selectOption('all');
-      await expect(status).toHaveText('当前：全部时间 · 31 条信号');
+      await expect(status).toHaveText('当前：全部时间 · 31 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(page.getByRole('alert')).toHaveCount(0);
       await page.setViewportSize({ width: 320, height: 844 });
       await assertCloudFits('privacy');
@@ -405,13 +429,33 @@ test(
         'modal must fit mobile viewport',
       );
       await closeDetails();
-      assert.equal(
-        requests.length,
-        initialRequestCount,
-        'selection and range changes must reuse loaded public data',
+      assert.ok(requests.slice(0, initialRequestCount).every((url) => !url.includes('/api/radar')));
+      const reads = requests.slice(initialRequestCount).map((url) => new URL(url));
+      assert.ok(reads.every((url) => url.pathname === '/api/radar'));
+      assert.ok(
+        reads.some((url) => url.searchParams.get('afterId')),
+        'load more uses a bounded continuation request',
       );
       assert.deepEqual(blockedRequests, []);
       assert.deepEqual(errors, []);
+
+      // All evidence for an open hotspot disappears between detail pages.
+      await hotspot('models').click();
+      await openSignals();
+      let withdrawn = false;
+      await page.route('**/api/radar?**', async (route) => {
+        if (!withdrawn) {
+          withdrawn = true;
+          return route.fulfill({ status: 404, json: { message: '已撤回' } });
+        }
+        return route.fulfill({
+          json: radarSummary(buildSignalRadar([], topics, { now }), { kind: 'all' }),
+        });
+      });
+      await panel.getByRole('button', { name: /^显示更多信号/ }).click();
+      await expect(panel).toBeHidden();
+      await expect(cloud.locator('button[data-hotspot-id]')).toHaveCount(0);
+      await page.unroute('**/api/radar?**');
 
       // A genuine many-word cloud must remain radial, centered and collision-free after resizing.
       await page.goto(`${origin}/dense`, { waitUntil: 'networkidle' });
@@ -437,16 +481,16 @@ test(
       await closeDetails();
       // Activity in the previous comparison window must not retain a current empty word.
       await page.goto(`${origin}/filtered`, { waitUntil: 'networkidle' });
-      await expect(status).toHaveText('当前：近 30 日 · 1 条信号');
+      await expect(status).toHaveText('当前：近 30 日 · 1 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(hotspot('models')).toBeVisible();
       await expect(hotspot('privacy')).toHaveCount(0);
       await range.selectOption('all');
-      await expect(status).toHaveText('当前：全部时间 · 2 条信号');
-      await expect(hotspot('privacy')).toHaveAttribute('aria-label', /全部时间 1 条/);
+      await expect(status).toHaveText('当前：全部时间 · 2 个独立事件 · 1 篇报道 · 1 个来源站点');
+      await expect(hotspot('privacy')).toHaveAttribute('aria-label', /全部时间 1 个事件/);
       await range.selectOption('30');
       await expect(hotspot('privacy')).toHaveCount(0);
       await expect(hotspot('models')).not.toHaveAttribute('data-heat');
-      await expect(page.getByText('字号：所选时段信号量', { exact: true })).toBeVisible();
+      await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toBeVisible();
       assert.deepEqual(blockedRequests, []);
       assert.deepEqual(errors, []);
     } finally {

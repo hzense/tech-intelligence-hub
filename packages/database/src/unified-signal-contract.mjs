@@ -86,6 +86,61 @@ function participant(value) {
   list(value.source_urls, url, (item) => item);
 }
 
+function assertRelations(value) {
+  const identity = (item) => item.id ?? item.name.normalize('NFKC').trim().toLowerCase();
+  list(
+    value.people,
+    (item) => {
+      participant(item);
+      if (item.kind !== 'person' || isExcludedPublicPerson({ ...item, type: 'person' }))
+        fail('excluded_public_person');
+    },
+    identity,
+  );
+  list(
+    value.organizations,
+    (item) => {
+      participant(item);
+      if (![null, 'company', 'institution'].includes(item.kind)) fail();
+    },
+    identity,
+  );
+  list(
+    value.topics,
+    (item) => {
+      exact(item, ['id', 'title']);
+      unifiedSignalId(item.id);
+      text(item.title);
+    },
+    (item) => item.id,
+  );
+  list(
+    value.related_entities,
+    (item) => {
+      exact(item, ['id', 'name', 'type']);
+      unifiedSignalId(item.id);
+      text(item.name);
+      text(item.type);
+    },
+    (item) => item.id,
+  );
+}
+
+export function assertUnifiedSignalRelations(value) {
+  exact(value, [
+    'occurred_at',
+    'captured_at',
+    'people',
+    'organizations',
+    'topics',
+    'related_entities',
+  ]);
+  date(value.occurred_at, false);
+  date(value.captured_at);
+  assertRelations(value);
+  return value;
+}
+
 /** Explicit nulls mean unknown, never a fabricated score, identity or collection time. */
 export function assertUnifiedSignalContent(value, { historical = false } = {}) {
   exact(value, [
@@ -124,33 +179,7 @@ export function assertUnifiedSignalContent(value, { historical = false } = {}) {
     )
       fail();
   }
-  const identity = (item) => item.id ?? item.name.normalize('NFKC').trim().toLowerCase();
-  list(
-    value.people,
-    (item) => {
-      participant(item);
-      if (item.kind !== 'person' || isExcludedPublicPerson({ ...item, type: 'person' }))
-        fail('excluded_public_person');
-    },
-    identity,
-  );
-  list(
-    value.organizations,
-    (item) => {
-      participant(item);
-      if (![null, 'company', 'institution'].includes(item.kind)) fail();
-    },
-    identity,
-  );
-  list(
-    value.topics,
-    (item) => {
-      exact(item, ['id', 'title']);
-      unifiedSignalId(item.id);
-      text(item.title);
-    },
-    (item) => item.id,
-  );
+  assertRelations(value);
   list(
     value.sources,
     (item) => {
@@ -160,16 +189,6 @@ export function assertUnifiedSignalContent(value, { historical = false } = {}) {
       url(item.url);
     },
     (item) => item.url,
-  );
-  list(
-    value.related_entities,
-    (item) => {
-      exact(item, ['id', 'name', 'type']);
-      unifiedSignalId(item.id);
-      text(item.name);
-      text(item.type);
-    },
-    (item) => item.id,
   );
   // Detached JSON, no aliases to caller-owned mutable arrays.
   return JSON.parse(canonicalLegacyArchiveJson(value));

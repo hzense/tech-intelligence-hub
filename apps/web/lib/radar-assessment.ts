@@ -63,15 +63,15 @@ function countThemes(signals: readonly RadarSignalIndexEntry[]): RadarAssessment
 
 function activity(hotspot: RadarHotspot, count: number): string {
   if (hotspot.previousCount === null)
-    return `所选历史范围收录 ${count} 条相关信号；没有可比的上一时段。`;
+    return `所选历史范围收录 ${count} 个相关事件；没有可比的上一时段。`;
   if (!count)
-    return `当前时段未收录相关信号，上一等长时段有 ${hotspot.previousCount} 条；这不等同于技术停滞。`;
+    return `当前时段未收录相关信号，上一等长时段有 ${hotspot.previousCount} 个事件；这不等同于技术停滞。`;
   if (hotspot.trend.state === 'insufficient')
-    return `当前 ${count} 条、上一等长时段 ${hotspot.previousCount} 条，样本较少，暂不判断升降温。`;
+    return `当前 ${count} 个事件、上一等长时段 ${hotspot.previousCount} 个，样本较少，暂不判断升降温。`;
   if (!hotspot.previousCount)
-    return `当前时段收录 ${count} 条、上一等长时段没有记录，属于本站新观察到的活跃信号。`;
+    return `当前时段收录 ${count} 个事件、上一等长时段没有记录，本期首次在这个窗口观察到该热点。`;
   const change = count - hotspot.previousCount;
-  return `当前 ${count} 条、上一等长时段 ${hotspot.previousCount} 条，${change === 0 ? '收录量持平' : `收录量${change > 0 ? '增加' : '减少'} ${Math.abs(change)} 条`}；这里只反映本站观察活跃度。`;
+  return `当前 ${count} 个事件、上一等长时段 ${hotspot.previousCount} 个，${change === 0 ? '收录量持平' : `收录量${change > 0 ? '增加' : '减少'} ${Math.abs(change)} 个事件`}；这里只反映本站观察活跃度。`;
 }
 
 function direction(
@@ -197,7 +197,7 @@ export function buildRadarAssessment(
     limitations: [
       '内容主题由标题与摘要中的明确词语按规则识别，同一信号可命中多个主题；主题占比不代表行业份额或因果关系。',
       '观察重点变化不等于技术路线已经转换，主题出现次数也不能证明某条路线已成熟或占据优势。',
-      '热度变化受本站采集覆盖影响，不能单独证明技术进步、持续趋势或未来走向。',
+      '热度按事件统计，变化受本站采集覆盖影响，不能单独证明技术进步、持续趋势或未来走向。',
       ...(judgments.length
         ? ['以下研判来自已发布信号，保留各条原文的判断及不确定性；不是本次点击重新生成的结论。']
         : ['当前选中信号尚无可展示的已发布研判，以上为规则观察，等待更多证据。']),

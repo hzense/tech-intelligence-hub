@@ -13,7 +13,14 @@ import {
 import { inspectUnifiedSignalMigration } from '../src/unified-signal-preflight.mjs';
 import { editorialUnifiedContent } from '../src/unified-signal-plan.mjs';
 import { unifiedBackfillFixture } from './fixtures/unified-signal-backfill.mjs';
-import { mapUnifiedSignalRows } from '../../../apps/web/lib/unified-signal-reader-core.ts';
+import {
+  decodeSignalCursor,
+  legacySignalPage,
+} from '../../../apps/web/lib/public-list-pagination.ts';
+import {
+  createUnifiedSignalReader,
+  mapUnifiedSignalRows,
+} from '../../../apps/web/lib/unified-signal-reader-core.ts';
 import { collectSignalImmutabilityProblems } from '../src/signal-immutability-catalog.mjs';
 import { saveEditorialSignal } from '../src/editorial-signal-store.mjs';
 import { unifiedCutoverChecks } from '../src/unified-cutover-catalog.mjs';
@@ -190,6 +197,60 @@ suite('unified cutover writes and public reads', () => {
     const rows = (await client.query('SELECT * FROM public.unified_public_signals')).rows;
     expect(mapUnifiedSignalRows(rows)).toHaveLength(112);
     expect(rows.some((r) => JSON.stringify(r).includes('synthetic-owner'))).toBe(false);
+  });
+  it('reads repeated public-only pages and compact resource rows with the current reader grants', async () => {
+    // Existing editorial view grants used by the dateBasis compatibility join.
+    await client.query(
+      `GRANT SELECT(signal_id,revision,content) ON public.editorial_public_signals TO "${readerRole}"`,
+    );
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    try {
+      await client.query(`SET LOCAL ROLE "${readerRole}"`);
+      const reader = createUnifiedSignalReader(client);
+      const all = await reader.list();
+      const observations = await reader.radarObservations();
+      expect(observations).toHaveLength(all.length);
+      const observed = new Map(observations.map((row) => [row.id, row]));
+      for (const entry of all) {
+        expect(observed.get(entry.id)).toMatchObject({
+          title: entry.title,
+          summary: entry.summary,
+          topics: entry.topics,
+          public_organizations: entry.public_organizations.map(({ name }) => ({ name })),
+          public_sources: entry.public_sources.map(({ url }) => ({ url })),
+        });
+        expect(observed.get(entry.id)).not.toHaveProperty('public_people');
+      }
+      const ids = [];
+      let cursor;
+      do {
+        const anchor = decodeSignalCursor(cursor);
+        const page = await reader.page(anchor);
+        expect(page.entries.map((s) => s.id)).toEqual(
+          legacySignalPage(all, anchor).entries.map((s) => s.id),
+        );
+        ids.push(...page.entries.map((s) => s.id));
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(ids).toEqual(all.map((s) => s.id));
+      const relations = await reader.resourceRelations();
+      const byId = new Map(all.map((s) => [s.id, s]));
+      for (const item of relations) {
+        const full = byId.get(item.id);
+        expect(item).not.toHaveProperty('summary');
+        for (const [key, value] of Object.entries(item)) expect(value).toEqual(full[key]);
+      }
+      expect(relations).toHaveLength(112);
+      const resource = all.flatMap((s) => s.public_resources ?? []).find((r) => r.id);
+      expect(await reader.matchingIdentities([resource.name])).toContainEqual({
+        id: resource.id,
+        name: resource.name,
+        type: resource.type,
+        status: 'active',
+      });
+    } finally {
+      await client.query('ROLLBACK');
+    }
   });
   it('rejects old audit-only writers after activation', async () => {
     await expect(revision(writer, { unified: false })).rejects.toMatchObject({ code: '23514' });

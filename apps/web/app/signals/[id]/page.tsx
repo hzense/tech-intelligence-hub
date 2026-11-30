@@ -3,7 +3,11 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { SiteShell } from '@/components/site-shell';
 import { formatZhDate } from '@/lib/content-runtime';
-import { formatPercentage, formatSignalType } from '@/lib/signal-presentation';
+import {
+  formatPercentage,
+  formatPublicationBasis,
+  formatSignalType,
+} from '@/lib/signal-presentation';
 import { getSignalEntryById } from '@/lib/seed-runtime';
 import { toUnifiedSignal } from '@/lib/unified-signal-core';
 
@@ -44,6 +48,9 @@ export default async function SignalDetailPage({ params }: SignalDetailProps) {
   if (!entry) notFound();
 
   const unified = toUnifiedSignal(entry);
+  const analysis = entry.analysis?.trim();
+  const separateAnalysis =
+    analysis && analysis.replace(/\s+/g, ' ') !== entry.summary.trim().replace(/\s+/g, ' ');
 
   return (
     <SiteShell>
@@ -61,12 +68,16 @@ export default async function SignalDetailPage({ params }: SignalDetailProps) {
         </header>
         <div className="signal-detail-grid">
           <article className="signal-detail-body">
-            <span className="topic-section-label">信号判断</span>
-            <h2>为什么值得记录</h2>
-            <p>{entry.analysis ?? entry.summary}</p>
-            {unified.assessment === null ? (
-              <p>管理员确认</p>
-            ) : (
+            <p className="topic-section-label">
+              发布依据 · {formatPublicationBasis(unified.publication.basis)}
+            </p>
+            {separateAnalysis && (
+              <>
+                <h2>为什么值得记录</h2>
+                <p>{analysis}</p>
+              </>
+            )}
+            {unified.assessment && (
               <div className="signal-dimension-grid">
                 <div>
                   <span>重要度</span>

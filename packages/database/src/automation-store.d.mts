@@ -102,7 +102,18 @@ export function deleteAutomationConfig(input: {
   owner: string;
   request: DeleteAutomationRequest;
 }): Promise<DeletedAutomationConfig>;
-export function readAutomationDashboard(input: { pool: unknown; owner: string }): Promise<{
+export type AutomationScheduleMetrics = {
+  kind: AutomationConfig['kind'];
+  waiting: number;
+  oldestWaitSeconds: number;
+  budgetSkippedToday: number;
+};
+export function readAutomationDashboard(input: {
+  pool: unknown;
+  owner: string;
+  includeSchedule?: boolean;
+}): Promise<{
+  schedule?: AutomationScheduleMetrics[];
   configs: AutomationConfigRecord[];
   runs: AutomationRunView[];
   configDeletionAvailable: boolean;
@@ -123,6 +134,24 @@ export function enqueueAutomation(input: {
   request: TriggerAutomationRequest;
   beforeEnqueue?: (config: AutomationConfig) => void | Promise<void>;
 }): Promise<{ run: AutomationRun; created: boolean }>;
+export type ScheduledConfig = { id: string; revision: number };
+export type ScheduleCursor = { dueAt: string; id: string };
+export function readDueAutomationPage(input: {
+  pool: unknown;
+  cutoff: string;
+  cursor: ScheduleCursor | null;
+}): Promise<{ configs: ScheduledConfig[]; next: ScheduleCursor | null }>;
+export function enqueuePlannedAutomation(input: {
+  pool: unknown;
+  plan: ScheduledConfig;
+  cutoff: string;
+  kinds: AutomationConfig['kind'][];
+  allowAutomaticPublication: boolean;
+  preparationId: string;
+}): Promise<
+  | { outcome: 'queued'; owner: string; id: string }
+  | { outcome: 'changed' | 'not_ready' | 'expired' | 'active' | 'replayed' }
+>;
 export function enqueueDueAutomations(input: {
   pool: unknown;
   limit?: number;
@@ -146,6 +175,7 @@ export function beginSourceDiscovery(input: {
   id: string;
   token: string;
   estimateMicrousd: number;
+  requestReceipt?: { skillVersion: string; sites: string[] };
   limits: Pick<AutomationLimits, 'batch' | 'daily'>;
 }): Promise<AutomationDiscoveryBudget>;
 export function beginTopicInsightExecution(input: {
@@ -173,6 +203,7 @@ export function failAutomationDispatch(input: {
   pool: unknown;
   owner: string;
   id: string;
+  preStartReason?: string;
 }): Promise<unknown>;
 export function rejectAutomaticPublicationBeforeClaim(input: {
   pool: unknown;

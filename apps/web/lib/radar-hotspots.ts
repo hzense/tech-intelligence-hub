@@ -1,3 +1,4 @@
+import { radarEvidenceCounts } from './radar-evidence.ts';
 import type { RadarExplorerData, filterRadarWindow } from './radar-window.ts';
 import type { RadarResourceObservation } from './signal-radar-model.ts';
 import { radarTopicLabel } from './radar-topic-labels.ts';
@@ -13,6 +14,8 @@ export interface RadarHotspot {
   domainName: string;
   kind: 'domain' | 'category';
   recentCount: number;
+  reportCount: number;
+  sourceCount: number;
   previousCount: number | null;
   signalIds: string[];
   trend: { state: RadarHotspotTrendState; label: string; delta: number | null };
@@ -76,6 +79,7 @@ function rankResources(
 export function buildRadarHotspots(
   source: RadarExplorerData,
   window: ReturnType<typeof filterRadarWindow>,
+  onlyId?: string,
 ): RadarHotspot[] {
   const start = Date.parse(window.rangeStart);
   const end = Date.parse(window.rangeEnd);
@@ -89,6 +93,7 @@ export function buildRadarHotspots(
       return Number.isFinite(at) && at < asOf ? [[signal.id, at] as const] : [];
     }),
   );
+  const indexed = new Map(source.signalIndex.map((signal) => [signal.id, signal]));
   const children = new Map<string, Set<string>>();
   for (const category of source.categories) {
     const ids = children.get(category.parentId) ?? new Set<string>();
@@ -112,6 +117,7 @@ export function buildRadarHotspots(
   ];
   const hotspots: RadarHotspot[] = [];
   for (const candidate of candidates) {
+    if (onlyId !== undefined && candidate.id !== onlyId) continue;
     const childIds = children.get(candidate.id);
     const allIds = new Set(
       candidate.signalIds.filter((id) => timestamps.has(id) && !childIds?.has(id)),
@@ -149,6 +155,7 @@ export function buildRadarHotspots(
       domainName: candidate.domainName,
       kind: candidate.kind,
       recentCount: signalIds.length,
+      ...radarEvidenceCounts(signalIds.map((id) => indexed.get(id)!)),
       previousCount,
       signalIds,
       trend: trend(signalIds.length, previousCount),

@@ -106,7 +106,8 @@ function discoveryHarness({
 describe('dynamic discovery admission', () => {
   it('reserves the model estimate after the global and task locks using one UTC day', async () => {
     const f = discoveryHarness({ used: 2500000 });
-    expect(await beginSourceDiscovery(f.input)).toEqual({
+    const requestReceipt = { skillVersion: 'a'.repeat(64), sites: ['example.org'] };
+    expect(await beginSourceDiscovery({ ...f.input, requestReceipt })).toEqual({
       version: 1,
       estimatedMicrousd: 1500000,
       batchLimitMicrousd: 5000000,
@@ -130,6 +131,7 @@ describe('dynamic discovery admission', () => {
       f.input.token,
       '2026-11-02',
       1500000,
+      JSON.stringify({ discoveryRequest: requestReceipt }),
     ]);
     expect(f.calls[write].sql).not.toContain('AT TIME ZONE');
     expect(f.calls.filter(({ sql }) => sql.includes('AS budget_day'))).toHaveLength(1);

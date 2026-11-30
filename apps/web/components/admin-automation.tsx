@@ -6,6 +6,7 @@ import type { AutomationConfig } from '../../../packages/database/src/automation
 import type {
   AutomationConfigRecord,
   AutomationRunView,
+  AutomationScheduleMetrics,
 } from '../../../packages/database/src/automation-store.mjs';
 import { startVisiblePolling } from '../lib/visible-polling';
 import styles from './admin-automation.module.css';
@@ -48,6 +49,7 @@ type Dashboard = {
   configDeletionAvailable: boolean;
   automaticPublicationAvailable?: boolean;
   localSchedulingAvailable?: boolean;
+  schedule?: AutomationScheduleMetrics[];
 };
 const publicationMode = (config: {
   publicationMode?: 'manual' | 'automatic';
@@ -80,6 +82,7 @@ const errors: Record<string, string> = {
   config_deletion_unavailable: '删除功能尚未完成数据库升级和权限核验；现有配置仍可保存。',
   not_found: '配置不存在或已被删除，请刷新列表核对。',
   commit_unknown: '操作提交结果未确认，请刷新列表核对，不要新建替代配置。',
+  schedule_expired: '领取任务时已超过计划时段，已取消本次执行。',
   budget_exceeded: '预算校验未通过；此记录未区分单次限制、预留不足或当日余额，请核对原任务。',
   discovery_batch_budget_exceeded:
     '本次采集预估费用超过单次预算上限，已在调用 AI 前停止；请查看预算详情。',
@@ -362,12 +365,14 @@ function SourceResult({
         searchRequests?: number | null;
         searchEvidence?: 'search_count' | 'provider_url_citations';
         duplicates?: number;
+        groupedReportCount?: number;
         rejected?: number;
         articles?: {
           url: string;
           title: string;
           publishedAt: string;
           alternatives?: { url: string; title: string; publishedAt: string }[];
+          additionalReports?: { url: string; title: string; publishedAt: string }[];
         }[];
         articleCount?: number | null;
         validation?: unknown;
@@ -375,6 +380,8 @@ function SourceResult({
     | undefined;
   const ids = automationGenerationIds(result);
   const diagnostics = discoveryDiagnosticItems(result.discoveryDiagnostics);
+  const request = result.discoveryRequest as
+    { skillVersion?: string; sites?: unknown[] } | undefined;
   const missingTopics = discoveryMissingTopicNames(result.discoveryMissingTopics);
   const budget = discoveryBudgetItems(result.discoveryBudget);
   const requestFailure = discoveryRequestFailureMessage(result.discoveryRejection);
@@ -416,6 +423,23 @@ function SourceResult({
       {summaryOnly && allSourcesRejected ? (
         <p>来源全部未通过校验，未启动资料导入和候选生成。</p>
       ) : null}
+      {!summaryOnly &&
+      request &&
+      typeof request.skillVersion === 'string' &&
+      /^[a-f0-9]{64}$/.test(request.skillVersion) &&
+      Array.isArray(request.sites) ? (
+        <details>
+          <summary>查看本次检索规则与提示站点</summary>
+          <p>
+            规则版本 <code>{request.skillVersion}</code>
+          </p>
+          <p>
+            {request.sites.length
+              ? `实际提示站点：${request.sites.filter((site) => typeof site === 'string').join('、')}`
+              : '本次为开放搜索，未提示站点。'}
+          </p>
+        </details>
+      ) : null}
       {!summaryOnly && diagnostics.length ? (
         <details>
           <summary>查看检索诊断（脱敏）</summary>
@@ -437,6 +461,9 @@ function SourceResult({
             · 选中 {discovery.articles?.length ?? '待核对'} 篇原文 · 已有或重复{' '}
             {discovery.duplicates ?? '待核对'} 项 · 不符合规则 {discovery.rejected ?? '待核对'} 项
           </p>
+          {discovery.groupedReportCount ? (
+            <p>本次检索归并了 {discovery.groupedReportCount} 篇同事件报道。</p>
+          ) : null}
           {validation.summary.length || missingRejectionReasons ? (
             <details>
               <summary>查看来源校验原因（脱敏）</summary>
@@ -473,6 +500,15 @@ function SourceResult({
                     {article.title}
                   </a>{' '}
                   · {article.publishedAt}
+                  {article.additionalReports?.map((report) => (
+                    <p key={report.url}>
+                      同事件报道：
+                      <a href={report.url} target="_blank" rel="noopener noreferrer">
+                        {report.title}
+                      </a>{' '}
+                      · {report.publishedAt}
+                    </p>
+                  ))}
                   {article.alternatives?.length ? (
                     <ul>
                       {article.alternatives.map((alternative) => (
@@ -938,6 +974,7 @@ export function AdminAutomation({
   const localTopicExecution = localRealExecution && kind === 'topic_insight';
   const manualExecutionAllowed = executionEnabled && (!localMode || localRealExecution);
   const [state, setState] = useState(initial);
+  const schedule = state.schedule?.find((item) => item.kind === kind);
   const [readTopicDetails, setReadTopicDetails] = useState<Record<string, AutomationRunView>>({});
   const localSchedulingAllowed = localRealExecution && state.localSchedulingAvailable === true;
   const insightTopicsReady = insightTrackedTopicIds !== undefined && !insightTopicsLoadError;
@@ -1674,6 +1711,13 @@ export function AdminAutomation({
             刷新列表
           </button>
         </div>
+        {state.schedule ? (
+          <p>
+            到期配置 {schedule?.waiting ?? 0} 项 · 最久等待{' '}
+            {Math.ceil((schedule?.oldestWaitSeconds ?? 0) / 60)} 分钟 · 今日因预算跳过{' '}
+            {schedule?.budgetSkippedToday ?? 0} 个时段（UTC）
+          </p>
+        ) : null}
         {configured && !state.configDeletionAvailable ? (
           <p id="delete-unavailable">删除功能待完成数据库升级与最小授权；现有配置仍可保存。</p>
         ) : null}
@@ -1710,7 +1754,7 @@ export function AdminAutomation({
                     </th>
                     <td>
                       {localMode && !localSchedulingAllowed ? 'manual' : row.config.frequency}
-                      {localSchedulingAllowed && row.enabled && row.next_run_at ? (
+                      {(!localMode || localSchedulingAllowed) && row.enabled && row.next_run_at ? (
                         <small className={tables.meta}>下次计划：{utcTime(row.next_run_at)}</small>
                       ) : null}
                     </td>

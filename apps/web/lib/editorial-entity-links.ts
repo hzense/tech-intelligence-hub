@@ -1,8 +1,8 @@
 import { isExcludedPublicPerson } from '@hzense/ingestion/person-resource-policy';
 import {
-  isEditorialSignal,
+  editorialBasis,
   type PublicSignalPerson,
-  type SignalEntry,
+  type SignalRelations,
 } from './public-signal-reader-core.ts';
 
 export type EditorialEntityCatalogEntry = {
@@ -17,10 +17,10 @@ const normalized = (name: string) => name.normalize('NFKC').trim().toLocaleLower
 type EntityKind = 'person' | 'organization';
 
 /** Link existing identities only. Publication of a name does not create an entity. */
-export function projectEditorialEntityLinks(
-  signals: readonly SignalEntry[],
+export function projectEditorialEntityLinks<T extends SignalRelations>(
+  signals: readonly T[],
   catalog: readonly EditorialEntityCatalogEntry[],
-): SignalEntry[] {
+): T[] {
   const index = new Map<string, Set<string>>();
   const add = (kind: EntityKind, id: string, names: readonly string[]) => {
     for (const name of names) {
@@ -59,7 +59,7 @@ export function projectEditorialEntityLinks(
       if (!excludedIds.has(resource.id))
         add(resource.type === 'person' ? 'person' : 'organization', resource.id, [resource.name]);
     }
-    if (isEditorialSignal(signal) || signal.public_version === undefined) continue;
+    if (editorialBasis(signal) || signal.public_version === undefined) continue;
     for (const person of signal.public_people ?? []) {
       if (!excludedIds.has(person.id)) add('person', person.id, [person.name]);
     }
@@ -68,7 +68,7 @@ export function projectEditorialEntityLinks(
     }
   }
   return signals.map((signal) => {
-    if (!isEditorialSignal(signal)) return signal;
+    if (!editorialBasis(signal)) return signal;
     // Explicit reviewed identity choices must survive an ambiguous name catalog.
     // Only the public reader can attach public_resources; name-only rows still
     // take the unique-match path below and cannot smuggle a canonical marker.

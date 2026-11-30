@@ -1,7 +1,12 @@
 import { validateImportManifest } from '../../../packages/ingestion/src/import-manifest.mjs';
 import type { AutomationConfig } from '../../../packages/database/src/automation-contract.mjs';
+import { specificEventHeadline } from './event-headline.ts';
 import { readDiscoveryDiagnostics } from './source-discovery-diagnostics.ts';
-import { decodeDiscoveryOutput, discoveryArticleLimit } from './source-discovery-output.ts';
+import {
+  decodeDiscoveryOutput,
+  discoveryAlternativeLimit,
+  discoveryArticleLimit,
+} from './source-discovery-output.ts';
 import type {
   DiscoveryRejectionReason,
   DiscoveryValidation,
@@ -17,13 +22,18 @@ export { discoverySearchLimit } from './source-discovery-diagnostics.ts';
 export const discoveryOutputTokens = 4096;
 export interface DiscoveryArticle extends DiscoverySource {
   alternatives?: DiscoverySource[];
+  additionalReports?: DiscoverySource[];
 }
+export type DiscoveryKnownEvent = Pick<DiscoverySource, 'title' | 'publishedAt'> & {
+  organizations?: readonly string[];
+};
 export interface DiscoveryResult {
   articles: DiscoveryArticle[];
   searchRequests: number | null;
   searchEvidence: 'search_count' | 'provider_url_citations';
   rejected: number;
   duplicates: number;
+  groupedReportCount?: number;
   windowStart: string;
   windowEnd: string;
   validation: DiscoveryValidation;
@@ -74,6 +84,7 @@ export function parseDiscoveryResponse(
   config: AutomationConfig,
   window: { windowStart: string; windowEnd: string },
   knownUrls: string[],
+  knownEvents: readonly DiscoveryKnownEvent[] = [],
 ): DiscoveryResult {
   if (!config.discovery || !body || typeof body !== 'object' || Array.isArray(body))
     throw new Error('discovery_invalid_output');
@@ -144,6 +155,26 @@ export function parseDiscoveryResponse(
     for (const reason of reasons)
       validation.reasonCounts[reason] = (validation.reasonCounts[reason] ?? 0) + 1;
   };
+  const organizations = new Set(
+    knownEvents.flatMap((row) =>
+      (row.organizations ?? [])
+        .map((name) => name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+  const headlineKey = (row: Pick<DiscoverySource, 'title' | 'publishedAt'>) =>
+    specificEventHeadline(row.title, row.publishedAt, organizations);
+  const knownHeadlines = new Set(
+    knownEvents
+      .filter(
+        (row) =>
+          row.publishedAt >= window.windowStart.slice(0, 10) &&
+          row.publishedAt <= window.windowEnd.slice(0, 10),
+      )
+      .map(headlineKey)
+      .filter(Boolean),
+  );
+  const collected = new Set(seen);
   let rejected = 0,
     duplicates = 0;
   for (const [index, row] of output.articles.entries()) {
@@ -154,16 +185,39 @@ export function parseDiscoveryResponse(
       continue;
     }
     if (seen.has(source.url)) {
+      if (collected.has(source.url)) {
+        const key = headlineKey(source);
+        if (key) knownHeadlines.add(key);
+      }
       duplicates++;
       continue;
     }
     seen.add(source.url);
     sources.push({ index, source, entry: row as Record<string, unknown> });
   }
-  const selected = sources.slice(0, Math.min(discoveryArticleLimit, config.discovery.maxSources));
-  if (sources.length > selected.length) {
+  const events: (typeof sources)[] = [];
+  const matches = new Map<string, typeof sources>();
+  let groupedReportCount = 0;
+  for (const row of sources) {
+    const key = headlineKey(row.source);
+    if (key && knownHeadlines.has(key)) {
+      duplicates++;
+      continue;
+    }
+    const existing = key ? matches.get(key) : undefined;
+    if (existing) {
+      existing.push(row);
+      groupedReportCount++;
+      continue;
+    }
+    const reports = [row];
+    events.push(reports);
+    if (key) matches.set(key, reports);
+  }
+  const selected = events.slice(0, Math.min(discoveryArticleLimit, config.discovery.maxSources));
+  if (events.length > selected.length) {
     validation.selectedCount = selected.length;
-    validation.deferredCount = sources.length - selected.length;
+    validation.deferredCount = events.length - selected.length;
   }
   const alternativeValidation: DiscoveryAlternativeValidation = {
     version: 1,
@@ -171,28 +225,44 @@ export function parseDiscoveryResponse(
     acceptedCount: 0,
     rejections: [],
   };
-  const hasAlternatives = selected.some(({ entry }) => Object.hasOwn(entry, 'alternatives'));
-  const articles: DiscoveryArticle[] = selected.map(({ index, source, entry }) => ({
-    ...source,
-    ...(Object.hasOwn(entry, 'alternatives')
-      ? {
-          alternatives: validateDiscoveryAlternatives(
+  const hasAlternatives = selected.some((event) =>
+    event.some(({ entry }) => Object.hasOwn(entry, 'alternatives')),
+  );
+  const articles: DiscoveryArticle[] = selected.map((event) => {
+    const primary = event[0]!;
+    const supplied = event.some(({ entry }) => Object.hasOwn(entry, 'alternatives'));
+    const alternatives = event.flatMap(({ entry, index }) =>
+      Object.hasOwn(entry, 'alternatives')
+        ? validateDiscoveryAlternatives(
             entry.alternatives,
             index,
             context,
             seen,
             primaryUrls,
             alternativeValidation,
-          ),
-        }
-      : {}),
-  }));
+          )
+        : [],
+    );
+    // Every report has passed citation, date and URL checks. Keep all original
+    // links in the receipt; the existing retry budget still permits two.
+    const linked = [...alternatives, ...event.slice(1).map((row) => row.source)];
+    return {
+      ...primary.source,
+      ...(supplied || linked.length
+        ? { alternatives: linked.slice(0, discoveryAlternativeLimit) }
+        : {}),
+      ...(linked.length > discoveryAlternativeLimit
+        ? { additionalReports: linked.slice(discoveryAlternativeLimit) }
+        : {}),
+    };
+  });
   return {
     articles,
     searchRequests: diagnostics.searchRequests,
     searchEvidence,
     rejected,
     duplicates,
+    ...(groupedReportCount ? { groupedReportCount } : {}),
     validation,
     ...(hasAlternatives ? { alternativeValidation } : {}),
     ...window,

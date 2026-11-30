@@ -1,4 +1,4 @@
-import { discoveryRules } from '@hzense/content/source-discovery-skill';
+import { discoveryRules, discoverySkillVersion } from '@hzense/content/source-discovery-skill';
 import type { DiscoverySourceHint } from './source-discovery-hints.ts';
 import type { GenerationAccess } from './signal-generation-core.ts';
 import { generationCost } from './signal-generation-core.ts';
@@ -24,11 +24,17 @@ import {
   type DiscoveryDiagnostics,
 } from './source-discovery-diagnostics.ts';
 import {
+  type DiscoveryKnownEvent,
   discoveryOutputTokens,
   discoverySearchLimit,
   discoveryWindow,
   parseDiscoveryResponse,
 } from './source-discovery-core.ts';
+
+export interface DiscoveryRequestReceipt {
+  skillVersion: string;
+  sites: string[];
+}
 
 const rejectedRequestStatuses = [400, 401, 402, 403, 404, 405, 413, 415, 422, 429];
 
@@ -95,8 +101,9 @@ export function createDiscoveryInvoker(
     registeredSources: readonly DiscoverySourceHint[];
     knownUrls: string[];
     publicKnownUrls?: string[];
+    knownEvents?: readonly DiscoveryKnownEvent[];
     allowedHosts: readonly string[];
-    beforeCall(): Promise<void>;
+    beforeCall(receipt: DiscoveryRequestReceipt): Promise<void>;
   }) => {
     assertDiscoveryConnection(input.access);
     if (!input.access.apiKey || !input.config.discovery)
@@ -180,6 +187,7 @@ export function createDiscoveryInvoker(
         throw new Error('discovery_input_too_large');
       // Fit optional hints into the final wire envelope without displacing the search plan or exclusions.
       const hints = input.registeredSources;
+      let sentHints: readonly DiscoverySourceHint[] = [];
       for (let count = hints.length; count > 0; count--) {
         userMessage.content = JSON.stringify({
           ...searchInput,
@@ -188,10 +196,15 @@ export function createDiscoveryInvoker(
         const candidate = JSON.stringify(routedRequest);
         if (Buffer.byteLength(candidate, 'utf8') <= discoveryRequestByteLimit) {
           serializedRequest = candidate;
+          sentHints = hints.slice(0, count);
           break;
         }
       }
-      await input.beforeCall();
+      const requestReceipt: DiscoveryRequestReceipt = {
+        skillVersion: discoverySkillVersion,
+        sites: [...new Set(sentHints.flatMap(({ hosts }) => hosts))],
+      };
+      await input.beforeCall(requestReceipt);
       called = true;
       // Raw compatible transport is intentional: SDK tool conversion must not strip the
       // OpenRouter-owned server tool, annotations, search usage or account cost receipt.
@@ -202,9 +215,16 @@ export function createDiscoveryInvoker(
       cost = await readApiCostMicrousd(response, connection.base_url);
       const body: unknown = await response.json();
       diagnostics = readDiscoveryDiagnostics(body);
-      const result = parseDiscoveryResponse(body, input.config, window, input.knownUrls);
+      const result = parseDiscoveryResponse(
+        body,
+        input.config,
+        window,
+        input.knownUrls,
+        input.knownEvents,
+      );
       return {
         result,
+        requestReceipt,
         diagnostics,
         costMicrousd: cost ?? discoveryEstimate(input.access),
         costSource: cost === null ? ('estimate' as const) : ('provider' as const),

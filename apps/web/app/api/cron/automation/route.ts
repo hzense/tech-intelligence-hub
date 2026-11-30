@@ -1,4 +1,6 @@
-import { dispatchDueAutomations } from '@/lib/server/automation';
+import { start } from 'workflow/api';
+import { readScheduledPage } from '@/lib/server/automation-schedule';
+import { automationScheduleWorkflow } from '@/workflows/automation-schedule';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -8,8 +10,15 @@ export async function GET(request: Request) {
   if (!token || token.length < 24 || request.headers.get('authorization') !== `Bearer ${token}`)
     return new Response(null, { status: 401 });
   try {
-    const result = await dispatchDueAutomations();
-    return Response.json(result, { headers: { 'Cache-Control': 'private, no-store' } });
+    const cutoff = new Date().toISOString();
+    const page = await readScheduledPage(cutoff, null);
+    const headers = { 'Cache-Control': 'private, no-store' };
+    if (!page.configs.length) return Response.json({ dispatched: 0, failed: 0 }, { headers });
+    const run = await start(automationScheduleWorkflow, [cutoff, page]);
+    return Response.json(
+      { status: 'accepted', schedulerRunId: run.runId },
+      { status: 202, headers },
+    );
   } catch {
     return Response.json(
       { error: 'unavailable' },

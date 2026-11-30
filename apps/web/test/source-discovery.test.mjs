@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { discoveryRules } from '@hzense/content/source-discovery-skill';
+import { discoveryRules, discoverySkillVersion } from '@hzense/content/source-discovery-skill';
 import { normalizeAutomationConfig } from '../../../packages/database/src/automation-contract.mjs';
 import {
   discoveryWindow,
@@ -542,7 +542,7 @@ test('fits ranked source hints into the serialized byte budget without dropping 
     hosts: ['registry' + i + '.org'],
   }));
   const h = harness();
-  await h.run({ registeredSources, publicKnownUrls });
+  const { requestReceipt } = await h.run({ registeredSources, publicKnownUrls });
   const sent = h.calls.find((call) => call.method === 'POST').body;
   const user = JSON.parse(JSON.parse(sent).messages[1].content);
   assert.ok(Buffer.byteLength(sent) <= 16_000);
@@ -554,6 +554,10 @@ test('fits ranked source hints into the serialized byte budget without dropping 
     user.registeredSources,
     registeredSources.slice(0, user.registeredSources.length),
   );
+  assert.deepEqual(requestReceipt, {
+    skillVersion: discoverySkillVersion,
+    sites: user.registeredSources.flatMap((source) => source.hosts),
+  });
 });
 test('requests cover every topic and expose only explicitly public exclusions; private history still deduplicates locally', async () => {
   const privateUrl = 'https://example.com/private-unpublished-source';
@@ -1287,4 +1291,115 @@ test('diagnostic readback omits untrusted fields and handles legacy or malformed
   });
   assert.ok(items.includes('搜索回执：搜索回执不可读'));
   assert.equal(items.join('').includes('private'), false);
+});
+
+test('same event reprints retain validated reports and leave slots for distinct model releases', () => {
+  const title = 'Example Systems releases the Aurora X1 inference model';
+  const original = { ...article('https://lab.org/aurora-x1'), title };
+  const copies = Array.from({ length: 3 }, (_, i) => ({
+    ...original,
+    url: `https://press${i}.org/aurora-x1`,
+  }));
+  const otherModel = { ...article('https://lab.org/aurora-x2'), title: title.replace('X1', 'X2') };
+  const nextDate = {
+    ...copies[0],
+    publishedAt: '2026-09-30',
+    url: 'https://another.org/x1-update',
+  };
+  const rows = [original, ...copies, otherModel, nextDate];
+  const result = parseDiscoveryResponse(envelope(rows), config, window, []);
+  assert.deepEqual(
+    result.articles.map((row) => row.url),
+    [original.url, otherModel.url, nextDate.url],
+  );
+  assert.deepEqual(result.articles[0].alternatives, copies.slice(0, 2));
+  assert.deepEqual(result.articles[0].additionalReports, copies.slice(2));
+  assert.equal(result.groupedReportCount, 3);
+  const uncited = parseDiscoveryResponse(
+    envelope(rows, [original.url, otherModel.url]),
+    config,
+    window,
+    [],
+  );
+  assert.deepEqual(uncited.articles, [original, otherModel]);
+  for (const [urls, events] of [
+    [[copies[1].url], []],
+    [[], [original]],
+  ]) {
+    const known = parseDiscoveryResponse(envelope(rows), config, window, urls, events);
+    assert.deepEqual(known.articles, [otherModel, nextDate]);
+  }
+});
+
+test('no hint receipt identifies an open search and contains no prompt or private exclusions', async () => {
+  const h = harness();
+  const { requestReceipt } = await h.run({
+    registeredSources: [],
+    knownUrls: ['https://private.org/internal'],
+  });
+  assert.deepEqual(requestReceipt, { skillVersion: discoverySkillVersion, sites: [] });
+  assert.match(requestReceipt.skillVersion, /^[a-f0-9]{64}$/);
+});
+
+test('a generic shared subject without an event action is not enough to group two articles', () => {
+  const rows = ['https://lab.org/one', 'https://other.org/two'].map((url) => ({
+    ...article(url),
+    title: 'The future of global semiconductor technology innovation',
+  }));
+  assert.deepEqual(parseDiscoveryResponse(envelope(rows), config, window, []).articles, rows);
+});
+
+const companyBulletins = ['https://alpha.org/news/results', 'https://beta.org/news/results'].map(
+  (url) => ({ ...article(url), title: '公司正式发布第三季度经营业绩公告' }),
+);
+test('two companies can publish separate quarterly results under the same generic headline', () => {
+  assert.deepEqual(
+    parseDiscoveryResponse(envelope(companyBulletins), config, window, []).articles,
+    companyBulletins,
+  );
+});
+
+test('a known announcement does not suppress another company with the same generic headline', () => {
+  assert.deepEqual(
+    parseDiscoveryResponse(
+      envelope(companyBulletins),
+      config,
+      window,
+      [companyBulletins[0].url],
+      [{ ...companyBulletins[0], organizations: ['甲集团'] }],
+    ).articles,
+    [companyBulletins[1]],
+  );
+});
+
+test('a named organization in the headline can identify reprints without a model number', () => {
+  const reports = companyBulletins.map((row) => ({
+    ...row,
+    title: '甲集团正式发布第三季度经营业绩公告',
+  }));
+  const knownEntities = [
+    { title: '此前公告', publishedAt: '2026-01-01', organizations: ['甲集团'] },
+  ];
+  assert.deepEqual(
+    parseDiscoveryResponse(envelope(reports), config, window, [], knownEntities).articles,
+    [{ ...reports[0], alternatives: [reports[1]] }],
+  );
+});
+
+test('an independently cited fallback from a grouped report remains available', () => {
+  const title = 'Acme releases the Aurora X2 inference model';
+  const primary = { ...article('https://lab.org/release'), title };
+  const fallback = article('https://journal.org/story');
+  const reprint = { ...primary, url: 'https://outlet.org/story' };
+  const result = parseDiscoveryResponse(
+    envelope(
+      [primary, { ...reprint, alternatives: [fallback] }],
+      [primary.url, reprint.url, fallback.url],
+    ),
+    config,
+    window,
+    [],
+  );
+  assert.deepEqual(result.articles, [{ ...primary, alternatives: [fallback, reprint] }]);
+  assert.equal(result.alternativeValidation.acceptedCount, 1);
 });

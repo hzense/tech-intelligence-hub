@@ -258,12 +258,35 @@ export async function deleteAutomationConfig({ pool, owner, request }) {
     ).rows[0];
   });
 }
-export async function readAutomationDashboard({ pool, owner }) {
+export async function readAutomationDashboard({ pool, owner, includeSchedule = false }) {
   owner = automationText(owner);
   return transaction(pool, async (client) => {
     const shape = await configShape(client);
     return {
       configDeletionAvailable: shape.canDelete,
+      ...(includeSchedule
+        ? {
+            schedule: (
+              await client.query(
+                `WITH due AS (
+           SELECT config->>'kind' AS kind, count(*)::int AS waiting,
+             extract(epoch FROM now()-min(next_run_at))::int AS "oldestWaitSeconds"
+           FROM public.automation_configs
+           WHERE owner_id=$1 AND enabled AND next_run_at<=now()${shape.active} GROUP BY 1
+         ), skipped AS (
+           SELECT snapshot->>'kind' AS kind, count(*)::int AS "budgetSkippedToday"
+           FROM public.automation_runs
+           WHERE owner_id=$1 AND trigger='scheduled' AND status='failed'
+             AND error_code IN ('budget_exceeded','discovery_daily_budget_exceeded','discovery_batch_budget_exceeded')
+             AND finished_at>=date_trunc('day',now(),'UTC') GROUP BY 1
+         ) SELECT kind, coalesce(waiting,0) AS waiting, coalesce("oldestWaitSeconds",0) AS "oldestWaitSeconds",
+             coalesce("budgetSkippedToday",0) AS "budgetSkippedToday"
+           FROM due FULL JOIN skipped USING (kind)`,
+                [owner],
+              )
+            ).rows,
+          }
+        : {}),
       configs: (
         await client.query(
           `SELECT ${shape.columns} FROM public.automation_configs WHERE owner_id=$1${shape.active} ORDER BY created_at DESC LIMIT 50`,
@@ -426,6 +449,97 @@ export async function enqueueAutomation({ pool, owner, request, beforeEnqueue })
     });
   });
 }
+async function scheduleLockedConfig(client, config, scheduledFor, plannedRunId) {
+  const frequency = normalizeAutomationConfig(config.config).frequency;
+  if (frequency === 'manual') return { outcome: 'changed' };
+  const slot = automationSlot(frequency, scheduledFor);
+  const id = plannedRunId ?? automationStableId({ configId: config.id, slot });
+  let result;
+  try {
+    const { run, created } = await enqueue(client, config, { id, slot, trigger: 'scheduled' });
+    result = { outcome: created ? 'created' : 'replayed', run };
+  } catch (error) {
+    if (error.code !== 'task_active') throw error;
+    result = { outcome: 'active' };
+  }
+  await client.query('UPDATE public.automation_configs SET next_run_at=$2 WHERE id=$1', [
+    config.id,
+    nextAutomationTime(frequency, scheduledFor),
+  ]);
+  return result;
+}
+
+// The cursor advances even past an unavailable or malformed configuration. New
+// schedules are outside this tick's fixed cutoff; each read moves at most five.
+export async function readDueAutomationPage({ pool, cutoff, cursor = null }) {
+  if (cursor) automationUuid(cursor.id);
+  return transaction(pool, async (client) => {
+    const shape = await configShape(client);
+    const { rows } = await client.query(
+      `SELECT id,revision,next_run_at::text AS "dueAt" FROM public.automation_configs
+         WHERE enabled AND next_run_at<=$1${shape.active}
+           AND ($2::timestamptz IS NULL OR (next_run_at,id)>($2::timestamptz,$3::uuid))
+         ORDER BY next_run_at,id LIMIT 6`,
+      [cutoff, cursor?.dueAt ?? null, cursor?.id ?? null],
+    );
+    const configs = rows.slice(0, 5).map(({ id, revision }) => ({ id, revision }));
+    // Keep Postgres' original timestamp precision across a page boundary.
+    const next = rows.length > 5 ? { dueAt: rows[4].dueAt, id: rows[4].id } : null;
+    return { configs, next };
+  });
+}
+
+export async function enqueuePlannedAutomation({
+  pool,
+  plan,
+  cutoff,
+  kinds,
+  allowAutomaticPublication,
+  preparationId,
+}) {
+  automationText(preparationId);
+  return transaction(pool, async (client) => {
+    await lock(client, plan.id);
+    const shape = await configShape(client);
+    const config = (
+      await client.query(
+        `SELECT ${shape.columns},clock_timestamp() AS now FROM public.automation_configs
+         WHERE id=$1 AND enabled AND revision=$2${shape.active} FOR UPDATE`,
+        [plan.id, plan.revision],
+      )
+    ).rows[0];
+    if (!config || config.config.frequency === 'manual') return { outcome: 'changed' };
+    if (
+      !kinds.includes(config.config.kind) ||
+      (config.config.publicationMode === 'automatic' && !allowAutomaticPublication)
+    )
+      return { outcome: 'not_ready' };
+    const frequency = config.config.frequency;
+    const slot = automationSlot(frequency, cutoff);
+    // All schedulers share UNIQUE(config_id,slot); only the durable preparation
+    // step that inserted the row can resume its hand-off after a lost commit ack.
+    const plannedRunId = automationStableId({ configId: plan.id, slot, preparationId });
+    // Missed historical periods coalesce into the latest period. Never spend
+    // tomorrow's budget on a stale continuation after midnight/week rollover.
+    if (slot !== automationSlot(frequency, config.now)) return { outcome: 'expired' };
+    if (!config.next_run_at || new Date(config.next_run_at).getTime() > Date.parse(cutoff)) {
+      const run = (
+        await client.query(
+          `SELECT id,owner_id,status FROM public.automation_runs
+         WHERE config_id=$1 AND slot=$2 AND config_revision=$3 AND trigger='scheduled'`,
+          [plan.id, slot, plan.revision],
+        )
+      ).rows[0];
+      return run?.id === plannedRunId && run.status === 'queued'
+        ? { outcome: 'queued', owner: run.owner_id, id: run.id }
+        : { outcome: run ? 'replayed' : 'changed' };
+    }
+    const { outcome, run } = await scheduleLockedConfig(client, config, cutoff, plannedRunId);
+    return run?.id === plannedRunId && run.status === 'queued'
+      ? { outcome: 'queued', owner: run.owner_id, id: run.id }
+      : { outcome };
+  });
+}
 export async function enqueueDueAutomations({
   pool,
   limit = 5,
@@ -472,20 +586,9 @@ export async function enqueueDueAutomations({
       ).rows[0];
       if (!config) continue;
       const now = (await client.query('SELECT clock_timestamp() AS now')).rows[0].now;
-      const frequency = normalizeAutomationConfig(config.config).frequency;
-      if (frequency === 'manual') continue;
-      const slot = automationSlot(frequency, now),
-        id = automationStableId({ configId: config.id, slot });
-      // The row lock serializes scheduler replicas; manual runs share advisory locking.
-      try {
-        result.push(await enqueue(client, config, { id, slot, trigger: 'scheduled' }));
-      } catch (error) {
-        if (error.code !== 'task_active') throw error;
-      }
-      await client.query('UPDATE public.automation_configs SET next_run_at=$2 WHERE id=$1', [
-        config.id,
-        nextAutomationTime(frequency, now),
-      ]);
+      const scheduled = await scheduleLockedConfig(client, config, now);
+      if (scheduled.run)
+        result.push({ run: scheduled.run, created: scheduled.outcome === 'created' });
     }
     return result;
   });
@@ -522,6 +625,13 @@ export async function claimAutomationRun({ pool, owner, id, limits }) {
     }
     let reserve = 0;
     const day = await budgetDay(client);
+    if (run.trigger === 'scheduled' && run.slot !== automationSlot(run.snapshot.frequency, day)) {
+      await client.query(
+        "UPDATE public.automation_runs SET status='cancelled',phase='schedule_expired',error_code='schedule_expired',finished_at=clock_timestamp() WHERE id=$1",
+        [id],
+      );
+      return null;
+    }
     // Discovery's real estimate is known only after resolving the pinned model.
     // Claiming a task must not reserve a fixed amount or reject against it.
     if (run.snapshot.kind === 'topic_insight') {
@@ -574,10 +684,31 @@ export async function readAutomationRun({ pool, owner, id }) {
   });
 }
 /** Atomic one-way paid-call fence, including duplicate workflow starts/replays. */
-export async function beginSourceDiscovery({ pool, owner, id, token, estimateMicrousd, limits }) {
+export async function beginSourceDiscovery({
+  pool,
+  owner,
+  id,
+  token,
+  estimateMicrousd,
+  limits,
+  requestReceipt,
+}) {
   owner = automationText(owner);
   automationUuid(id);
   automationUuid(token);
+  if (
+    requestReceipt !== undefined &&
+    (!requestReceipt ||
+      Object.keys(requestReceipt).some((key) => !['skillVersion', 'sites'].includes(key)) ||
+      typeof requestReceipt.skillVersion !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(requestReceipt.skillVersion) ||
+      !Array.isArray(requestReceipt.sites) ||
+      requestReceipt.sites.length > 36 ||
+      requestReceipt.sites.some(
+        (site) => typeof site !== 'string' || site.length > 253 || !/^[a-z0-9.-]+$/i.test(site),
+      ))
+  )
+    fail('invalid_request');
   if (!Number.isSafeInteger(estimateMicrousd) || estimateMicrousd < 1) fail('invalid_request');
   if (
     !limits ||
@@ -630,8 +761,15 @@ export async function beginSourceDiscovery({ pool, owner, id, token, estimateMic
     }
     const admitted = (
       await client.query(
-        "UPDATE public.automation_runs SET phase='discovering',budget_day=$4::date,reserved_microusd=$5 WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND phase='preparing' AND lease_until>clock_timestamp() RETURNING id",
-        [id, owner, token, day, estimateMicrousd],
+        "UPDATE public.automation_runs SET phase='discovering',budget_day=$4::date,reserved_microusd=$5,result=CASE WHEN $6::jsonb IS NULL THEN result ELSE COALESCE(result,'{}'::jsonb)||$6::jsonb END WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND phase='preparing' AND lease_until>clock_timestamp() RETURNING id",
+        [
+          id,
+          owner,
+          token,
+          day,
+          estimateMicrousd,
+          requestReceipt ? JSON.stringify({ discoveryRequest: requestReceipt }) : null,
+        ],
       )
     ).rows[0];
     if (!admitted) fail('stale_attempt');
@@ -802,9 +940,33 @@ export async function publishAutomationInsight({ pool, owner, id, confirm }) {
     return dto(row);
   });
 }
-export async function failAutomationDispatch({ pool, owner, id }) {
+export async function failAutomationDispatch({ pool, owner, id, preStartReason }) {
   automationText(owner);
   automationUuid(id);
+  if (preStartReason !== undefined) {
+    if (
+      ![
+        'execution_disabled',
+        'profile_not_ready',
+        'not_configured',
+        'revision_conflict',
+        'not_found',
+        'database_unavailable',
+        'discovery_connection_unsupported',
+        'discovery_topic_invalid',
+        'insight_topic_not_leaf',
+        'insight_topic_not_tracked',
+      ].includes(preStartReason)
+    )
+      fail('invalid_request');
+    return transaction(pool, (client) =>
+      client.query(
+        `UPDATE public.automation_runs SET status='failed', phase='admission_failed', error_code=$3,
+       finished_at=clock_timestamp() WHERE id=$1 AND owner_id=$2 AND status='queued' AND phase='queued'`,
+        [id, owner, preStartReason],
+      ),
+    );
+  }
   return transaction(pool, (client) =>
     client.query(
       "UPDATE public.automation_runs SET status='unknown',phase='dispatch_unknown',error_code='dispatch_unknown',finished_at=clock_timestamp() WHERE id=$1 AND owner_id=$2 AND status='queued'",

@@ -22,6 +22,11 @@ export interface UnifiedSignalContent {
   sources: { id: string | null; name: string | null; url: string }[];
   related_entities: { id: string; name: string; type: string }[];
 }
+export type UnifiedSignalRelations = Pick<
+  UnifiedSignalContent,
+  'occurred_at' | 'captured_at' | 'people' | 'organizations' | 'topics' | 'related_entities'
+>;
+export function assertUnifiedSignalRelations(value: unknown): UnifiedSignalRelations;
 export const UNIFIED_SIGNAL_SCHEMA: '4.0.0';
 export class UnifiedSignalError extends Error {
   code: string;

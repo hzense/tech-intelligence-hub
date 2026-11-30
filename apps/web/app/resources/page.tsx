@@ -2,8 +2,9 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ResourceCard } from '@/components/resource-cards';
 import styles from '@/components/resource-directory.module.css';
+import { resourcePage } from '@/lib/public-list-pagination';
 import { SiteShell } from '@/components/site-shell';
-import { getPublicExploration } from '@/lib/public-exploration-runtime';
+import { getPublicResourceDirectory } from '@/lib/public-list-runtime';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = {
@@ -12,16 +13,66 @@ export const metadata: Metadata = {
   alternates: { canonical: '/resources' },
 };
 
-export default async function ResourcesPage() {
-  const data = await getPublicExploration();
+type ResourceKind = 'organizations' | 'people';
+
+function ResourcePageNav({
+  group,
+  page,
+  otherPage,
+  pages,
+}: {
+  group: ResourceKind;
+  page: number;
+  otherPage: number;
+  pages: number;
+}) {
+  if (pages <= 1) return null;
+  const label = group === 'organizations' ? '组织' : '人物';
+  const href = (number: number) => {
+    const params = new URLSearchParams();
+    if (number > 1) params.set(group, String(number));
+    if (otherPage > 1)
+      params.set(group === 'organizations' ? 'people' : 'organizations', String(otherPage));
+    return `/resources${params.size ? '?' + params.toString() : ''}#${group}`;
+  };
+  return (
+    <nav aria-label={`${label}翻页`} className="public-list-pages">
+      {page > 1 && (
+        <Link prefetch={false} href={href(page - 1)}>
+          ← 上一页
+        </Link>
+      )}
+      <span aria-current="page">
+        第 {page} / {pages} 页
+      </span>
+      {page < pages && (
+        <Link prefetch={false} href={href(page + 1)}>
+          下一页 →
+        </Link>
+      )}
+    </nav>
+  );
+}
+
+export default async function ResourcesPage({
+  searchParams,
+}: {
+  searchParams: Promise<Partial<Record<ResourceKind, string | string[]>>>;
+}) {
+  const params = await searchParams;
+  const data = await getPublicResourceDirectory();
   const topicNames = new Map(data.taxonomy.topics.map((topic) => [topic.id, topic.name]));
   // The directory is derived from the same public Signal authority as the
   // Signal page. Never create an entity page from a display-only name.
   const linked = data.entities.filter((entity) => entity.signals.length > 0);
-  const organizations = linked.filter(
-    (entity) => entity.type === 'company' || entity.type === 'institution',
+  const organizations = resourcePage(
+    linked.filter((entity) => entity.type === 'company' || entity.type === 'institution'),
+    params.organizations,
   );
-  const people = linked.filter((entity) => entity.type === 'person');
+  const people = resourcePage(
+    linked.filter((entity) => entity.type === 'person'),
+    params.people,
+  );
   return (
     <SiteShell>
       <main className={`page-main section-shell ${styles.directory}`}>
@@ -34,8 +85,8 @@ export default async function ResourcesPage() {
           </p>
         </section>
         <nav className={styles.jumpLinks} aria-label="跳转到资源类型">
-          <Link href="#organizations">组织 · {organizations.length}</Link>
-          <Link href="#people">人物 · {people.length}</Link>
+          <Link href="#organizations">组织 · {organizations.total}</Link>
+          <Link href="#people">人物 · {people.total}</Link>
         </nav>
         <section
           className={styles.section}
@@ -46,30 +97,42 @@ export default async function ResourcesPage() {
             <h2 id="organization-heading">相关组织</h2>
             <p>简介说明组织背景与业务；关联议题和活跃度单独来自本站公开信号。</p>
           </div>
-          {organizations.length ? (
+          {organizations.total ? (
             <div className={styles.grid}>
-              {organizations.map((entity) => (
+              {organizations.entries.map((entity) => (
                 <ResourceCard key={entity.id} entity={entity} topicNames={topicNames} />
               ))}
             </div>
           ) : (
             <p className={styles.empty}>暂无关联公开信号的已登记组织。</p>
           )}
+          <ResourcePageNav
+            group="organizations"
+            page={organizations.number}
+            pages={organizations.pages}
+            otherPage={people.number}
+          />
         </section>
         <section className={styles.section} id="people" aria-labelledby="people-heading">
           <div className={styles.sectionHeading}>
             <h2 id="people-heading">关键人物</h2>
             <p>简介说明人物身份与经历；头像缺少可靠来源时显示姓名缩写。</p>
           </div>
-          {people.length ? (
+          {people.total ? (
             <div className={styles.grid}>
-              {people.map((entity) => (
+              {people.entries.map((entity) => (
                 <ResourceCard key={entity.id} entity={entity} topicNames={topicNames} />
               ))}
             </div>
           ) : (
             <p className={styles.empty}>暂无关联公开信号的已登记人物。</p>
           )}
+          <ResourcePageNav
+            group="people"
+            page={people.number}
+            pages={people.pages}
+            otherPage={organizations.number}
+          />
         </section>
         <p className={styles.note}>
           活跃度按信号日期统计，截至 {new Date().toISOString().slice(0, 10)}

@@ -6,7 +6,15 @@ import { fileURLToPath, URL } from 'node:url';
 import { build } from 'esbuild';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { buildSignalRadar, radarRankingVersion } from '../lib/signal-radar-model.ts';
+import { buildRadarOverview } from '../lib/radar-overview.ts';
+import { groupRadarEvents } from '../lib/radar-evidence.ts';
+import { buildRadarHotspots } from '../lib/radar-hotspots.ts';
+import { filterRadarWindow } from '../lib/radar-window.ts';
+import {
+  buildRadarResources,
+  buildSignalRadar,
+  radarRankingVersion,
+} from '../lib/signal-radar-model.ts';
 import { primaryNavigation } from '../lib/site-navigation.ts';
 
 const now = new Date('2026-09-26T12:00:00.000Z');
@@ -394,7 +402,7 @@ test('radial word cloud renders topics and range controls before revealing any d
   );
   assert.match(html, /技术热点词云/);
   assert.match(html, /data-hotspot-id="topic-models"/);
-  assert.match(html, /模型，近 30 日 1 条/);
+  assert.match(html, /模型，近 30 日 1 个事件/);
   assert.doesNotMatch(html, /<dialog|id="radar-detail-panel"/);
   assert.doesNotMatch(html, /href="\/persons\/person-0"/);
   assert.doesNotMatch(html, /href="\/resources\/company-0"/);
@@ -418,7 +426,7 @@ test('radar markup hides nodes outside the active range and explains the empty s
   );
   assert.doesNotMatch(html, /人工智能，近 30 日/);
   assert.match(html, /所选时间范围暂无公开信号/);
-  assert.match(html, /累计 1 条/);
+  assert.match(html, /累计 1 个事件/);
   assert.doesNotMatch(html, /安全，近 30 日/);
   assert.doesNotMatch(html, /智能体记忆/);
 });
@@ -434,12 +442,176 @@ test('homepage authority, redirect and navigation exclude retired report routes'
   );
   const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
   const home = await read('../app/page.tsx');
-  assert.match(home, /getPublicExploration/);
-  assert.match(home, /entities: data\.entities/);
+  assert.match(home, /getPublicRadarModel/);
+  const reader = await read('../lib/server/public-radar.ts');
+  assert.match(reader, /withUnifiedRadarSnapshot/);
+  assert.match(reader, /buildRadarOverview/);
+  assert.match(reader, /getPublicExploration/);
   assert.match(home, /showFooter=\{false\}/);
   assert.match(home, /force-dynamic/);
   assert.doesNotMatch(home, /getRadarEntries|getDailyEntries|catch\s*\(/);
   assert.match(await read('../app/radar/page.tsx'), /permanentRedirect\('\/'\)/);
   assert.doesNotMatch(await read('../components/site-shell.tsx'), /\/daily|\/weekly/);
   assert.match(await read('../components/mobile-navigation.tsx'), /primaryNavigation\.map/);
+});
+
+test('radar counts event activity independently from coverage, retains evidence and all topic assignments', () => {
+  const title = '示例研究院发布新一代 Aurora X1 推理模型';
+  const row = (id, url, extra = {}) =>
+    signal(id, undefined, { title, public_sources: [{ id: 'src', name: '新闻', url }], ...extra });
+  const original = row('one', 'https://lab.org/releases/aurora?utm_medium=news');
+  const duplicate = row('two', 'https://news.press.co.uk/a', {
+    topics: ['topic-agents'],
+    public_sources: [
+      { url: 'https://news.press.co.uk/a' },
+      { url: 'https://www.press.co.uk/b' },
+      { url: 'https://lab.org/releases/aurora#top' },
+    ],
+  });
+  const other = row('three', 'https://lab.org/releases/x2', { title: title.replace('X1', 'X2') });
+  const domain = compute([original, duplicate, other]);
+  assert.equal(domain.totalCount, 2);
+  const window = filterRadarWindow(domain, { kind: 'days', days: 30 });
+  assert.deepEqual([window.recentCount, window.reportCount, window.sourceCount], [2, 4, 2]);
+  const agent = buildRadarHotspots(domain, window).find(({ id }) => id === 'topic-agents');
+  assert.deepEqual([agent.recentCount, agent.reportCount, agent.sourceCount], [1, 3, 2]);
+  assert.equal(
+    agent.series.reduce((n, row) => n + row.count, 0),
+    1,
+  );
+  assert.deepEqual(
+    domain.signalIndex.find(({ id }) => id === 'one').reportSources.map((r) => r.url),
+    ['https://lab.org/releases/aurora', 'https://news.press.co.uk/a', 'https://www.press.co.uk/b'],
+  );
+  const withdrawn = filterRadarWindow(compute([original, other]), { kind: 'days', days: 30 });
+  assert.deepEqual(
+    [withdrawn.recentCount, withdrawn.reportCount, withdrawn.sourceCount],
+    [2, 2, 1],
+  );
+
+  const review = (rows, associations) =>
+    groupRadarEvents(
+      rows,
+      now.valueOf(),
+      () => 1,
+      () => 1,
+      associations,
+    );
+  assert.equal(review([original, duplicate], { two: 'distinct-report' }).events.length, 2);
+  assert.equal(
+    review([original, { ...duplicate, title: '另一篇报道的标题' }], {
+      one: 'confirmed',
+      two: 'confirmed',
+    }).events.length,
+    1,
+  );
+  assert.equal(
+    review([original, { ...duplicate, public_organizations: [{ name: '另一个组织' }] }], {}).events
+      .length,
+    2,
+  );
+  assert.equal(
+    review([original, { ...duplicate, occurred_at: '2026-09-24T12:00:00Z' }], {}).events.length,
+    2,
+  );
+});
+
+test('light relation projection and full public radar retain the same resource totals across the active interval', () => {
+  const org = { id: 'company-lab', name: 'Lab', type: 'company' };
+  const person = { id: 'person-ada', name: 'Ada', type: 'person' };
+  const at = '2026-09-24T00:00:00Z';
+  const title = 'Lab releases the Aurora X2 inference model';
+  const recent = signal('current', at, {
+    title,
+    public_organizations: [{ id: 'org-0', name: 'Lab', canonical_entity_id: org.id }],
+    public_people: [],
+  });
+  const alsoReported = {
+    ...recent,
+    id: 'reprint',
+    summary: 'Another account of the same event',
+    public_people: [{ id: 'person-0', name: 'Ada', canonical_entity_id: person.id }],
+  };
+  const earlier = signal('old', '2026-01-12T00:00:00Z', {
+    title: 'An earlier release',
+    public_organizations: recent.public_organizations,
+  });
+  const rows = [recent, alsoReported, earlier];
+  const light = buildRadarOverview(
+    rows.map((row) => ({ ...row, priority: 1, version: 1 })),
+    topics,
+    now,
+  );
+  const entities = [org, person];
+  const relations = new Map(
+    rows.map(({ id, entities, publication_basis, public_people, public_organizations }) => [
+      id,
+      { id, entities, publication_basis, public_people, public_organizations },
+    ]),
+  );
+  const resources = buildRadarResources(
+    light.model.signalIndex,
+    (id) => light.membersById.get(id).map((member) => relations.get(member)),
+    entities,
+    light.model.recentStart,
+  );
+  const model = compute(rows, { entities });
+  assert.deepEqual(resources, model.resources);
+  const chips = buildRadarHotspots(
+    { ...light.model, resources },
+    filterRadarWindow(light.model, { kind: 'days', days: 30 }),
+  )[0];
+  assert.deepEqual(
+    chips.resources.map((r) => [r.id, r.recentCount, r.totalCount]),
+    [
+      [org.id, 1, 2],
+      [person.id, 1, 1],
+    ],
+  );
+});
+
+test('an exact legacy copy joins only one compatible unreviewed event and cannot bridge conflicting identities', () => {
+  const at = '2026-09-24T00:00:00Z';
+  const published = signal('published', at, {
+    title: '示例实验室发布量子芯片 Aurora Q1',
+    summary: '首发报告。',
+    public_organizations: [{ name: '实验室 A' }],
+  });
+  const sparse = legacy('archive', '2026-09-24T00:00:00.000Z', {
+    title: published.title,
+    summary: published.summary,
+    public_organizations: [],
+  });
+  const other = { ...published, id: 'conflict', public_organizations: [{ name: '实验室 B' }] };
+  const events = (rows, overrides = {}) =>
+    groupRadarEvents(
+      rows,
+      now.getTime(),
+      (row) => Number(row.id !== 'archive'),
+      () => 1,
+      overrides,
+    ).events;
+  for (const rows of [
+    [sparse, published],
+    [published, sparse],
+  ]) {
+    const result = events(rows);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].representative.id, 'published');
+    assert.deepEqual(
+      result[0].members.map((row) => row.id),
+      ['published', 'archive'],
+    );
+  }
+  assert.equal(
+    events([sparse, published, { ...published, id: 'copy', summary: '另一篇报道' }]).length,
+    1,
+  );
+  assert.equal(events([sparse, published, other]).length, 3);
+  assert.equal(events([sparse, published, other], { conflict: 'reviewed-separate' }).length, 3);
+  assert.equal(events([sparse, published], { archive: 'reviewed-separate' }).length, 2);
+  assert.equal(events([{ ...sparse, summary: '另一个摘要' }, published]).length, 2);
+  assert.equal(events([{ ...sparse, occurred_at: '2026-09-24T12:00:00Z' }, published]).length, 2);
+  const generic = [sparse, published, other].map((row) => ({ ...row, title: '简讯' }));
+  assert.equal(events(generic).length, 3);
 });

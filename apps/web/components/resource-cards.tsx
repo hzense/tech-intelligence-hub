@@ -1,5 +1,6 @@
 import Image from 'next/image';
 import Link from 'next/link';
+import type { SignalRelations } from '@/lib/public-signal-reader-core';
 import type { PublicEntitySummary } from '@/lib/public-exploration-core';
 import {
   formatEntityType,
@@ -16,7 +17,7 @@ export function ResourceImage({
   entity,
   decorative = false,
 }: {
-  entity: PublicEntitySummary;
+  entity: PublicEntitySummary<SignalRelations>;
   decorative?: boolean;
 }) {
   const media = resourceMedia(entity.id);
@@ -56,7 +57,7 @@ export function ResourceCard({
   entity,
   topicNames,
 }: {
-  entity: PublicEntitySummary;
+  entity: PublicEntitySummary<SignalRelations>;
   topicNames: ReadonlyMap<string, string>;
 }) {
   const topics = resourceTopics(entity, topicNames).slice(0, 2);
@@ -64,7 +65,7 @@ export function ResourceCard({
   const profile = resourceProfile(entity);
   return (
     <article className={styles.card}>
-      <Link className={styles.cardLink} href={resourceHref(entity)}>
+      <Link prefetch={false} className={styles.cardLink} href={resourceHref(entity)}>
         <div className={styles.cardTop}>
           <ResourceImage entity={entity} decorative />
           <span className={styles.kind}>{formatEntityType(entity.type)}</span>
