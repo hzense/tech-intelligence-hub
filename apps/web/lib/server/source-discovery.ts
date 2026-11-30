@@ -12,6 +12,7 @@ import * as store from '../../../../packages/database/src/automation-store.mjs';
 import { normalizeAutomationConfig } from '../../../../packages/database/src/automation-contract.mjs';
 import {
   DiscoveryFailure,
+  type DiscoveryRequestReceipt,
   discoveryEstimate,
   invokeSourceDiscovery,
 } from '../source-discovery-provider';
@@ -27,6 +28,7 @@ export async function discoverSources(owner: string, id: string): Promise<string
   let budget: store.AutomationDiscoveryBudget | undefined;
   let budgetRejected = false;
   let missingTopics: Array<{ id: string; name: string }> = [];
+  let sent: DiscoveryRequestReceipt | undefined;
   let receipt: Awaited<ReturnType<typeof invokeSourceDiscovery>> | undefined;
   try {
     const [access, { sources, taxonomy }, signals, previousUrls, publishableTopics] =
@@ -58,13 +60,17 @@ export async function discoverSources(owner: string, id: string): Promise<string
         run.created_at,
         signals,
       ),
+      knownEvents: signals.map((signal) => ({
+        title: signal.title,
+        publishedAt: signal.occurred_at.slice(0, 10),
+      })),
       publicKnownUrls: signals.flatMap((s) => (s.public_sources ?? []).map((source) => source.url)),
       knownUrls: [
         ...previousUrls,
         ...signals.flatMap((s) => (s.public_sources ?? []).map((source) => source.url)),
       ],
       allowedHosts: readAiBackendConfiguration(process.env).allowedHosts,
-      beforeCall: async () => {
+      beforeCall: async (requestReceipt) => {
         try {
           // Reserve this model's estimate under the shared daily-budget lock,
           // atomically with the one-way paid-call fence. A fixed insight reserve
@@ -75,6 +81,7 @@ export async function discoverSources(owner: string, id: string): Promise<string
             id,
             token: run.lease_token!,
             estimateMicrousd,
+            requestReceipt,
             limits,
           });
         } catch (error) {
@@ -86,6 +93,7 @@ export async function discoverSources(owner: string, id: string): Promise<string
           }
           throw error;
         }
+        sent = requestReceipt;
         admitted = true;
       },
     });
@@ -108,6 +116,7 @@ export async function discoverSources(owner: string, id: string): Promise<string
       phase: 'sources_discovered',
       result: {
         ...(budget ? { discoveryBudget: budget } : {}),
+        discoveryRequest: completion.requestReceipt,
         discovery: completion.result,
         discoveryDiagnostics: completion.diagnostics,
         discoveryCostMicrousd: completion.costMicrousd,
@@ -163,6 +172,7 @@ export async function discoverSources(owner: string, id: string): Promise<string
       phase: rejectedWithoutCharge ? 'discovery_rejected' : 'discovery_failed',
       result: {
         ...(budget ? { discoveryBudget: budget } : {}),
+        ...(sent ? { discoveryRequest: sent } : {}),
         ...(missingTopics.length ? { discoveryMissingTopics: missingTopics } : {}),
         ...(receipt
           ? {

@@ -2437,3 +2437,27 @@ input {
     padding: 30px 24px;
   }
 }
+
+.public-list-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-top: 1.5rem;
+  color: var(--muted);
+}
+.public-list-pages a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0.45rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  color: var(--brand);
+  font-weight: 650;
+}
+.public-list-pages a:hover,
+.public-list-pages a:focus-visible {
+  border-color: var(--brand);
+}

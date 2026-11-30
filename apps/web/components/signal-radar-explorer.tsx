@@ -1,8 +1,9 @@
 'use client';
 
-import { useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { filterRadarWindow, type RadarExplorerData, type RadarTimeRange } from '@/lib/radar-window';
-import { buildRadarHotspots } from '@/lib/radar-hotspots';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import type { RadarTimeRange } from '@/lib/radar-window';
+import type { RadarContinuation, RadarDetail, RadarSummary } from '@/lib/radar-public-view';
+import { radarRequestParams } from '@/lib/radar-request';
 import { RadarWordCloud } from './radar-word-cloud';
 import { RadarHotspotDialog } from './radar-hotspot-dialog';
 import styles from './signal-radar.module.css';
@@ -17,38 +18,101 @@ const subscribeCompact = (listener: () => void) => {
 const isCompact = () => window.matchMedia(compactQuery).matches;
 const serverCompact = () => false;
 
-export function SignalRadarExplorer({ data: sourceData }: { data: RadarExplorerData }) {
+export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
   const compact = useSyncExternalStore(subscribeCompact, isCompact, serverCompact);
   const cloudLimit = compact ? 12 : 30;
   const [range, setRange] = useState<RadarTimeRange>({ kind: 'days', days: 30 });
   const [rangeChoice, setRangeChoice] = useState('30');
-  const [startDate, setStartDate] = useState(date(sourceData.recentStart));
-  const [endDate, setEndDate] = useState(date(sourceData.asOf));
-  const [rangeError, setRangeError] = useState('');
-  const data = useMemo(() => filterRadarWindow(sourceData, range), [sourceData, range]);
-  const hotspots = useMemo(() => buildRadarHotspots(sourceData, data), [sourceData, data]);
-  // No initial selection: details are created only after an explicit click.
-  const [selectedId, setSelectedId] = useState<string | null>();
-  const selected = hotspots.find((hotspot) => hotspot.id === selectedId);
+  const [startDate, setStartDate] = useState(date(initial.period.rangeStart));
+  const [endDate, setEndDate] = useState(date(initial.period.asOf));
+  const [error, setError] = useState('');
+  const [summary, setSummary] = useState(initial);
+  const [detail, setDetail] = useState<RadarDetail | null>(null);
+  const [pending, setPending] = useState<'range' | 'detail' | 'more' | null>(null);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
   const [showAllWords, setShowAllWords] = useState(false);
-  const selectedSignals = useMemo(() => {
-    if (!selected) return data.signalIndex;
-    const ids = new Set(selected.signalIds);
-    return data.signalIndex.filter((signal) => ids.has(signal.id));
-  }, [data.signalIndex, selected]);
+  const { period: data, words: hotspots } = summary;
   const words = useMemo(
     () => (showAllWords ? hotspots : hotspots.slice(0, cloudLimit)),
     [hotspots, showAllWords, cloudLimit],
   );
-  const applyRange = (next: RadarTimeRange) => {
+  async function load(
+    next: RadarTimeRange,
+    selection?: { topic: string | null; after?: RadarDetail['next'] },
+  ) {
+    request.current?.abort();
+    const active = new AbortController();
+    request.current = active;
+    const more = Boolean(selection?.after);
+    if (!more) setDetail(null);
+    setError('');
+    setPending(selection ? (more ? 'more' : 'detail') : 'range');
     try {
-      filterRadarWindow(sourceData, next);
-      setRange(next);
-      setSelectedId(undefined);
-      setRangeError('');
-    } catch (error) {
-      setRangeError(error instanceof Error ? error.message : '请选择有效的时间范围。');
+      const params = radarRequestParams(next, initial.period.asOf, selection);
+      const response = await fetch(`/api/radar?${params}`, {
+        cache: 'no-store',
+        signal: active.signal,
+      });
+      if (active.signal.aborted) return;
+      if (selection && response.status === 404) {
+        setDetail(null);
+        await load(next);
+        return;
+      }
+      if (!response.ok) {
+        if (response.status === 400) {
+          const problem = await response.json();
+          throw new Error(problem.message);
+        }
+        throw new Error('雷达数据暂时无法读取，请重试。');
+      }
+      if (selection) {
+        const result: RadarDetail | RadarContinuation = await response.json();
+        if (!active.signal.aborted)
+          setDetail((previous) => {
+            if (!('append' in result)) return result;
+            if (!previous || previous.revision !== result.revision) return null;
+            return {
+              ...previous,
+              next: result.next,
+              signals: [...previous.signals, ...result.signals],
+            };
+          });
+      } else {
+        const result: RadarSummary = await response.json();
+        if (!active.signal.aborted) {
+          setSummary(result);
+          setRange(next);
+        }
+      }
+    } catch (cause) {
+      if (!active.signal.aborted) {
+        setError(
+          cause instanceof TypeError
+            ? '雷达数据暂时无法读取，请重试。'
+            : cause instanceof Error
+              ? cause.message
+              : '雷达数据暂时无法读取，请重试。',
+        );
+        if (!selection && next.kind !== 'custom')
+          setRangeChoice(range.kind === 'days' ? String(range.days) : range.kind);
+      }
+    } finally {
+      if (!active.signal.aborted) setPending(null);
     }
+  }
+  const open = (topic: string | null) => {
+    if (pending !== 'range') void load(range, { topic });
+  };
+  const close = () => {
+    request.current?.abort();
+    setPending(null);
+    setDetail(null);
+    setError('');
+  };
+  const applyRange = (next: RadarTimeRange) => {
+    void load(next);
   };
   const applyCustomRange = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -71,7 +135,12 @@ export function SignalRadarExplorer({ data: sourceData }: { data: RadarExplorerD
               onChange={(event) => {
                 const choice = event.target.value;
                 setRangeChoice(choice);
-                setRangeError('');
+                if (choice === 'custom') {
+                  request.current?.abort();
+                  setPending(null);
+                  setDetail(null);
+                }
+                setError('');
                 if (choice !== 'custom')
                   applyRange(
                     choice === 'all' ? { kind: 'all' } : { kind: 'days', days: Number(choice) },
@@ -96,9 +165,9 @@ export function SignalRadarExplorer({ data: sourceData }: { data: RadarExplorerD
                 type="date"
                 required
                 value={startDate}
-                max={date(sourceData.asOf)}
+                max={date(initial.period.asOf)}
                 onChange={(event) => setStartDate(event.target.value)}
-                aria-describedby={rangeError ? 'radar-range-error' : undefined}
+                aria-describedby={error ? 'radar-range-error' : undefined}
               />
             </label>
             <label>
@@ -107,27 +176,28 @@ export function SignalRadarExplorer({ data: sourceData }: { data: RadarExplorerD
                 type="date"
                 required
                 value={endDate}
-                max={date(sourceData.asOf)}
+                max={date(initial.period.asOf)}
                 onChange={(event) => setEndDate(event.target.value)}
-                aria-describedby={rangeError ? 'radar-range-error' : undefined}
+                aria-describedby={error ? 'radar-range-error' : undefined}
               />
             </label>
             <button type="submit">应用日期</button>
           </form>
         )}
-        {rangeError && (
+        {error && !detail && (
           <p id="radar-range-error" className={styles.error} role="alert">
-            {rangeError}
+            {error}
           </p>
         )}
         <div className={styles.rangeSummary}>
           <span role="status">
-            当前：{data.rangeLabel} · {data.recentCount} 条信号
+            当前：{data.rangeLabel} · {data.recentCount} 个独立事件 · {data.reportCount} 篇报道 ·{' '}
+            {data.sourceCount} 个来源站点
           </span>
           <span>
             {date(data.rangeStart)} —{' '}
             {range.kind === 'custom' ? range.endDate : date(data.rangeEnd)} UTC · 累计{' '}
-            {data.totalCount} 条
+            {data.totalCount} 个事件
           </span>
         </div>
         {data.recentCount === 0 && (
@@ -136,7 +206,12 @@ export function SignalRadarExplorer({ data: sourceData }: { data: RadarExplorerD
           </p>
         )}
 
-        <RadarWordCloud hotspots={words} rangeLabel={data.rangeLabel} onSelect={setSelectedId} />
+        {(pending === 'range' || pending === 'detail') && (
+          <p role="status">正在读取{pending === 'range' ? '热点' : '详情'}…</p>
+        )}
+        <div inert={pending === 'range'}>
+          <RadarWordCloud hotspots={words} rangeLabel={data.rangeLabel} onSelect={open} />
+        </div>
         <div className={styles.cloudActions}>
           <span>热点居中 · 点击词语探索</span>
           {hotspots.length > cloudLimit && (
@@ -148,23 +223,23 @@ export function SignalRadarExplorer({ data: sourceData }: { data: RadarExplorerD
               {showAllWords ? '收起更多热点' : `显示全部热点（${hotspots.length}）`}
             </button>
           )}
-          <button type="button" aria-haspopup="dialog" onClick={() => setSelectedId(null)}>
+          <button type="button" aria-haspopup="dialog" onClick={() => open(null)}>
             全部信号
           </button>
         </div>
         <div className={styles.legend}>
           {data.previousLabel === null ? (
             <>
-              <span>字号与颜色：累计信号量</span>
+              <span>字号与颜色：累计独立事件数</span>
               <span data-heat="low">较少</span>
               <span data-heat="medium">中等</span>
               <span data-heat="high">较多</span>
               <span data-heat="peak">最多</span>
-              <span>按相对信号量分档，不表示升降温</span>
+              <span>按事件数分档</span>
             </>
           ) : (
             <>
-              <span>字号：所选时段信号量</span>
+              <span>字号：所选时段独立事件数</span>
               <span data-trend="rising">↗ 升温／新收录</span>
               <span data-trend="steady">→ 平稳</span>
               <span data-trend="falling">↘ 降温</span>
@@ -172,12 +247,21 @@ export function SignalRadarExplorer({ data: sourceData }: { data: RadarExplorerD
             </>
           )}
         </div>
-        {selectedId !== undefined && (
+        {detail && (
           <RadarHotspotDialog
-            hotspot={selected}
-            signals={selectedSignals}
-            data={data}
-            onClose={() => setSelectedId(undefined)}
+            hotspot={detail.hotspot}
+            signals={detail.signals}
+            signalCount={detail.signalCount}
+            assessment={detail.assessment}
+            data={detail.period}
+            loadingMore={pending === 'more'}
+            moreError={error}
+            hasMore={detail.next !== null}
+            onMore={() => {
+              if (detail.next)
+                void load(range, { topic: detail.hotspot?.id ?? null, after: detail.next });
+            }}
+            onClose={close}
           />
         )}
       </section>

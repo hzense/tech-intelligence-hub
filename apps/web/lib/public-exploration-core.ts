@@ -2,8 +2,13 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { SeedEntity } from '@hzense/content';
 import { isExcludedPublicPerson } from '@hzense/ingestion/person-resource-policy';
-import type { SignalEntry, PublicSignalPerson } from './public-signal-reader-core.ts';
-import { signalPublication, toUnifiedSignal } from './unified-signal-core.ts';
+import {
+  editorialBasis,
+  type SignalRelations,
+  type SignalEntry,
+  type PublicSignalPerson,
+} from './public-signal-reader-core.ts';
+import { publicSignalParticipants, toUnifiedSignal } from './unified-signal-core.ts';
 import { createTopicDomainResolver } from './topic-domain.ts';
 
 export const signalPageSize = 12;
@@ -29,8 +34,10 @@ export interface SignalFilters {
 }
 
 /** Eligibility is granted by the public readers, never inferred from Seed status. */
-export function isCurrentSignal(entry: SignalEntry): boolean {
-  return signalPublication(entry).state === 'published';
+export function isCurrentSignal(
+  entry: Pick<SignalRelations, 'public_version' | 'publication_basis'>,
+): boolean {
+  return editorialBasis(entry) || entry.public_version !== undefined;
 }
 
 function first(params: ExplorationParams, key: string): string {
@@ -257,11 +264,11 @@ export function signalFilterHref(
   return `/signals${params.size ? `?${params.toString()}` : ''}`;
 }
 
-export interface PublicEntitySummary {
+export interface PublicEntitySummary<T extends SignalRelations = SignalEntry> {
   id: string;
   name: string;
   type: SeedEntity['type'];
-  signals: SignalEntry[];
+  signals: T[];
   recentCount: number;
   latestAt?: string;
   relatedPeople: PublicSignalPerson[];
@@ -270,12 +277,13 @@ export interface PublicEntitySummary {
 }
 
 /** Shared event references are co-occurrence, not evidence of employment. */
-export function buildPublicEntityDirectory(
-  signals: readonly SignalEntry[],
+export function buildPublicEntityDirectory<T extends SignalRelations>(
+  signals: readonly T[],
   seedEntities: readonly SeedEntity[] = [],
   now = new Date(),
-): PublicEntitySummary[] {
-  const directory = new Map<string, PublicEntitySummary>();
+  { includeCooccurrences = true } = {},
+): PublicEntitySummary<T>[] {
+  const directory = new Map<string, PublicEntitySummary<T>>();
   // A historical registry may omit a person's office. Do not restore an identity
   // that a current/legacy Signal explicitly classifies outside the person scope.
   const excludedPersonIds = new Set(
@@ -322,7 +330,7 @@ export function buildPublicEntityDirectory(
     }
   }
   for (const signal of sorted) {
-    const unified = toUnifiedSignal(signal);
+    const unified = publicSignalParticipants(signal);
     for (const person of unified.people)
       if (person.id !== null) add(person.id, person.name, 'person');
     for (const organization of unified.organizations)
@@ -347,22 +355,29 @@ export function buildPublicEntityDirectory(
     }
   }
   const cutoff = now.getTime() - 30 * 86_400_000;
+  const linkedSignals = new Map<string, Set<string>>();
   for (const signal of sorted) {
+    const participants = publicSignalParticipants(signal);
     const ids = new Set(
       isCurrentSignal(signal)
-        ? [...toUnifiedSignal(signal).people, ...toUnifiedSignal(signal).organizations]
+        ? [...participants.people, ...participants.organizations]
             .map((entry) => entry.id)
             .filter((id): id is string => id !== null)
         : signal.entities,
     );
     for (const id of ids) {
       const entity = directory.get(id);
-      if (!entity || entity.signals.some((entry) => entry.id === signal.id)) continue;
+      if (!entity) continue;
+      const linked = linkedSignals.get(id) ?? new Set();
+      if (linked.has(signal.id)) continue;
+      linked.add(signal.id);
+      linkedSignals.set(id, linked);
       entity.signals.push(signal);
       entity.latestAt ??= signal.occurred_at;
       const time = new Date(signal.occurred_at).getTime();
       if (time >= cutoff && time <= now.getTime()) entity.recentCount += 1;
-      for (const person of toUnifiedSignal(signal).people) {
+      if (!includeCooccurrences) continue;
+      for (const person of participants.people) {
         if (
           person.id !== null &&
           !isExcludedPublicPerson(person) &&
@@ -376,7 +391,7 @@ export function buildPublicEntityDirectory(
             event_role: person.eventRole,
           });
       }
-      for (const organization of toUnifiedSignal(signal).organizations) {
+      for (const organization of participants.organizations) {
         if (
           organization.id !== null &&
           organization.id !== id &&

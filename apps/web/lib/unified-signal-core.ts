@@ -1,4 +1,9 @@
-import { isEditorialSignal, type SignalEntry } from './public-signal-reader-core.ts';
+import {
+  editorialBasis,
+  isEditorialSignal,
+  type SignalRelations,
+  type SignalEntry,
+} from './public-signal-reader-core.ts';
 import { isExcludedPublicPerson } from '@hzense/ingestion/person-resource-policy';
 import type { SignalEventType } from '@hzense/ingestion/signal-types';
 import { resolveSignalEventType } from './signal-event-type.ts';
@@ -44,16 +49,10 @@ export function signalPublication(entry: SignalEntry): UnifiedSignal['publicatio
   };
 }
 
-export function toUnifiedSignal(entry: SignalEntry): UnifiedSignal {
-  const publication = signalPublication(entry);
-  const editorial = isEditorialSignal(entry);
-  const assessment = isEditorialSignal(entry)
-    ? null
-    : {
-        importance: entry.importance,
-        confidence: entry.confidence,
-        novelty: entry.novelty,
-      };
+export function publicSignalParticipants(
+  entry: Pick<SignalRelations, 'publication_basis' | 'public_people' | 'public_organizations'>,
+) {
+  const editorial = editorialBasis(entry);
   const participants = (rows: NonNullable<SignalEntry['public_people']>) =>
     rows.map((row) => ({
       // Positional editorial IDs are display-only. Only an explicit catalog
@@ -62,6 +61,23 @@ export function toUnifiedSignal(entry: SignalEntry): UnifiedSignal {
       name: row.name,
       eventRole: row.event_role,
     }));
+  return {
+    people: participants(
+      (entry.public_people ?? []).filter((person) => !isExcludedPublicPerson(person)),
+    ),
+    organizations: participants(entry.public_organizations ?? []),
+  };
+}
+
+export function toUnifiedSignal(entry: SignalEntry): UnifiedSignal {
+  const publication = signalPublication(entry);
+  const assessment = isEditorialSignal(entry)
+    ? null
+    : {
+        importance: entry.importance,
+        confidence: entry.confidence,
+        novelty: entry.novelty,
+      };
   return {
     id: entry.id,
     title: entry.title,
@@ -73,10 +89,7 @@ export function toUnifiedSignal(entry: SignalEntry): UnifiedSignal {
     capturedAt: entry.captured_at,
     publication,
     assessment,
-    people: participants(
-      (entry.public_people ?? []).filter((person) => !isExcludedPublicPerson(person)),
-    ),
-    organizations: participants(entry.public_organizations ?? []),
+    ...publicSignalParticipants(entry),
     relatedEntities:
       publication.basis === 'legacy_seed' ? (entry.legacy_related_entities ?? []) : [],
     topics: entry.public_topics ?? entry.topics.map((id) => ({ id, title: id })),

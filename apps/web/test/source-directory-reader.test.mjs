@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { publicSignalMaximumEntries } from '../lib/public-signal-reader-core.ts';
 import {
+  unifiedReadBatchSize,
   createUnifiedSignalReader,
   unifiedPublicStatusQuery,
 } from '../lib/unified-signal-reader-core.ts';
@@ -53,7 +54,7 @@ test('source directory reads public titles, dates, URLs and all topic IDs in one
   assert.match(content.sql, /jsonb_array_elements\(u\.content->'sources'\)/);
   assert.match(content.sql, /jsonb_array_elements\(u\.content->'topics'\)/);
   assert.match(content.sql, /LIMIT \$1$/);
-  assert.deepEqual(content.parameters, [publicSignalMaximumEntries + 1]);
+  assert.deepEqual(content.parameters, [unifiedReadBatchSize, '']);
   assert.doesNotMatch(
     content.sql,
     /u\.content\s*(?:,|FROM)|summary|people|organizations|archived|private|SELECT \*/i,

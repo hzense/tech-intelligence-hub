@@ -26,7 +26,7 @@ test('Radar word cloud renders with canonical metadata and opens details on dema
   const labels = await words.evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute('aria-label')),
   );
-  expect(labels.every((label) => / [1-9]\d* 条/.test(label ?? ''))).toBe(true);
+  expect(labels.every((label) => / [1-9]\d* 个事件/.test(label ?? ''))).toBe(true);
   const word = words.first();
   const name = (await word.getAttribute('aria-label'))!.split('，')[0];
   await word.click();
@@ -143,12 +143,24 @@ test('Signals show one chronological card stream with reachable detail pages', a
   const dates = await signalCards
     .locator('time')
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('datetime') ?? ''));
-  expect(dates).toEqual([...dates].sort((left, right) => right.localeCompare(left)));
+  expect(dates.map(Date.parse)).toEqual(dates.map(Date.parse).sort((left, right) => right - left));
   const detailHref = await page
     .locator('section[aria-label="信号列表"] article h3 a[href^="/signals/"]')
     .first()
     .getAttribute('href');
   expect(detailHref).toMatch(/^\/signals\/[^/]+$/);
+  expect(await signalCards.count()).toBeLessThanOrEqual(24);
+  const nextSignals = page
+    .getByRole('navigation', { name: '信号翻页' })
+    .getByRole('link', { name: /下一页/ });
+  if (await nextSignals.count()) {
+    await nextSignals.click();
+    await expect(page).toHaveURL(/\/signals\?cursor=/);
+    await expect(signalCards.first()).toBeVisible();
+    await expect(signalCards.locator(`a[href="${detailHref}"]`)).toHaveCount(0);
+    await page.getByRole('link', { name: '返回最新信号' }).click();
+    await expect(signalCards.first().locator('h3 a')).toHaveAttribute('href', detailHref!);
+  }
   const sitemapResponse = await request.get('/sitemap.xml');
   expect(await sitemapResponse.text()).toContain('https://hzense.com' + detailHref);
   await page.goto(detailHref as string);
@@ -188,6 +200,21 @@ test('Resources show organization and person cards with linked trend details', a
     .first()
     .getAttribute('href');
   expect(personHref).toMatch(/^\/persons\/[^/]+$/);
+  expect(await page.locator('#organizations article').count()).toBeLessThanOrEqual(12);
+  expect(await page.locator('#people article').count()).toBeLessThanOrEqual(12);
+  const nextOrganizations = page
+    .getByRole('navigation', { name: '组织翻页' })
+    .getByRole('link', { name: /下一页/ });
+  if (await nextOrganizations.count()) {
+    await nextOrganizations.click();
+    await expect(page).toHaveURL(/organizations=2#organizations$/);
+    await expect(page.locator('#organizations article').first()).toBeVisible();
+    await expect(page.locator(`#organizations article a[href="${detailHref}"]`)).toHaveCount(0);
+    await expect(page.locator('#people article').first().locator('a').first()).toHaveAttribute(
+      'href',
+      personHref!,
+    );
+  }
   const sitemapResponse = await request.get('/sitemap.xml');
   const sitemap = await sitemapResponse.text();
   expect(sitemap).toContain('https://hzense.com' + detailHref);
@@ -210,7 +237,7 @@ test('legacy Radar route redirects to the interactive word cloud', async ({ page
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术热点词云');
   await expect(page.locator('[data-cloud-canvas="true"]')).toBeVisible();
   await expect(page.getByLabel('时间范围', { exact: true })).toHaveValue('30');
-  await expect(page.getByText('字号：所选时段信号量', { exact: true })).toBeVisible();
+  await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toBeVisible();
   await expect(page.getByRole('dialog', { name: '热点详情' })).toHaveCount(0);
   await expect(page.locator('nav.desktop-nav a[href="/"]')).toHaveAttribute('href', '/');
   const sitemapResponse = await request.get('/sitemap.xml');

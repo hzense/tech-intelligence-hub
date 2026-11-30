@@ -84,14 +84,23 @@ test('unified operations share one validated connection, but recheck ACL and rea
     assert.equal(state.connects, 4);
     assert.equal(state.checks, 4, 'one fresh ACL check per operation, not per SQL');
     assert.equal(state.requestConnections, 2, 'background reads require no Next request context');
-    assert.equal(state.queries.length, 8);
-    assert.deepEqual(
-      state.queries.map(({ id }) => id),
-      [1, 1, 2, 2, 3, 3, 4, 4],
-    );
-    assert.match(state.queries[3].sql, /WHERE u.signal_id = \$1 LIMIT 2/);
-    assert.deepEqual(state.queries[3].parameters, ['missing-public-id']);
-    assert.match(state.queries[5].sql, /LIMIT 1$/);
+    const queriesFor = (id) => state.queries.filter((query) => query.id === id);
+    for (const id of [1, 4]) {
+      const queries = queriesFor(id);
+      assert.equal(queries.length, 4);
+      assert.equal(queries[0].sql, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      assert.match(queries[1].sql, /unified_public_status/);
+      assert.match(queries[2].sql, /ORDER BY u.signal_id COLLATE "C" LIMIT/);
+      assert.equal(queries[3].sql, 'COMMIT');
+    }
+    const detail = queriesFor(2);
+    assert.equal(detail.length, 2);
+    assert.match(detail[1].sql, /WHERE u.signal_id = \$1 LIMIT 2/);
+    assert.deepEqual(detail[1].parameters, ['missing-public-id']);
+    const probe = queriesFor(3);
+    assert.equal(probe.length, 2);
+    assert.match(probe[1].sql, /LIMIT 1$/);
+    const successfulQueries = state.queries.length;
     assert.deepEqual(state.releases, [false, false, false, false]);
 
     const publicFailure = {
@@ -100,13 +109,17 @@ test('unified operations share one validated connection, but recheck ACL and rea
     };
     state.aclValid = false;
     await assert.rejects(api.getUnifiedSignals(), publicFailure);
-    assert.equal(state.queries.length, 8, 'ACL drift blocks any content query');
+    assert.equal(state.queries.length, successfulQueries, 'ACL drift blocks any content query');
     assert.equal(state.checks, 5);
     assert.equal(state.releases.at(-1), true);
     state.aclValid = true;
     state.ready = false;
     await assert.rejects(api.getUnifiedSignalById('missing-public-id'), publicFailure);
-    assert.equal(state.queries.length, 9, 'readiness drift blocks content query');
+    assert.equal(
+      state.queries.length,
+      successfulQueries + 1,
+      'readiness drift blocks content query',
+    );
     state.ready = true;
     state.queryFails = true;
     await assert.rejects(api.probeUnifiedSignals(), publicFailure);

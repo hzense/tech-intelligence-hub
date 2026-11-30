@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
 import { SiteShell } from '@/components/site-shell';
 import { SignalRadar } from '@/components/signal-radar';
-import { getPublicExploration } from '@/lib/public-exploration-runtime';
-import { buildSignalRadar } from '@/lib/signal-radar-model';
+import { getPublicRadarModel } from '@/lib/server/public-radar';
+import { defaultRadarRange } from '@/lib/radar-public-view';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = {
@@ -12,8 +12,7 @@ export const metadata: Metadata = {
 };
 
 export default async function Home() {
-  const data = await getPublicExploration();
-  const model = buildSignalRadar(data.signals, data.taxonomy.topics, { entities: data.entities });
+  const model = await getPublicRadarModel(new Date(), defaultRadarRange);
   return (
     <SiteShell showFooter={false}>
       <SignalRadar model={model} />

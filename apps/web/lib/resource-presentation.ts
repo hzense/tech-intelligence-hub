@@ -1,5 +1,6 @@
 import type { SeedEntity } from '@hzense/content';
 import type { InsightEntry } from './content-runtime.ts';
+import type { SignalRelations } from './public-signal-reader-core.ts';
 import type { PublicEntitySummary } from './public-exploration-core.ts';
 import type { TopicInsightResult } from './topic-insight-core.ts';
 import { organizationProfiles } from './resource-organization-profiles.ts';
@@ -116,7 +117,7 @@ export function resourceHref(entity: Pick<PublicEntitySummary, 'id' | 'type'>): 
   return entity.type === 'person' ? `/persons/${entity.id}` : `/resources/${entity.id}`;
 }
 
-export function resourceIntroduction(entity: PublicEntitySummary): string {
+export function resourceIntroduction(entity: PublicEntitySummary<SignalRelations>): string {
   return (
     resourceProfile(entity)?.introduction ??
     `${entity.name}的${entity.type === 'person' ? '身份与履历' : '背景与业务'}简介尚待来源核实。`
@@ -124,7 +125,7 @@ export function resourceIntroduction(entity: PublicEntitySummary): string {
 }
 
 export function resourceTopics(
-  entity: PublicEntitySummary,
+  entity: PublicEntitySummary<SignalRelations>,
   topicNames: ReadonlyMap<string, string>,
 ): { id: string; name: string; count: number }[] {
   const counts = new Map<string, number>();

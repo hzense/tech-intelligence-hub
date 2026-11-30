@@ -26,7 +26,7 @@ export function RadarSparkline({
       aria-hidden={compact ? true : undefined}
       role={compact ? undefined : 'img'}
       aria-label={
-        compact ? undefined : `所选时段八段信号数：${series.map((point) => point.count).join('、')}`
+        compact ? undefined : `所选时段八段事件数：${series.map((point) => point.count).join('、')}`
       }
     >
       {!compact && <line x1="6" x2="234" y1="66" y2="66" className={styles.curveBaseline} />}
@@ -52,7 +52,11 @@ export function RadarSparkline({
   );
 }
 
-export function RadarResource({ resource }: { resource: RadarResourceObservation }) {
+export function RadarResource({
+  resource,
+}: {
+  resource: Omit<RadarResourceObservation, 'signalIds'>;
+}) {
   const [failedImage, setFailedImage] = useState<string>();
   const initials = resource.name
     .trim()
@@ -81,7 +85,7 @@ export function RadarResource({ resource }: { resource: RadarResourceObservation
         </span>
         <span>
           <strong>{resource.name}</strong>
-          <small>{resource.recentCount} 条关联信号</small>
+          <small>{resource.recentCount} 个关联事件</small>
         </span>
       </Link>
       {resource.summary && <p>{resource.summary}</p>}

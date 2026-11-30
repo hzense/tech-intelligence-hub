@@ -8,8 +8,8 @@ const source = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 
 test('public Signal index is a unified chronological card stream without a search toolbar', async () => {
   const page = await source('../app/signals/page.tsx');
-  assert.match(page, /getPublicExploration\(\)/);
-  assert.match(page, /right\.occurred_at\.localeCompare\(left\.occurred_at\)/);
+  assert.match(page, /getPublicSignalPage\(anchor\)/);
+  assert.match(page, /nextCursor/);
   assert.match(page, /<PublicSignalCards signals=\{entries\}/);
   assert.match(page, /新生成信号使用原文发布日期/);
   assert.doesNotMatch(page, /按事件发生时间|最新事件在前/);

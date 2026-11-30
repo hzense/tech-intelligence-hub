@@ -1,7 +1,10 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { decodeSignalCursor } from '@/lib/public-list-pagination';
 import { SiteShell } from '@/components/site-shell';
 import { PublicSignalCards } from '@/components/public-signal-cards';
-import { getPublicExploration } from '@/lib/public-exploration-runtime';
+import { getPublicSignalPage } from '@/lib/public-list-runtime';
 import styles from '@/components/public-signal-cards.module.css';
 
 export const dynamic = 'force-dynamic';
@@ -11,12 +14,19 @@ export const metadata: Metadata = {
   alternates: { canonical: '/signals' },
 };
 
-export default async function SignalsPage() {
-  const { signals } = await getPublicExploration();
-  const entries = [...signals].sort(
-    (left, right) =>
-      right.occurred_at.localeCompare(left.occurred_at) || left.id.localeCompare(right.id),
-  );
+export default async function SignalsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ cursor?: string | string[] }>;
+}) {
+  const { cursor } = await searchParams;
+  let anchor;
+  try {
+    anchor = decodeSignalCursor(cursor);
+  } catch {
+    notFound();
+  }
+  const { entries, nextCursor } = await getPublicSignalPage(anchor);
 
   return (
     <SiteShell>
@@ -34,14 +44,31 @@ export default async function SignalsPage() {
               <span className={styles.eyebrow}>SIGNAL STREAM</span>
               <h2>全部信号</h2>
             </div>
-            <p>{entries.length} 条 · 最新日期在前</p>
+            <p>本页 {entries.length} 条 · 最新日期在前</p>
           </div>
           {entries.length ? (
             <PublicSignalCards signals={entries} />
           ) : (
             <p className={styles.empty}>
-              暂无可公开读取的信号。已撤回或未发布的候选不会出现在这里。
+              {anchor ? '此页已无更多公开信号。' : '暂无可公开读取的信号。'}
             </p>
+          )}
+          {(anchor || nextCursor) && (
+            <nav className="public-list-pages" aria-label="信号翻页">
+              {anchor && (
+                <Link prefetch={false} href="/signals">
+                  返回最新信号
+                </Link>
+              )}
+              {nextCursor && (
+                <Link
+                  prefetch={false}
+                  href={{ pathname: '/signals', query: { cursor: nextCursor } }}
+                >
+                  下一页 →
+                </Link>
+              )}
+            </nav>
           )}
         </section>
       </main>

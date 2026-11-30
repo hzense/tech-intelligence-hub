@@ -239,7 +239,8 @@ test('server entrypoints gate readers, bind requests, and remove old indexed sig
   assert.match(detail, /export const dynamic = 'force-dynamic'/);
   assert.doesNotMatch(detail, /generateStaticParams/);
   assert.match(detail, /toUnifiedSignal\(entry\)/);
-  assert.match(detail, /unified\.assessment === null/);
+  assert.match(detail, /unified\.assessment &&/);
+  assert.match(detail, /formatPublicationBasis\(unified\.publication\.basis\)/);
   assert.match(detail, /未提供公开来源链接/);
   assert.match(detail, /href=\{`\/topics\/\$\{topic\.id\}`\}/);
 });

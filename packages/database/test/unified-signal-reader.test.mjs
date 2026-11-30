@@ -40,7 +40,12 @@ test('source directory projections preserve the public source and topic IDs of m
   }));
   const compact = await createUnifiedSignalReader({
     async query(sql) {
-      return { rows: sql === unifiedPublicStatusQuery ? [{ ready: true }] : projected };
+      return {
+        rows:
+          sql === unifiedPublicStatusQuery
+            ? [{ ready: true }]
+            : projected.toSorted((a, b) => (a.signal_id < b.signal_id ? -1 : 1)),
+      };
     },
   }).sourceDirectory();
   const byId = new Map(compact.map((signal) => [signal.id, signal]));
@@ -226,7 +231,12 @@ test('reader rejects missing readiness, over-limit, duplicate, invalid and priva
   assert.equal(
     (
       await createUnifiedSignalReader({
-        query: async () => ({ rows: ++calls === 1 ? [{ ready: true }] : rows }),
+        query: async () => ({
+          rows:
+            ++calls === 1
+              ? [{ ready: true }]
+              : rows.toSorted((a, b) => (a.signal_id < b.signal_id ? -1 : 1)),
+        }),
       }).list()
     ).length,
     112,

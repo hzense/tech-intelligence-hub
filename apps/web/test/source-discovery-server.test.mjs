@@ -95,7 +95,7 @@ test('discovery server persists safe receipts without replaying a paid search', 
           if(f.concurrentWinner)Object.assign(f.run,{phase:'discovering',reserved_microusd:2500000});
           throw new DiscoveryFailure(f.preCallError);
         }
-        try{await input.beforeCall()}catch(error){throw new DiscoveryFailure(error.message)}
+        try{await input.beforeCall(f.receipt.requestReceipt)}catch(error){throw new DiscoveryFailure(error.message)}
         f.paidCalls++;
         if(f.failure)throw new DiscoveryFailure(f.failure.code,true,f.failure.costMicrousd,f.failure.diagnostics,f.failure.rejectedHttpStatus);
         return structuredClone(f.receipt);
@@ -143,6 +143,8 @@ test('discovery server persists safe receipts without replaying a paid search', 
       signals: [
         {
           id: 'published',
+          title: '实验室发布了新的公开来源资料',
+          occurred_at: '2026-10-01T00:00:00.000Z',
           topics: ['topic-ai'],
           public_sources: [{ url: 'https://example.com/published' }],
         },
@@ -163,6 +165,7 @@ test('discovery server persists safe receipts without replaying a paid search', 
       updates: [],
       updateErrors: [],
       receipt: {
+        requestReceipt: { skillVersion: 'a'.repeat(64), sites: ['example.com'] },
         result: {
           articles: [
             { url: 'https://example.com/new', title: '新资料', publishedAt: '2026-10-02' },
@@ -237,6 +240,7 @@ test('discovery server persists safe receipts without replaying a paid search', 
         assert.equal(f.run.charged_microusd, 64200);
         assert.equal(f.run.cost_source, 'provider');
         assert.deepEqual(f.run.result.discoveryDiagnostics, diagnostics);
+        assert.deepEqual(f.run.result.discoveryRequest, f.receipt.requestReceipt);
         assert.equal(f.run.result.discovery, undefined);
         await assert.rejects(discoverSources('owner', f.run.id), /stale_attempt/);
         assert.equal(f.paidCalls, 1, 'a failed receipt does not authorize another paid call');
@@ -358,6 +362,7 @@ test('discovery server persists safe receipts without replaying a paid search', 
             dailyRemainingMicrousd: f.limits.daily,
           },
           discoveryRejection: { version: 1, httpStatus: status, accounting: 'request_rejected' },
+          discoveryRequest: f.receipt.requestReceipt,
         });
         assert.equal(f.paidCalls, 1);
         assert.equal(f.fenceAttempts, 1);
@@ -522,6 +527,7 @@ test('discovery server persists safe receipts without replaying a paid search', 
           'https://example.com/collected',
           'https://example.com/published',
         ]);
+        assert.deepEqual(f.run.result.discoveryRequest, f.receipt.requestReceipt);
         assert.deepEqual(f.publicKnownUrls, ['https://example.com/published']);
         assert.deepEqual(f.registeredSources, [{ name: 'Research', hosts: ['example.com'] }]);
         await assert.rejects(discoverSources('owner', f.run.id), /stale_attempt/);

@@ -21,13 +21,15 @@ export function PublicSignalCards({ signals }: { signals: readonly SignalEntry[]
               </span>
             </div>
             <h3>
-              <Link href={`/signals/${unified.id}`}>{unified.title}</Link>
+              <Link prefetch={false} href={`/signals/${unified.id}`}>
+                {unified.title}
+              </Link>
             </h3>
             <p className={styles.summary}>{unified.summary}</p>
             {unified.topics.length > 0 && (
               <div className={styles.topics} aria-label="相关专题">
                 {unified.topics.slice(0, 3).map((topic) => (
-                  <Link key={topic.id} href={`/topics/${topic.id}`}>
+                  <Link prefetch={false} key={topic.id} href={`/topics/${topic.id}`}>
                     {topic.title}
                   </Link>
                 ))}
@@ -38,7 +40,7 @@ export function PublicSignalCards({ signals }: { signals: readonly SignalEntry[]
                 <span>人物：</span>
                 {unified.people.slice(0, 3).map((person, index) =>
                   person.id ? (
-                    <Link key={person.id} href={`/persons/${person.id}`}>
+                    <Link prefetch={false} key={person.id} href={`/persons/${person.id}`}>
                       {person.name}
                     </Link>
                   ) : (
@@ -52,7 +54,11 @@ export function PublicSignalCards({ signals }: { signals: readonly SignalEntry[]
                 <span>组织：</span>
                 {unified.organizations.slice(0, 3).map((organization, index) =>
                   organization.id ? (
-                    <Link key={organization.id} href={`/resources/${organization.id}`}>
+                    <Link
+                      prefetch={false}
+                      key={organization.id}
+                      href={`/resources/${organization.id}`}
+                    >
                       {organization.name}
                     </Link>
                   ) : (
@@ -67,7 +73,9 @@ export function PublicSignalCards({ signals }: { signals: readonly SignalEntry[]
                   ? `${unified.sources.length} 项公开来源`
                   : '未提供公开来源链接'}
               </span>
-              <Link href={`/signals/${unified.id}`}>查看详情 ↗</Link>
+              <Link prefetch={false} href={`/signals/${unified.id}`}>
+                查看详情 ↗
+              </Link>
             </div>
           </article>
         );

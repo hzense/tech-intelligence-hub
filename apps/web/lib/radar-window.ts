@@ -1,3 +1,4 @@
+import { radarEvidenceCounts } from './radar-evidence.ts';
 import type {
   RadarCategoryObservation,
   RadarDomainObservation,
@@ -12,6 +13,8 @@ type DomainNode = Pick<
 
 /** Only public display fields and identity links cross the server boundary. */
 export interface RadarExplorerData {
+  /** Fingerprint of current public revisions when reading the unified database. */
+  publicRevision?: string;
   asOf: string;
   recentStart: string;
   totalCount: number;
@@ -105,6 +108,7 @@ export function filterRadarWindow(data: RadarExplorerData, range: RadarTimeRange
     )
     .slice(0, 5);
   return {
+    ...radarEvidenceCounts(signalIndex),
     asOf: data.asOf,
     totalCount: data.totalCount,
     recentCount: current.size,

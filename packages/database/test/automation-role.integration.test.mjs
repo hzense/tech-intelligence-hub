@@ -24,6 +24,9 @@ import {
   readRecoverableAutomationImportBatches,
   deleteAutomationConfig,
   enqueueDueAutomations,
+  readDueAutomationPage,
+  enqueuePlannedAutomation,
+  failAutomationDispatch,
   publishAutomationInsight,
   rejectAutomaticPublicationBeforeClaim,
   rejectInsightTopicsBeforeClaim,
@@ -1987,6 +1990,162 @@ suite('automation role isolation and publication boundary', () => {
       (await owner.query('SELECT * FROM public.automation_configs WHERE id=$1', [sourceConfig.id]))
         .rows[0],
     ).toEqual(before);
+  });
+  it('drains twelve due configs once per UTC period across scheduler overlap, keeps deferred configs and counts budget skips', async () => {
+    const operator = `schedule-${randomUUID()}`;
+    const configs = [];
+    const concurrentPool = new pg.Pool({ connectionString: url(roleNames[0]), max: 1 });
+    try {
+      for (let index = 0; index < 12; index++)
+        configs.push(
+          await save(operator, {
+            enabled: true,
+            frequency: 'daily',
+            ...(index === 11 ? { publicationMode: 'automatic' } : {}),
+          }),
+        );
+      const ids = configs.map((x) => x.id);
+      await owner.query(
+        "UPDATE public.automation_configs SET next_run_at=now()-interval '3 days' WHERE id=ANY($1::uuid[])",
+        [ids],
+      );
+      const cutoff = (
+        await owner.query('SELECT clock_timestamp() AS now')
+      ).rows[0].now.toISOString();
+      const options = {
+        preparationId: 'step-a',
+        pool: concurrentPool,
+        cutoff,
+        kinds: ['source_collection'],
+        allowAutomaticPublication: false,
+      };
+      const original = await readAutomationDashboard({
+        pool,
+        owner: operator,
+        includeSchedule: true,
+      });
+      expect(original.schedule).toMatchObject([
+        { kind: 'source_collection', waiting: 12, budgetSkippedToday: 0 },
+      ]);
+      expect(original.schedule[0].oldestWaitSeconds).toBeGreaterThanOrEqual(3 * 86400);
+      let cursor = null;
+      const processed = [];
+      let firstPlan;
+      do {
+        const page = await readDueAutomationPage({ pool, cutoff, cursor });
+        expect(page.configs.length).toBeLessThanOrEqual(5);
+        for (const plan of page.configs.filter((x) => ids.includes(x.id))) {
+          const [first, second] = await Promise.all([
+            enqueuePlannedAutomation({ ...options, pool, plan }),
+            enqueuePlannedAutomation({ ...options, plan, preparationId: 'step-b' }),
+          ]);
+          if (plan.id === ids[11]) {
+            expect(first.outcome).toBe('not_ready');
+            expect(second.outcome).toBe('not_ready');
+          } else {
+            expect([first.outcome, second.outcome].sort()).toEqual(['queued', 'replayed']);
+            const accepted = [first, second].find((result) => result.outcome === 'queued');
+            const recovered = await enqueuePlannedAutomation({
+              ...options,
+              plan,
+              preparationId: first.outcome === 'queued' ? 'step-a' : 'step-b',
+            });
+            expect(recovered).toEqual(accepted);
+            const competingRetry = await enqueuePlannedAutomation({
+              ...options,
+              plan,
+              preparationId: first.outcome === 'queued' ? 'step-b' : 'step-a',
+            });
+            expect(competingRetry).toEqual({ outcome: 'replayed' });
+            firstPlan ??= plan;
+          }
+          processed.push(plan.id);
+        }
+        cursor = page.next;
+      } while (cursor);
+      expect(processed.sort()).toEqual([...ids].sort());
+      const runs = (
+        await owner.query('SELECT * FROM public.automation_runs WHERE owner_id=$1', [operator])
+      ).rows;
+      expect(runs).toHaveLength(11);
+      expect(new Set(runs.map((row) => row.slot))).toEqual(
+        new Set([`daily:${cutoff.slice(0, 10)}`]),
+      );
+      const task = runs.find((row) => row.config_id === firstPlan.id);
+      const claims = await Promise.all(
+        [pool, concurrentPool].map((connection) =>
+          claimAutomationRun({ pool: connection, owner: operator, id: task.id }),
+        ),
+      );
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      expect(await enqueuePlannedAutomation({ ...options, plan: firstPlan })).toEqual({
+        outcome: 'replayed',
+      });
+      const stale = await enqueuePlannedAutomation({
+        ...options,
+        cutoff: new Date(Date.parse(cutoff) - 86400000).toISOString(),
+        plan: firstPlan,
+      });
+      expect(stale.outcome).toBe('expired');
+      const otherRuns = runs.filter((row) => row.id !== task.id);
+      for (const run of otherRuns.slice(0, 2)) {
+        const claimed = await claimAutomationRun({ pool, owner: operator, id: run.id });
+        await expect(
+          beginSourceDiscovery({
+            pool,
+            owner: operator,
+            id: run.id,
+            token: claimed.lease_token,
+            estimateMicrousd: 2,
+            limits: { batch: 1, daily: 1, reserve: 1 },
+          }),
+        ).rejects.toMatchObject({ code: 'discovery_batch_budget_exceeded' });
+      }
+      const delayed = otherRuns[2];
+      await owner.query("UPDATE public.automation_runs SET slot='daily:2000-01-01' WHERE id=$1", [
+        delayed.id,
+      ]);
+      expect(await claimAutomationRun({ pool, owner: operator, id: delayed.id })).toBeNull();
+      expect(await readAutomationRun({ pool, owner: operator, id: delayed.id })).toMatchObject({
+        status: 'cancelled',
+        error_code: 'schedule_expired',
+        charged_microusd: 0,
+      });
+      const refused = otherRuns[3];
+      await failAutomationDispatch({
+        pool,
+        owner: operator,
+        id: refused.id,
+        preStartReason: 'profile_not_ready',
+      });
+      expect(await readAutomationRun({ pool, owner: operator, id: refused.id })).toMatchObject({
+        status: 'failed',
+        error_code: 'profile_not_ready',
+        charged_microusd: 0,
+      });
+      await expect(
+        failAutomationDispatch({
+          pool,
+          owner: operator,
+          id: refused.id,
+          preStartReason: 'private value',
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_request' });
+      const uncertain = otherRuns[4];
+      await failAutomationDispatch({ pool, owner: operator, id: uncertain.id });
+      expect(await readAutomationRun({ pool, owner: operator, id: uncertain.id })).toMatchObject({
+        status: 'unknown',
+        error_code: 'dispatch_unknown',
+      });
+      const after = await readAutomationDashboard({ pool, owner: operator, includeSchedule: true });
+      expect(after.schedule).toMatchObject([
+        { kind: 'source_collection', waiting: 1, budgetSkippedToday: 2 },
+      ]);
+    } finally {
+      await concurrentPool.end();
+      await owner.query('DELETE FROM public.automation_runs WHERE owner_id=$1', [operator]);
+      await owner.query('DELETE FROM public.automation_configs WHERE owner_id=$1', [operator]);
+    }
   });
   it('rolls back failed manual admission before inserting a task or mutating its schedule', async () => {
     const operator = 'manual-admission-failure-owner';

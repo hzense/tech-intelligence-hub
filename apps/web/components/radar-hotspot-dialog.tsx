@@ -1,11 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { RadarHotspot } from '@/lib/radar-hotspots';
+import { useEffect, useRef, useState } from 'react';
+import type {
+  RadarDetailAssessment,
+  RadarDetailHotspot,
+  RadarPeriod,
+} from '@/lib/radar-public-view';
 import type { RadarSignalIndexEntry } from '@/lib/signal-radar-model';
-import type { filterRadarWindow } from '@/lib/radar-window';
-import { buildRadarAssessment } from '@/lib/radar-assessment';
 import { RadarResource, RadarSparkline } from './signal-radar-parts';
 import styles from './signal-radar.module.css';
 
@@ -16,21 +18,28 @@ export function RadarHotspotDialog({
   hotspot,
   signals,
   data,
+  assessment,
+  signalCount,
+  loadingMore,
+  hasMore,
+  moreError,
+  onMore,
   onClose,
 }: {
-  hotspot: RadarHotspot | undefined;
+  hotspot: RadarDetailHotspot | null;
   signals: RadarSignalIndexEntry[];
-  data: ReturnType<typeof filterRadarWindow>;
+  data: RadarPeriod;
+  assessment: RadarDetailAssessment | null;
+  signalCount: number;
+  loadingMore: boolean;
+  hasMore: boolean;
+  moreError: string;
+  onMore: () => void;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [showSignals, setShowSignals] = useState(!hotspot);
-  const [visibleCount, setVisibleCount] = useState(8);
-  const assessment = useMemo(
-    () => (hotspot ? buildRadarAssessment(hotspot, signals) : undefined),
-    [hotspot, signals],
-  );
   useEffect(() => {
     const element = dialog.current;
     if (!element) return;
@@ -96,7 +105,8 @@ export function RadarHotspotDialog({
             {hotspot?.name ?? '全部信号'}
           </h2>
           <p id="radar-detail-description">
-            {signals.length} 条关联信号{hotspot ? ' · 组织、代表人物与技术趋势研判' : ''}
+            {signalCount} 个事件 · {hotspot?.reportCount ?? data.reportCount} 篇报道 ·{' '}
+            {hotspot?.sourceCount ?? data.sourceCount} 个来源站点
           </p>
         </div>
         <button
@@ -109,6 +119,9 @@ export function RadarHotspotDialog({
         </button>
       </header>
       <div className={styles.dialogBody}>
+        <p className={styles.subtle}>
+          热度按事件数排序。报道按原文链接去重，来源按站点域名去重；多家转载可以追溯到同一份公告。
+        </p>
         {hotspot?.scopeNote && <p className={styles.subtle}>{hotspot.scopeNote}</p>}
         {hotspot && assessment && (
           <>
@@ -165,7 +178,7 @@ export function RadarHotspotDialog({
                   <p className={styles.trendCaption}>
                     {hotspot.previousCount === null
                       ? '全部时间不作上一时段对比。'
-                      : `${data.previousLabel} ${hotspot.previousCount} 条 → 本期 ${hotspot.recentCount} 条`}
+                      : `${data.previousLabel} ${hotspot.previousCount} 个事件 → 本期 ${hotspot.recentCount} 个事件`}
                   </p>
                   <details className={styles.trendNumbers}>
                     <summary>查看分段数据</summary>
@@ -173,7 +186,7 @@ export function RadarHotspotDialog({
                       {hotspot.series.map((point) => (
                         <li key={point.start}>
                           <span>{point.start.slice(0, 16).replace('T', ' ')} UTC</span>
-                          <strong>{point.count} 条</strong>
+                          <strong>{point.count} 个事件</strong>
                         </li>
                       ))}
                     </ol>
@@ -253,12 +266,12 @@ export function RadarHotspotDialog({
           aria-controls="radar-signal-list"
           onClick={() => setShowSignals((value) => !value)}
         >
-          {showSignals ? '收起相关信号' : `查看相关信号（${signals.length}）`}
+          {showSignals ? '收起相关信号' : `查看相关信号（${signalCount}）`}
         </button>
         {showSignals && (
           <div className={styles.signalSection}>
             <ol id="radar-signal-list" className={styles.signalList}>
-              {signals.slice(0, visibleCount).map((signal) => (
+              {signals.map((signal) => (
                 <li key={signal.id}>
                   <time dateTime={signal.occurredAt}>{date(signal.occurredAt)}</time>
                   <h3>
@@ -267,17 +280,38 @@ export function RadarHotspotDialog({
                     </Link>
                   </h3>
                   <p>{signal.summary}</p>
+                  {signal.reportSources?.length ? (
+                    <details>
+                      <summary>报道出处（{signal.reportSources.length}）</summary>
+                      <ul aria-label="事件报道原文">
+                        {signal.reportSources.map((source, index) => (
+                          <li key={source.url}>
+                            <a
+                              href={source.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={source.url}
+                            >
+                              {source.domain} · 原文 {index + 1}
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
                 </li>
               ))}
             </ol>
             {!signals.length && <p className={styles.empty}>该热点暂无符合当前公开口径的信号。</p>}
-            {signals.length > visibleCount && (
+            {moreError && <p role="alert">{moreError}</p>}
+            {hasMore && (
               <button
                 type="button"
                 className={styles.moreButton}
-                onClick={() => setVisibleCount((count) => count + 8)}
+                onClick={onMore}
+                disabled={loadingMore}
               >
-                显示更多信号（剩余 {signals.length - visibleCount} 条）
+                {loadingMore ? '正在加载…' : '显示更多信号'}
               </button>
             )}
           </div>

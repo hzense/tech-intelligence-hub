@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { layoutRadarCloud } from '@/lib/radar-cloud-layout';
-import type { RadarHotspot } from '@/lib/radar-hotspots';
+import type { RadarCloudWord } from '@/lib/radar-public-view';
 import styles from './signal-radar.module.css';
 
 const symbols = {
@@ -25,13 +25,13 @@ export function RadarWordCloud({
   rangeLabel,
   onSelect,
 }: {
-  hotspots: RadarHotspot[];
+  hotspots: RadarCloudWord[];
   rangeLabel: string;
   onSelect: (id: string) => void;
 }) {
   const canvas = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<
-    ReturnType<typeof layoutRadarCloud> & { source: RadarHotspot[] }
+    ReturnType<typeof layoutRadarCloud> & { source: RadarCloudWord[] }
   >();
   const ready = layout?.source === hotspots;
   const maximum = Math.max(1, ...hotspots.map((hotspot) => hotspot.recentCount));
@@ -107,8 +107,8 @@ export function RadarWordCloud({
             }
             aria-haspopup="dialog"
             aria-controls="radar-detail-panel"
-            aria-label={`${hotspot.name}，${rangeLabel} ${hotspot.recentCount} 条，${hotspot.trend.label}，查看热点详情`}
-            title={`${hotspot.recentCount} 条信号 · ${hotspot.trend.label}`}
+            aria-label={`${hotspot.name}，${rangeLabel} ${hotspot.recentCount} 个事件，${hotspot.trend.label}，查看热点详情`}
+            title={`${hotspot.recentCount} 个独立事件 · ${hotspot.trend.label}`}
             style={
               {
                 '--word-weight': weight,

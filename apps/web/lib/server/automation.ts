@@ -87,7 +87,11 @@ function assertPublicationConfiguration(config: AutomationConfig) {
     throw new store.AutomationError('automatic_publication_unavailable');
 }
 export async function automationDashboard(owner: string) {
-  const state = await store.readAutomationDashboard({ pool: automationConfigPool, owner });
+  const state = await store.readAutomationDashboard({
+    pool: automationConfigPool,
+    owner,
+    includeSchedule: true,
+  });
   const generationIds = [
     ...new Set(
       state.runs.flatMap((run) =>
@@ -103,6 +107,7 @@ export async function automationDashboard(owner: string) {
   return {
     automaticPublicationAvailable: automaticPublicationAvailable(process.env),
     localSchedulingAvailable: isLocalAutomationSchedulerEnabled(),
+    ...(state.schedule ? { schedule: state.schedule } : {}),
     configDeletionAvailable: state.configDeletionAvailable,
     configs: state.configs.map(
       ({ id, revision, config, enabled, next_run_at, created_at, updated_at }) => ({
@@ -245,7 +250,33 @@ async function validateAutomationProfile(config: AutomationConfig) {
     await aiStageAccess(config.profileId!, config.profileRevision!, 'analyze', false);
   }
 }
-async function dispatch(owner: string, id: string) {
+function admissionFailure(error: unknown) {
+  // Preserve only fixed public admission codes across the store's
+  // transaction boundary. Never reflect provider/DB exception messages.
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  const profileUnavailable = ['capability_failed', 'connection_unavailable', 'invalid_model'];
+  const publicCodes = [
+    'execution_disabled',
+    'profile_not_ready',
+    'not_configured',
+    'revision_conflict',
+    'not_found',
+    'database_unavailable',
+    'discovery_connection_unsupported',
+    'discovery_topic_invalid',
+    'insight_topic_not_leaf',
+    'insight_topic_not_tracked',
+  ];
+  return new store.AutomationError(
+    typeof code === 'string' && publicCodes.includes(code)
+      ? code
+      : typeof code === 'string' && profileUnavailable.includes(code)
+        ? 'profile_not_ready'
+        : 'database_unavailable',
+  );
+}
+export async function dispatchAutomationRun(owner: string, id: string) {
+  let startAttempted = false;
   try {
     const run = await store.readAutomationRun({ pool: automationPool, owner, id });
     assertExecutionConfiguration(run.snapshot.kind);
@@ -255,6 +286,7 @@ async function dispatch(owner: string, id: string) {
       import('workflow/api'),
       import('../../workflows/automation'),
     ]);
+    startAttempted = true;
     await start(automationWorkflow, [owner, id]);
   } catch (error) {
     if (
@@ -278,6 +310,16 @@ async function dispatch(owner: string, id: string) {
       await store.rejectAutomaticPublicationBeforeClaim({ pool: automationPool, owner, id });
       throw error;
     }
+    if (!startAttempted) {
+      const failure = admissionFailure(error);
+      await store.failAutomationDispatch({
+        pool: automationPool,
+        owner,
+        id,
+        preStartReason: failure.code,
+      });
+      throw failure;
+    }
     await store.failAutomationDispatch({ pool: automationPool, owner, id }).catch(() => undefined);
     throw new store.AutomationError('dispatch_unknown');
   }
@@ -294,32 +336,11 @@ export async function triggerAutomation(owner: string, request: store.TriggerAut
       try {
         await validateAutomationProfile(config);
       } catch (error) {
-        // Preserve only fixed public admission codes across the store's
-        // transaction boundary. Never reflect provider/DB exception messages.
-        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-        const profileUnavailable = ['capability_failed', 'connection_unavailable', 'invalid_model'];
-        const publicCodes = [
-          'profile_not_ready',
-          'not_configured',
-          'revision_conflict',
-          'not_found',
-          'database_unavailable',
-          'discovery_connection_unsupported',
-          'discovery_topic_invalid',
-          'insight_topic_not_leaf',
-          'insight_topic_not_tracked',
-        ];
-        throw new store.AutomationError(
-          typeof code === 'string' && publicCodes.includes(code)
-            ? code
-            : typeof code === 'string' && profileUnavailable.includes(code)
-              ? 'profile_not_ready'
-              : 'database_unavailable',
-        );
+        throw admissionFailure(error);
       }
     },
   });
-  if (result.created) await dispatch(owner, result.run.id);
+  if (result.created) await dispatchAutomationRun(owner, result.run.id);
   return result;
 }
 export async function dispatchDueAutomations() {
@@ -338,7 +359,7 @@ export async function dispatchDueAutomations() {
   for (const task of tasks)
     if (task.created) {
       try {
-        await dispatch(task.run.owner_id, task.run.id);
+        await dispatchAutomationRun(task.run.owner_id, task.run.id);
         dispatched++;
       } catch {
         failed++;

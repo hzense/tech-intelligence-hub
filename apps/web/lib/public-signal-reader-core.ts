@@ -63,14 +63,33 @@ export type SignalEntry = (
   legacy_related_entities?: { id: string; name: string; type: string }[];
 };
 
-/** These publications have explicit provenance but no independently assigned scores. */
-export function isEditorialSignal(
-  entry: SignalEntry,
-): entry is Extract<SignalEntry, { publication_basis: EditorialPublicationBasis }> {
+/** Public fields needed to resolve identities, activity and topic counts. */
+export type SignalRelations = Pick<
+  SignalEntry,
+  | 'id'
+  | 'occurred_at'
+  | 'captured_at'
+  | 'entities'
+  | 'topics'
+  | 'publication_basis'
+  | 'public_people'
+  | 'public_organizations'
+  | 'public_resources'
+  | 'public_version'
+>;
+
+export function editorialBasis(entry: Pick<SignalRelations, 'publication_basis'>): boolean {
   return (
     entry.publication_basis === 'manual_confirmation' ||
     entry.publication_basis === 'automatic_checks'
   );
+}
+
+/** These publications have explicit provenance but no independently assigned scores. */
+export function isEditorialSignal(
+  entry: SignalEntry,
+): entry is Extract<SignalEntry, { publication_basis: EditorialPublicationBasis }> {
+  return editorialBasis(entry);
 }
 
 export class PublicSignalReaderError extends Error {
