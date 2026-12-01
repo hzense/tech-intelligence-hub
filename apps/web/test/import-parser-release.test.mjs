@@ -14,7 +14,16 @@ const environment = {
   HZENSE_RUNTIME_EXPECTED_NAME: 'hzense',
   HZENSE_IMPORT_PARSER_SNAPSHOT_ID: 'snap_fixture',
 };
-const empty = { owners: 0, awaiting_upload: 0, queued: 0, running: 0, active_leases: 0 };
+const target = importParserVersion(environment.HZENSE_IMPORT_PARSER_SNAPSHOT_ID);
+const previous = 'isolated-v1/' + 'a'.repeat(32);
+const empty = {
+  owners: 0,
+  awaiting_upload: 0,
+  queued: 0,
+  compatible_queued: 0,
+  running: 0,
+  active_leases: 0,
+};
 const noConnection = () => {
   throw Error('unexpected connection');
 };
@@ -33,6 +42,10 @@ test('bad snapshot, role, host, port, database or TLS is rejected before connect
     { VERCEL: undefined },
     { HZENSE_LOCAL_DEVELOPMENT: '1' },
     { HZENSE_IMPORT_PARSER_SNAPSHOT_ID: '' },
+    { HZENSE_IMPORT_PARSER_TRANSITION: 'example-private-value' },
+    { HZENSE_IMPORT_PARSER_TRANSITION: `${target}->${target}` },
+    { HZENSE_IMPORT_PARSER_TRANSITION: `${previous}->isolated-v1/${'b'.repeat(32)}` },
+    { HZENSE_IMPORT_PARSER_TRANSITION: `${previous.slice(0, -1)}->${target}` },
     {
       HZENSE_IMPORT_DATABASE_URL: environment.HZENSE_IMPORT_DATABASE_URL.replace(
         'hzense_import_admin',
@@ -56,7 +69,12 @@ test('bad snapshot, role, host, port, database or TLS is rejected before connect
     );
 });
 test('release uses the checked runtime version and emits only queue counts under a read-only transaction', async () => {
-  for (const counts of [empty, { ...empty, owners: 2, queued: 3, running: 1, active_leases: 1 }]) {
+  for (const [status, counts, predecessor] of [
+    ['ready', empty, null],
+    ['blocked', { ...empty, owners: 2, queued: 3, running: 1, active_leases: 1 }, null],
+    ['ready', { ...empty, owners: 2, compatible_queued: 81 }, previous],
+    ['blocked', { ...empty, owners: 2, compatible_queued: 81, active_leases: 1 }, previous],
+  ]) {
     const calls = [];
     let closed = false;
     const fake = () => ({
@@ -65,9 +83,7 @@ test('release uses the checked runtime version and emits only queue counts under
         calls.push(sql);
         if (sql.startsWith('WITH allowed(')) return { rows: [{ safe: true }] };
         if (args) {
-          assert.deepEqual(args, [
-            importParserVersion(environment.HZENSE_IMPORT_PARSER_SNAPSHOT_ID),
-          ]);
+          assert.deepEqual(args, [target, predecessor]);
           return { rows: [counts] };
         }
         return { rows: [] };
@@ -76,8 +92,11 @@ test('release uses the checked runtime version and emits only queue counts under
         closed = true;
       },
     });
-    assert.deepEqual(await checkImportParserRelease(environment, fake), {
-      status: counts.owners ? 'blocked' : 'ready',
+    const env = predecessor
+      ? { ...environment, HZENSE_IMPORT_PARSER_TRANSITION: `${predecessor}->${target}` }
+      : environment;
+    assert.deepEqual(await checkImportParserRelease(env, fake), {
+      status,
       counts,
     });
     assert.equal(calls[0], 'BEGIN READ ONLY');

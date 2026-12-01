@@ -55,6 +55,7 @@ export function importConfig() {
     token: process.env.HZENSE_IMPORT_BLOB_TOKEN!,
     snapshot: process.env.HZENSE_IMPORT_PARSER_SNAPSHOT_ID!,
     parserIdentity: process.env.HZENSE_IMPORT_PARSER_SNAPSHOT_ID!,
+    parserTransition: process.env.HZENSE_IMPORT_PARSER_TRANSITION,
     reserve: Number(process.env.HZENSE_IMPORT_RESERVE_MICROUSD),
     daily: Number(process.env.HZENSE_IMPORT_DAILY_LIMIT_MICROUSD),
     batch: Number(process.env.HZENSE_IMPORT_BATCH_LIMIT_MICROUSD),
@@ -274,6 +275,9 @@ export async function runImportItem(
         ...args,
         firstUrlAttemptOnly,
         parserVersion: importParserVersion(config.parserIdentity),
+        ...(config.mode === 'cloud' && config.parserTransition
+          ? { parserTransition: config.parserTransition }
+          : {}),
         reserveMicrousd: config.reserve,
         dailyLimitMicrousd: config.daily,
       }),
@@ -404,6 +408,9 @@ export async function importQueue() {
   return store.getImportQueue({
     pool: importPool,
     parserVersion: importParserVersion(config.parserIdentity),
+    ...(config.mode === 'cloud' && config.parserTransition
+      ? { parserTransition: config.parserTransition }
+      : {}),
     reserveMicrousd: config.reserve,
   });
 }

@@ -3,15 +3,18 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { assertImportRole } from '../../../packages/database/src/import-role.mjs';
+import { importTransitionEligibilitySql } from '../../../packages/database/src/import-store.mjs';
 import { importParserVersion } from '../../../packages/ingestion/src/import-parser-source.mjs';
+import { importParserPredecessor } from '../../../packages/ingestion/src/import-parser-transition.mjs';
 
 // Print only the stage selected by this script. An upstream exception may contain credentials.
 class ReleaseCheckError extends Error {}
 
-export async function inspectImportParserQueue(client, version) {
+export async function inspectImportParserQueue(client, version, predecessor = null) {
   const { rows } = await client.query(
-    `WITH blockers AS (
-       SELECT b.owner_id, i.status AS kind
+    `WITH previous_work AS (
+       SELECT b.owner_id, CASE WHEN ${importTransitionEligibilitySql('$2')}
+         THEN 'compatible_queued' ELSE i.status END AS kind
        FROM public.import_batches b JOIN public.import_items i ON i.batch_id=b.id
        WHERE b.deleted_at IS NULL AND NOT b.cancelled
          AND b.configuration->>'parserVersion' IS DISTINCT FROM $1
@@ -26,10 +29,11 @@ export async function inspectImportParserQueue(client, version) {
      SELECT count(DISTINCT owner_id)::int AS owners,
        count(*) FILTER (WHERE kind='awaiting_upload')::int AS awaiting_upload,
        count(*) FILTER (WHERE kind='queued')::int AS queued,
+       count(*) FILTER (WHERE kind='compatible_queued')::int AS compatible_queued,
        count(*) FILTER (WHERE kind='running')::int AS running,
        count(*) FILTER (WHERE kind='active_lease')::int AS active_leases
-     FROM blockers`,
-    [version],
+     FROM previous_work`,
+    [version, predecessor],
   );
   return rows[0];
 }
@@ -48,6 +52,13 @@ export async function checkImportParserRelease(
   if (!env.HZENSE_IMPORT_PARSER_SNAPSHOT_ID?.trim() || diagnoseCloudImportDatabase(env).length)
     throw new ReleaseCheckError('import_parser_release_configuration_invalid');
   const version = importParserVersion(env.HZENSE_IMPORT_PARSER_SNAPSHOT_ID);
+  let predecessor;
+  try {
+    predecessor = importParserPredecessor(env.HZENSE_IMPORT_PARSER_TRANSITION, version);
+    if (env.HZENSE_IMPORT_PARSER_TRANSITION && !predecessor) throw new Error();
+  } catch {
+    throw new ReleaseCheckError('import_parser_release_configuration_invalid');
+  }
   const client = createClient({
     connectionString: env.HZENSE_IMPORT_DATABASE_URL,
     connectionTimeoutMillis: 3500,
@@ -69,9 +80,14 @@ export async function checkImportParserRelease(
     stage = 'role_check';
     await assertImportRole(client);
     stage = 'queue_check';
-    const counts = await inspectImportParserQueue(client, version);
+    const counts = await inspectImportParserQueue(client, version, predecessor);
     await client.query('COMMIT');
-    return { status: counts.owners ? 'blocked' : 'ready', counts };
+    const blocked =
+      counts.awaiting_upload > 0 ||
+      counts.queued > 0 ||
+      counts.running > 0 ||
+      counts.active_leases > 0;
+    return { status: blocked ? 'blocked' : 'ready', counts };
   } catch {
     throw new ReleaseCheckError(`import_parser_release_${stage}_unavailable`);
   } finally {

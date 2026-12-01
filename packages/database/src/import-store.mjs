@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { importRoleColumns } from './import-role-columns.mjs';
+import { importParserPredecessor } from '../../ingestion/src/import-parser-transition.mjs';
 import { readImportFetchDiagnostic } from '../../ingestion/src/import-fetch-diagnostic.mjs';
 // Match the pinned ACL projection: future columns must not leak or break reads.
 const selectColumns = (table, alias = '') =>
@@ -343,6 +344,25 @@ function money(value) {
 // original consumes neither the settled daily budget nor the batch budget.
 const attemptBudgetSQL =
   "CASE WHEN a.status='failed' AND a.error_code='source_unavailable' AND a.charged_microusd=0 THEN 0 ELSE greatest(a.reserved_microusd,a.charged_microusd) END";
+// The queue, the locked claim, and the release preflight all use this predicate.
+export function importTransitionEligibilitySql(parameter) {
+  if (typeof parameter !== 'string' || parameter.match(/^\$[1-9][0-9]*$/)?.[0] !== parameter)
+    throw new Error('invalid_query_parameter');
+  return `(b.configuration->>'parserVersion'=${parameter} AND NOT b.cancelled AND b.deleted_at IS NULL
+    AND i.kind='url' AND i.status='queued' AND i.fence=0
+    AND NOT EXISTS (SELECT 1 FROM public.import_attempts prior WHERE prior.item_id=i.id)
+    AND NOT EXISTS (SELECT 1 FROM public.import_documents doc WHERE doc.item_id=i.id))`;
+}
+
+// Invalid optional settings never widen the worker's original exact-version rule.
+// The deployment preflight separately reports malformed settings as configuration errors.
+function runtimePredecessor(parserTransition, parserVersion) {
+  try {
+    return importParserPredecessor(parserTransition, parserVersion);
+  } catch {
+    return null;
+  }
+}
 /** One short transaction per claim. No network/parse work while holding locks. */
 export async function claimImportItem({
   pool,
@@ -350,6 +370,7 @@ export async function claimImportItem({
   batchId,
   itemId,
   parserVersion,
+  parserTransition,
   reserveMicrousd = 0,
   dailyLimitMicrousd = 0,
   firstUrlAttemptOnly = false,
@@ -378,7 +399,18 @@ export async function claimImportItem({
       )
     ).rows[0].n;
     if (active >= 1) importFail('worker_busy');
-    if (b.configuration.parserVersion !== parserVersion) importFail('configuration_conflict');
+    if (b.configuration.parserVersion !== parserVersion) {
+      const previous = runtimePredecessor(parserTransition, parserVersion);
+      if (!previous || b.configuration.parserVersion !== previous)
+        importFail('configuration_conflict');
+      // Both the owner-scoped batch and its item are locked. Never rebind or edit the batch.
+      const eligible = await client.query(
+        `SELECT 1 FROM public.import_items i JOIN public.import_batches b ON b.id=i.batch_id
+         WHERE b.id=$1 AND i.id=$2 AND ${importTransitionEligibilitySql('$3')}`,
+        [b.id, i.id, previous],
+      );
+      if (!eligible.rows.length) importFail('configuration_conflict');
+    }
     const batchLimitMicrousd = money(b.configuration.batchLimitMicrousd);
     const total = (
       await client.query(
@@ -500,7 +532,12 @@ export async function finishImportAttempt({
 }
 
 /** Service-only queue metadata; never exposed through an unauthenticated API. */
-export async function getImportQueue({ pool, parserVersion, reserveMicrousd = 0 }) {
+export async function getImportQueue({
+  pool,
+  parserVersion,
+  parserTransition,
+  reserveMicrousd = 0,
+}) {
   if (typeof parserVersion !== 'string' || !/^[a-zA-Z0-9._/-]{1,100}$/.test(parserVersion))
     importFail('invalid_parser');
   money(reserveMicrousd);
@@ -511,12 +548,12 @@ export async function getImportQueue({ pool, parserVersion, reserveMicrousd = 0 
         await client.query(
           `SELECT b.owner_id AS owner,b.id AS "batchId",i.id AS "itemId",i.status
     FROM public.import_items i JOIN public.import_batches b ON b.id=i.batch_id
-    WHERE NOT b.cancelled AND ((i.status='queued' AND b.configuration->>'parserVersion'=$1 AND i.fence<5
+    WHERE NOT b.cancelled AND ((i.status='queued' AND (b.configuration->>'parserVersion'=$1 OR ${importTransitionEligibilitySql('$3')}) AND i.fence<5
       AND (SELECT COALESCE(sum(${attemptBudgetSQL}),0) FROM public.import_attempts a JOIN public.import_items x ON x.id=a.item_id WHERE x.batch_id=b.id)+$2::bigint<=(b.configuration->>'batchLimitMicrousd')::bigint)
       OR (i.status='running' AND EXISTS (
       SELECT 1 FROM public.import_attempts a WHERE a.item_id=i.id AND a.fence=i.fence AND a.lease_until<=now())))
     ORDER BY CASE WHEN i.status='running' THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 10`,
-          [parserVersion, reserveMicrousd],
+          [parserVersion, reserveMicrousd, runtimePredecessor(parserTransition, parserVersion)],
         )
       ).rows,
     true,
