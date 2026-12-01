@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // Executed only inside an ephemeral, network-denied Sandbox. Never eval in web runtime.
 export const importParserSource = String.raw`
 import sys,json,io,zipfile,csv,re,resource
@@ -284,3 +286,7 @@ except Exception as e:
  result={'error':code if code in ('limit_exceeded','unsupported_content','ocr_required') else 'parse_failed'}
 open(sys.argv[3],'w',encoding='utf-8').write(json.dumps(result,ensure_ascii=False))
 `;
+
+export function importParserVersion(snapshot) {
+  return `isolated-v1/${createHash('sha256').update(snapshot).update(importParserSource).digest('hex').slice(0, 32)}`;
+}

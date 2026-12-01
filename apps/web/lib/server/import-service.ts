@@ -3,7 +3,10 @@ import pg from 'pg';
 import { createHash } from 'node:crypto';
 import { get, head, put, del, BlobNotFoundError } from '@vercel/blob';
 import { Sandbox } from '@vercel/sandbox';
-import { importParserSource } from '../../../../packages/ingestion/src/import-parser-source.mjs';
+import {
+  importParserSource,
+  importParserVersion,
+} from '../../../../packages/ingestion/src/import-parser-source.mjs';
 import * as store from '../../../../packages/database/src/import-store.mjs';
 import { readRecoverableAutomationImportBatches } from '../../../../packages/database/src/automation-store.mjs';
 import { automationConfigPool } from './automation-store-access';
@@ -34,9 +37,6 @@ export const importCapabilities = {
   ocr: false,
   urlFetch: true,
 };
-function parserVersion(snapshot: string) {
-  return `isolated-v1/${createHash('sha256').update(snapshot).update(importParserSource).digest('hex').slice(0, 32)}`;
-}
 export function importConfig() {
   if (!importConfigurationDiagnostics().ready) throw new ImportIOError('not_configured');
   if (isLocalDevelopment(process.env))
@@ -273,7 +273,7 @@ export async function runImportItem(
       store.claimImportItem({
         ...args,
         firstUrlAttemptOnly,
-        parserVersion: parserVersion(config.parserIdentity),
+        parserVersion: importParserVersion(config.parserIdentity),
         reserveMicrousd: config.reserve,
         dailyLimitMicrousd: config.daily,
       }),
@@ -350,7 +350,7 @@ export async function executeImportAdmin(
       request: value.request,
       capabilities: importCapabilities,
       configuration: {
-        parserVersion: parserVersion(c.parserIdentity),
+        parserVersion: importParserVersion(c.parserIdentity),
         batchLimitMicrousd: c.batch,
       },
     });
@@ -403,7 +403,7 @@ export async function importQueue() {
   const config = importConfig();
   return store.getImportQueue({
     pool: importPool,
-    parserVersion: parserVersion(config.parserIdentity),
+    parserVersion: importParserVersion(config.parserIdentity),
     reserveMicrousd: config.reserve,
   });
 }

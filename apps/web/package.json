@@ -7,7 +7,7 @@
     "predev": "pnpm --filter @hzense/content build && pnpm --filter @hzense/search build && node scripts/build-generation-worker.mjs",
     "dev": "next dev",
     "start": "next start",
-    "prebuild": "pnpm --filter @hzense/content build && pnpm --filter @hzense/search build && node scripts/build-generation-worker.mjs",
+    "prebuild": "pnpm --filter @hzense/content build && pnpm --filter @hzense/search build && node scripts/check-import-parser-release.mjs && node scripts/build-generation-worker.mjs",
     "build": "next build",
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
