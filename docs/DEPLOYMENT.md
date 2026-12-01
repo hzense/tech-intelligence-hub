@@ -105,7 +105,7 @@ GitHub 仓库 `hzense/tech-intelligence-hub` 的 `main` 分支是网站唯一正
 
 仓库根目录的 `packageManager` 固定为 pnpm 11.21.0，锁文件必须以 frozen 模式通过 CI。`apps/web` 的 `prebuild` 会先构建 `@hzense/content`，因此 Vercel 从 Web workspace 直接构建时不会依赖 Turborepo 的隐式前置产物。
 
-Vercel 在启动 `turbo run build` 前执行可选的导入解析器发布预检。启用该检查的生产构建每次都读取当前队列，之后才可以复用应用构建缓存。
+Vercel 先构建连接校验模块所依赖的 `@hzense/search`，随后在 Turborepo 的应用构建任务之外执行可选的导入解析器发布预检。启用该检查的生产构建每次都读取当前队列，之后才可以复用应用构建缓存。
 
 ## Monorepo 内容边界
 

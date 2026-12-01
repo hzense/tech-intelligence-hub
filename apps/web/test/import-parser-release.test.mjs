@@ -99,7 +99,7 @@ test('a failed role assertion closes the connection and only returns a fixed err
         closed = true;
       },
     })),
-    /^Error: import_parser_release_check_unavailable$/,
+    /^Error: import_parser_release_role_check_unavailable$/,
   );
   assert.ok(closed);
 });

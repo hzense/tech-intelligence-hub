@@ -5,6 +5,9 @@ import pg from 'pg';
 import { assertImportRole } from '../../../packages/database/src/import-role.mjs';
 import { importParserVersion } from '../../../packages/ingestion/src/import-parser-source.mjs';
 
+// Print only the stage selected by this script. An upstream exception may contain credentials.
+class ReleaseCheckError extends Error {}
+
 export async function inspectImportParserQueue(client, version) {
   const { rows } = await client.query(
     `WITH blockers AS (
@@ -38,10 +41,12 @@ export async function checkImportParserRelease(
   if (env.HZENSE_IMPORT_PARSER_RELEASE_CHECK !== '1' || env.VERCEL_ENV !== 'production')
     return { status: 'skipped' };
   if (env.VERCEL !== '1' || env.HZENSE_LOCAL_DEVELOPMENT === '1')
-    throw new Error('import_parser_release_configuration_invalid');
-  const { diagnoseCloudImportDatabase } = await import('../lib/import-config.ts');
+    throw new ReleaseCheckError('import_parser_release_configuration_invalid');
+  const { diagnoseCloudImportDatabase } = await import('../lib/import-config.ts').catch(() => {
+    throw new ReleaseCheckError('import_parser_release_dependencies_unavailable');
+  });
   if (!env.HZENSE_IMPORT_PARSER_SNAPSHOT_ID?.trim() || diagnoseCloudImportDatabase(env).length)
-    throw new Error('import_parser_release_configuration_invalid');
+    throw new ReleaseCheckError('import_parser_release_configuration_invalid');
   const version = importParserVersion(env.HZENSE_IMPORT_PARSER_SNAPSHOT_ID);
   const client = createClient({
     connectionString: env.HZENSE_IMPORT_DATABASE_URL,
@@ -52,19 +57,23 @@ export async function checkImportParserRelease(
   });
   // Disconnecting aborts a failed read-only transaction. No data leaves this
   // transaction apart from aggregate counts, including for hidden workloads.
+  let stage = 'connection';
   try {
     // pg may also emit a background socket error between queries. Report only fixed codes.
     client.on?.('error', () => {});
     await client.connect();
+    stage = 'transaction';
     await client.query('BEGIN READ ONLY');
     await client.query('SET LOCAL search_path=pg_catalog,pg_temp');
     await client.query("SET LOCAL statement_timeout='5s'");
+    stage = 'role_check';
     await assertImportRole(client);
+    stage = 'queue_check';
     const counts = await inspectImportParserQueue(client, version);
     await client.query('COMMIT');
     return { status: counts.owners ? 'blocked' : 'ready', counts };
   } catch {
-    throw new Error('import_parser_release_check_unavailable');
+    throw new ReleaseCheckError(`import_parser_release_${stage}_unavailable`);
   } finally {
     await client.end().catch(() => undefined);
   }
@@ -77,8 +86,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (report.status === 'blocked') process.exitCode = 1;
   } catch (error) {
     console.error(
-      error?.message === 'import_parser_release_configuration_invalid'
-        ? 'import_parser_release_configuration_invalid'
+      error instanceof ReleaseCheckError
+        ? error.message
         : 'import_parser_release_check_unavailable',
     );
     process.exitCode = 1;
