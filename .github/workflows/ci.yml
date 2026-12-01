@@ -52,8 +52,14 @@ jobs:
           pnpm exec eslint .github/scripts scripts/validate-workflows.mjs
       - name: Check repository formatting
         run: pnpm format:check
-      - name: Audit production dependencies
-        run: pnpm audit --prod
+      - name: Audit production and development dependencies
+        run: pnpm audit
+      - name: Audit the pinned PDF parser used by both import environments
+        run: |
+          cmp packages/ingestion/parser-requirements.txt docker/local-import-parser/requirements.txt
+          python3 -m venv "$RUNNER_TEMP/parser-audit"
+          "$RUNNER_TEMP/parser-audit/bin/pip" install pip-audit==2.10.1
+          "$RUNNER_TEMP/parser-audit/bin/pip-audit" --strict -r packages/ingestion/parser-requirements.txt
       - name: Lint
         run: pnpm lint
       - name: Typecheck

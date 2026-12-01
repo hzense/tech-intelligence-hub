@@ -1,3 +1,4 @@
+import { readBoundedJSON } from './import-io.ts';
 import { readRuntimeReaderConfig, type RuntimeReaderEnvironment } from './runtime-reader-core.ts';
 import { unifiedSignalEnabled } from './unified-signal-mode.ts';
 
@@ -85,12 +86,13 @@ export function validPublicationCommand(
     !matches('request_key', /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/) ||
     !matches('signal_id', slug) ||
     !integer('target_version', 1) ||
-    !integer('expected_revision', 0)
+    !integer('expected_revision', 0) ||
+    typeof command.reason_code !== 'string'
   )
     return false;
   if (operation === 'withdraw')
     return ['factual_error', 'privacy', 'evidence_revoked', 'operator_request'].includes(
-      String(command.reason_code),
+      command.reason_code,
     );
   return (
     integer('source_version', 1) &&
@@ -98,41 +100,8 @@ export function validPublicationCommand(
     integer('fencing_token', 1) &&
     matches('run_id', uuid) &&
     matches('lease_owner', uuid) &&
-    ['initial_publication', 'content_correction', 'republication'].includes(
-      String(command.reason_code),
-    )
+    ['initial_publication', 'content_correction', 'republication'].includes(command.reason_code)
   );
-}
-
-async function readBoundedJson(request: Request): Promise<unknown> {
-  const maximum = 4096;
-  const length = request.headers.get('content-length');
-  if (length !== null && (!/^\d+$/.test(length) || Number(length) > maximum)) throw new Error();
-  if (!request.body) throw new Error();
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const result = await reader.read();
-      if (result.done) break;
-      size += result.value.byteLength;
-      if (size > maximum) {
-        await reader.cancel();
-        throw new Error();
-      }
-      chunks.push(result.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const data = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    data.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data));
 }
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow' };
@@ -163,7 +132,7 @@ export function createPublicationHandler(dependencies: {
       return failure('json_required', 415);
     let command: unknown;
     try {
-      command = await readBoundedJson(request);
+      command = await readBoundedJSON(request, 4096);
     } catch {
       return failure('invalid_command', 400);
     }

@@ -1,3 +1,5 @@
+import { settledUnknownDiscoverySql } from '../../../packages/database/src/automation-store.mjs';
+
 /** Read-only accounting summary. This never reconciles tasks or invokes a provider. */
 export type AiUsageCostKind = 'generation' | 'enrichment' | 'collection' | 'insight' | 'probe';
 export interface AiUsageAmounts {
@@ -47,15 +49,8 @@ const probeSettled = `(status IN ('succeeded','failed') OR (status='stale' AND
     '{"version":1,"source":"request_rejected"}'::jsonb)))`;
 // Match the existing source-discovery budget exception exactly: the downstream
 // task may be unknown although its one discovery call has a settled receipt.
-const automationSettled = `((status IN ('completed','failed') AND cost_source IN ('provider','estimate')) OR (
-  status='unknown' AND phase='source_failed'
-  AND snapshot->>'kind'='source_collection'
-  AND jsonb_typeof(snapshot->'discovery')='object'
-  AND lease_token IS NULL AND lease_until IS NULL AND finished_at IS NOT NULL
-  AND cost_source='provider' AND result->>'discoveryCostSource'='provider'
-  AND jsonb_typeof(result->'discoveryCostMicrousd')='number'
-  AND charged_microusd>=0
-  AND result->'discoveryCostMicrousd'=to_jsonb(charged_microusd)))`;
+const automationSettled = `((status IN ('completed','failed') AND cost_source IN ('provider','estimate'))
+  OR (${settledUnknownDiscoverySql}))`;
 
 function accountingQuery(kind: AiUsageCostKind): string {
   const probe = kind === 'probe';

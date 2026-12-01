@@ -30,7 +30,7 @@ const keys = [
 export async function startTopicInsightSandbox(
   owner: string,
   id: string,
-): Promise<TopicInsightSandboxHandle | null> {
+): Promise<TopicInsightSandboxHandle | 'dispatch_unconfirmed' | null> {
   assertCloudTopicExecution();
   const run = await readAutomationRun({ pool: automationPool, owner, id });
   if (run.status !== 'running' || !run.lease_token || run.snapshot.kind !== 'topic_insight')
@@ -69,6 +69,11 @@ export async function startTopicInsightSandbox(
       ],
       { signal },
     );
+  } catch {
+    await sandbox.stop({ signal: AbortSignal.timeout(15000) }).catch(() => undefined);
+    throw new Error('dispatch_failed');
+  }
+  try {
     const command = await sandbox.runCommand({
       cmd: 'node',
       args: ['/vercel/sandbox/worker.cjs'],
@@ -77,8 +82,8 @@ export async function startTopicInsightSandbox(
     });
     return { sandboxName: sandbox.name, commandId: command.cmdId };
   } catch {
-    await sandbox.stop({ signal: AbortSignal.timeout(15000) }).catch(() => undefined);
-    throw new Error('dispatch_unknown');
+    // The detached command may have started before its receipt was lost.
+    return 'dispatch_unconfirmed';
   }
 }
 export async function pollTopicInsightSandbox(handle: TopicInsightSandboxHandle) {

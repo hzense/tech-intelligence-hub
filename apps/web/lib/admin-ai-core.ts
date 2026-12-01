@@ -1,3 +1,4 @@
+import { readBoundedJSON } from './import-io.ts';
 import { readRuntimeReaderConfig } from './runtime-reader-core.ts';
 import { readAiKeyring } from '../../../packages/database/src/ai-config-crypto.mjs';
 import type { AiKeyring } from '../../../packages/database/src/ai-config-store.mjs';
@@ -122,39 +123,6 @@ export const aiAdminErrorStatus: Readonly<Record<string, number>> = {
   local_provider_disabled: 409,
 };
 
-async function readJson(request: Request): Promise<Record<string, unknown>> {
-  const max = 32768;
-  const length = request.headers.get('content-length');
-  if (length !== null && (!/^\d+$/.test(length) || Number(length) > max)) throw new Error();
-  if (!request.body) throw new Error();
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const item = await reader.read();
-      if (item.done) break;
-      size += item.value.byteLength;
-      if (size > max) {
-        await reader.cancel();
-        throw new Error();
-      }
-      chunks.push(item.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
-  return value;
-}
-
 /** Authentication precedes body parsing, database access, and paid probes. */
 export function createAiAdminHandler(dependencies: {
   authenticate: () => Promise<unknown>;
@@ -190,7 +158,9 @@ export function createAiAdminHandler(dependencies: {
       )
         return failure('json_required', 415);
       try {
-        command = await readJson(request);
+        const value = await readBoundedJSON(request, 32768);
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+        command = value as Record<string, unknown>;
         if (Object.keys(command).some((key) => !fields[operation]?.includes(key)))
           throw new Error();
       } catch {

@@ -116,7 +116,7 @@ test('Sandbox dispatch confines secrets, never waits for AI, and polling cannot 
       worker.startGenerationSandbox('owner', 'task', '2026-09-28T00:00:00.000Z'),
       /generation_dispatch_failed/,
     );
-    assert.equal(f.stops, 2);
+    assert.equal(f.stops, 1);
     f.fail = false;
     const enrichment = await worker.startCandidateEnrichmentSandbox('owner', 'enrichment');
     assert.deepEqual(enrichment, { sandboxName: 'test-sandbox', commandId: 'cmd' });

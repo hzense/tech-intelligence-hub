@@ -132,7 +132,7 @@ pnpm local:db:stop
 pnpm local:db:doctor
 pnpm local:db:up
 pnpm local:db:init
-docker build --tag hzense-local-import-parser:1 docker/local-import-parser
+docker build --tag hzense-local-import-parser:6.21.4 docker/local-import-parser
 pnpm local:dev:check
 pnpm local:dev
 ```

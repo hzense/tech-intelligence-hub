@@ -203,8 +203,38 @@ export function validateInsightReport(value: unknown, inputIds: readonly string[
     uncertainties: row.uncertainties.map((v) => text(v, 800, 'uncertainties.item')),
   };
 }
+/** Share only within a single public snapshot, including when several reports cite the same Signal. */
+export function createCurrentInsightValidator(current: readonly SignalEntry[]) {
+  const signals = new Map(
+    current
+      .filter((entry) => entry.public_version || isEditorialSignal(entry))
+      .map((entry) => [entry.id, entry]),
+  );
+  const inputs = new Map<string, InsightInput>();
+  return (value: unknown) =>
+    validateCurrentInsight(value, (id) => {
+      const cached = inputs.get(id);
+      if (cached) return cached;
+      const signal = signals.get(id);
+      if (!signal) return undefined;
+      const input = insightInput(signal);
+      inputs.set(id, input);
+      return input;
+    });
+}
+
+export function currentInsight(
+  value: unknown,
+  current: readonly SignalEntry[],
+): TopicInsightResult | null {
+  return createCurrentInsightValidator(current)(value);
+}
+
 /** Validate before rendering; stale/withdrawn dependencies never expose a stored report. */
-export function currentInsight(value: unknown, current: SignalEntry[]): TopicInsightResult | null {
+function validateCurrentInsight(
+  value: unknown,
+  lookup: (id: string) => InsightInput | undefined,
+): TopicInsightResult | null {
   try {
     const row = object(value);
     if (
@@ -218,14 +248,9 @@ export function currentInsight(value: unknown, current: SignalEntry[]): TopicIns
       row.topicIds.some((id) => typeof id !== 'string' || !/^topic-[a-z0-9-]+$/.test(id))
     )
       return null;
-    const map = new Map(
-      current
-        .filter((s) => s.public_version || isEditorialSignal(s))
-        .map((s) => [s.id, insightInput(s)]),
-    );
     const inputs = row.inputs.map((value) => {
       const input = object(value);
-      const now = map.get(String(input.id));
+      const now = typeof input.id === 'string' ? lookup(input.id) : undefined;
       if (
         !now ||
         now.digest !== input.digest ||

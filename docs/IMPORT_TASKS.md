@@ -52,7 +52,9 @@
 
 `import-fetch.ts` 对每跳 HTTPS URL 检查 DNS 全部地址，拒绝私网／保留地址，固定 TLS 实际连接的解析结果；不传浏览器 Cookie、Authorization 或 AI 密钥。最多三次重定向、每跳 15 秒、实际响应 25 MiB，拒绝压缩响应及未支持 MIME。批次原件登记总量不超过 200 MiB（超限对象可能成为待清理孤儿，不隐式覆盖）。
 
-`import-parser-source.mjs` 在批准的干净 Sandbox 镜像中运行：`persistent:false`、`networkPolicy:deny-all`，只写入单份原件和解析源码，不注入数据库／AI 凭据，不在接收文档后联网安装依赖。镜像需 Python 3.11+ 和固定 `parser-requirements.txt`（pypdf 6.18.1）。运行时 CPU、内存、文件大小、ZIP 展开体积／压缩比、XML 实体、页数及输出片段均有限制。
+`import-parser-source.mjs` 在批准的干净 Sandbox 镜像中运行：`persistent:false`、`networkPolicy:deny-all`，只写入单份原件和解析源码，不注入数据库／AI 凭据，不在接收文档后联网安装依赖。镜像需 Python 3.11+ 和固定 `parser-requirements.txt`（pypdf 6.21.4）。运行时 CPU、内存、文件大小、ZIP 展开体积／压缩比、XML 实体、页数及输出片段均有限制。
+
+升级解析器前，先用新依赖构建干净的生产快照，并用一份文本型 PDF 验证能提取正文。切换前暂停新导入和自动采集派发，让旧批次中的排队和处理中条目在旧版本完成。旧批次绑定了快照和解析源码版本，所有文件格式都受影响。仍待上传且以后需要的资料，请保留原文件，在切换后新建批次导入。随后同时部署新版应用和 `HZENSE_IMPORT_PARSER_SNAPSHOT_ID`，核对一次新批次的解析结果，再恢复派发。
 
 支持 UTF-8 TXT／Markdown／HTML／CSV、DOCX、XLSX、文本型 PDF；保留页、段、工作表与单元格定位。公式不执行，仅读缓存值并标记警告；HTML 不渲染脚本。PDF 任一页无可提取文本即拒绝并要求 OCR（包括空白页，保守失败），图片不进入处理队列。原件类型声明与文本型／ZIP／PDF 实际内容不符时失败，不把空结果当成功。
 

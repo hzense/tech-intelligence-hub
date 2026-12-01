@@ -35,6 +35,25 @@ test('CSV formulas remain inert text and cells have locations', () => {
   assert.equal(out.fragments[3].text, '=HYPERLINK(1)');
   assert.deepEqual(out.fragments[3].locator, { row: 2, column: 2 });
 });
+test('HTML empty attributes preserve article text and explicit publication evidence', () => {
+  const { fragments } = parseImportOutput(
+    parse(
+      'html',
+      '<article class><header id><h1>Research update</h1><time itemprop datetime>Today</time></header>' +
+        '<script type>ignored()</script><meta itemprop="datePublished" content="2026-10-30">' +
+        '<p class>Publication details.</p></article>',
+    ).output,
+  );
+  assert.ok(fragments.some(({ text }) => text.includes('Publication details.')));
+  assert.ok(
+    fragments.some(
+      ({ text, locator }) =>
+        text === 'datePublished: 2026-10-30' &&
+        locator.region === 'html article 1; publication metadata',
+    ),
+  );
+  assert.ok(fragments.every(({ text }) => !text.includes('ignored()')));
+});
 test('section-aware packing reduces fragments without mixing headings', () => {
   const out = parseImportOutput(
     parse('markdown', '# 第一章\n\n背景\n\n解释\n## 第二章\n\n结论').output,
@@ -374,25 +393,40 @@ test('XLSX real workbook resolves sheet names, coordinates and cached formulas',
     'xl/worksheets/sheet1.xml':
       '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>evidence</t></is></c><c r="B1"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>',
   };
-  const result = parse(
-    'xlsx',
-    JSON.stringify(files),
-    "z=zipfile.ZipFile('input','w'); [z.writestr(k,v) for k,v in json.loads(source).items()]; z.close()",
-  );
-  const out = parseImportOutput(result.output);
-  assert.equal(out.fragments[0].text, 'evidence');
-  assert.deepEqual(out.fragments[1].locator, { sheet: 'Research', row: 1, column: 2 });
-  assert.deepEqual(out.warnings, ['formula_cached_only']);
-  const sheet = files['xl/worksheets/sheet1.xml'];
-  for (const row of [1000000, 1000001, 1048576]) {
-    files['xl/worksheets/sheet1.xml'] = sheet
-      .replaceAll('A1', `A${row}`)
-      .replaceAll('B1', `B${row}`);
-    const boundary = parse(
+  const readWorkbook = () =>
+    parse(
       'xlsx',
       JSON.stringify(files),
       "z=zipfile.ZipFile('input','w'); [z.writestr(k,v) for k,v in json.loads(source).items()]; z.close()",
     );
+  const out = parseImportOutput(readWorkbook().output);
+  assert.equal(out.fragments[0].text, 'evidence');
+  assert.deepEqual(out.fragments[1].locator, { sheet: 'Research', row: 1, column: 2 });
+  assert.deepEqual(out.warnings, ['formula_cached_only']);
+  const sheet = files['xl/worksheets/sheet1.xml'];
+  const rich = '<r><t>山</t></r><r><t>田</t></r><rPh sb="0" eb="2"><t>ヤマダ</t></rPh>';
+  files['xl/sharedStrings.xml'] =
+    `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si>${rich}</si></sst>`;
+  for (const index of ['0', '-1', '1']) {
+    files['xl/worksheets/sheet1.xml'] = sheet
+      .replace(
+        '<c r="A1" t="inlineStr"><is><t>evidence</t></is></c>',
+        `<c r="A1" t="s"><v>${index}</v></c>`,
+      )
+      .replace('</row>', `<c r="C1" t="inlineStr"><is>${rich}</is></c></row>`);
+    const workbook = readWorkbook();
+    if (index === '0') {
+      assert.deepEqual(
+        parseImportOutput(workbook.output).fragments.map((f) => f.text),
+        ['山田', '2', '山田'],
+      );
+    } else assert.equal(workbook.error, 'unsupported_content');
+  }
+  for (const row of [1000000, 1000001, 1048576]) {
+    files['xl/worksheets/sheet1.xml'] = sheet
+      .replaceAll('A1', `A${row}`)
+      .replaceAll('B1', `B${row}`);
+    const boundary = readWorkbook();
     if (row === 1000000)
       assert.equal(parseImportOutput(boundary.output).fragments[0].locator.row, row);
     else assert.equal(boundary.error, 'limit_exceeded');

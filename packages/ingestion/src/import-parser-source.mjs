@@ -117,7 +117,8 @@ class HTMLText(HTMLParser):
     if header['size']<=8192: header['text'].append('\n')
   self.parts=[]; self.heading=False
  def handle_starttag(self,tag,attrs):
-  attrs=dict(attrs)
+  # HTML permits attributes without an explicit value; HTMLParser reports None.
+  attrs={key:(value or '') for key,value in attrs}
   if not self.skip and tag=='script' and attrs.get('type','').lower()=='application/ld+json':
    self.jsonld=[]; self.jsonld_scope=self.metadata_scope()
   if tag in ('script','style','noscript','template'): self.skip+=1
@@ -234,9 +235,13 @@ try:
   blocks(items)
  elif fmt=='xlsx':
   z=archive(data); ns={'s':'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+  def cell_text(container):
+   if container is None: return ''
+   # Visible cell text is plain or rich. Phonetic annotations are separate data.
+   return ''.join(t.text or '' for t in (container.findall('s:t',ns)+container.findall('s:r/s:t',ns)))
   strings=[]
   if 'xl/sharedStrings.xml' in z.namelist():
-   strings=[''.join(t.text or '' for t in si.iter('{'+ns['s']+'}t')) for si in xml(z.read('xl/sharedStrings.xml')).findall('s:si',ns)]
+   strings=[cell_text(si) for si in xml(z.read('xl/sharedStrings.xml')).findall('s:si',ns)]
   book=xml(z.read('xl/workbook.xml')); rels=xml(z.read('xl/_rels/workbook.xml.rels'))
   targets={r.get('Id'):r.get('Target') for r in rels if r.get('TargetMode')!='External'}
   for sheet in book.findall('s:sheets/s:sheet',ns):
@@ -251,13 +256,17 @@ try:
      for ch in m[1]: col=col*26+ord(ch)-64
      if c.find('s:f',ns) is not None and 'formula_cached_only' not in warnings: warnings.append('formula_cached_only')
      v=c.find('s:v',ns); value=v.text if v is not None and v.text else ''
-     if c.get('t')=='s': value=strings[int(value)]
-     elif c.get('t')=='inlineStr': value=''.join(t.text or '' for t in c.iter('{'+ns['s']+'}t'))
+     if c.get('t')=='s':
+      if not re.fullmatch(r'\+?[0-9]+',value.strip()): fail('unsupported_content')
+      index=int(value)
+      if index>=len(strings): fail('unsupported_content')
+      value=strings[index]
+     elif c.get('t')=='inlineStr': value=cell_text(c.find('s:is',ns))
      emit(value,{'sheet':sheet.get('name','Sheet'),'row':int(m[2]),'column':col})
  elif fmt=='pdf':
   if not data.startswith(b'%PDF-'): fail('unsupported_content')
   import pypdf
-  if pypdf.__version__!='6.18.1': fail('unsupported_content')
+  if pypdf.__version__!='6.21.4': fail('unsupported_content')
   from pypdf import PdfReader
   reader=PdfReader(io.BytesIO(data),strict=True)
   if reader.is_encrypted: fail('unsupported_content')

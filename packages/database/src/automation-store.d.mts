@@ -1,6 +1,7 @@
 import type { AutomationConfig } from './automation-contract.mjs';
 import { AutomationError } from './automation-contract.mjs';
 export { AutomationError } from './automation-contract.mjs';
+export const settledUnknownDiscoverySql: string;
 export interface AutomationDiscoveryBudget {
   version: 1;
   estimatedMicrousd: number;

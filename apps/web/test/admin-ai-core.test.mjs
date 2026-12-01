@@ -225,6 +225,29 @@ test('actual streamed bytes enforce 32 KiB even when Content-Length claims one b
   assert.equal(f.calls, 0);
   secureHeaders(response);
 });
+test('an unfinished admin request expires even when the stream cancellation stalls', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let cancelled = false;
+  const partial = new Request(`${origin}/api/admin/ai/connections`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    duplex: 'half',
+    body: new ReadableStream({
+      cancel() {
+        cancelled = true;
+        return new Promise(() => {});
+      },
+    }),
+  });
+  const f = setup();
+  const pending = f.handle(partial, 'create-connection');
+  await new Promise((resolve) => globalThis.setImmediate(resolve));
+  t.mock.timers.tick(10000);
+  assert.equal((await pending).status, 400);
+  assert.equal(cancelled, true);
+  assert.equal(partial.body.locked, false);
+  assert.equal(f.calls, 0);
+});
 test('exactly 32 KiB valid JSON is accepted at the transport boundary', async () => {
   const f = setup();
   const body = JSON.stringify({ name: 'x'.repeat(32757) });

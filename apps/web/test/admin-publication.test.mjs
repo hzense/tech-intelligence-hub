@@ -57,10 +57,16 @@ test('strict commands accept identifiers only and reject caller authority/materi
     { signal_id: 'id\n' },
     { source_version: '2' },
     { request_key: 'key\n' },
+    { reason_code: ['initial_publication'] },
+    { reason_code: { toString: null } },
   ]) {
     assert.equal(validPublicationCommand({ ...publish, ...replacement }, 'publish'), false);
   }
   assert.equal(validPublicationCommand({ ...withdraw, run_id: publish.run_id }, 'withdraw'), false);
+  assert.equal(
+    validPublicationCommand({ ...withdraw, reason_code: ['privacy'] }, 'withdraw'),
+    false,
+  );
 });
 
 test('ambiguous commit confirmation is not described as a rolled-back write', async () => {

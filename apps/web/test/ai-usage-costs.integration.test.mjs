@@ -329,6 +329,7 @@ test(
             result: { discoveryCostSource: 'provider', discoveryCostMicrousd: 15 },
           };
           await automation(receipt);
+          await automation({ ...receipt, phase: 'candidate_tasks_queued' });
           await automation({
             ...receipt,
             result: { discoveryCostSource: 'provider', discoveryCostMicrousd: '15' },
@@ -337,8 +338,8 @@ test(
           await automation({ ...receipt, finished_at: null });
           await automation({ ...receipt, snapshot: { kind: 'source_collection' } });
           const result = await read();
-          assert.deepEqual(find(result, 'collection').today, amount(15, 4000));
-          assert.deepEqual(result.today, amount(15, 4000));
+          assert.deepEqual(find(result, 'collection').today, amount(30, 4000));
+          assert.deepEqual(result.today, amount(30, 4000));
         },
       );
 

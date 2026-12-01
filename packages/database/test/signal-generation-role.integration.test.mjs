@@ -25,7 +25,10 @@ import {
 } from '../src/signal-generation-store.mjs';
 import {
   createCandidateEnrichment,
+  queueCandidateEnrichment,
   claimCandidateEnrichment,
+  updateCandidateEnrichmentProgress,
+  failQueuedCandidateEnrichment,
   finishCandidateEnrichment,
   getCandidateEnrichment,
 } from '../src/candidate-enrichment-store.mjs';
@@ -706,6 +709,68 @@ suite('generation production role provisioning', () => {
     expect(finished.status).toBe('completed');
     expect(Number(finished.charged_microusd)).toBe(0);
     expect(Number(finished.reserved_microusd)).toBe(10);
+    const next = await createCandidateEnrichment({
+      ...input,
+      request: { ...input.request, id: randomUUID(), candidateIndex: 1 },
+    });
+    const attempt = await claimCandidateEnrichment({ ...args, id: next.id });
+    expect(attempt.claimed).toBe(true);
+    const worker = { ...args, id: next.id, token: attempt.run.lease_token };
+    expect((await failQueuedCandidateEnrichment(worker)).status).toBe('running');
+    await updateCandidateEnrichmentProgress({ ...worker, phase: 'validating' });
+    await expect(
+      updateCandidateEnrichmentProgress({ ...worker, phase: 'generating' }),
+    ).rejects.toThrow('stale_attempt');
+    await owner.query(
+      "UPDATE public.candidate_enrichment_runs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [next.id],
+    );
+    await expect(updateCandidateEnrichmentProgress({ ...worker, phase: 'saving' })).rejects.toThrow(
+      'stale_attempt',
+    );
+    await expect(
+      finishCandidateEnrichment({ ...worker, outcome: 'failed', providerCostMicrousd: 99 }),
+    ).rejects.toThrow('stale_attempt');
+    const expired = await failQueuedCandidateEnrichment({ ...args, id: next.id });
+    expect(expired).toMatchObject({
+      status: 'unknown',
+      progress_phase: 'validating',
+      error_code: 'outcome_unknown',
+      result: null,
+    });
+    expect(Number(expired.charged_microusd)).toBe(0);
+    // A worker can exit during its lease, leaving no workflow to settle it later.
+    // Submitting the same candidate in the admin console must settle the old run.
+    const abandonedInput = {
+      ...input,
+      request: { ...input.request, id: randomUUID(), candidateIndex: 2 },
+    };
+    const abandoned = await createCandidateEnrichment(abandonedInput);
+    const abandonedArgs = { ...args, id: abandoned.id };
+    const originalClaim = await claimCandidateEnrichment(abandonedArgs);
+    expect(originalClaim.claimed).toBe(true);
+    expect((await failQueuedCandidateEnrichment(abandonedArgs)).status).toBe('running');
+    expect((await queueCandidateEnrichment(abandonedArgs)).status).toBe('running');
+    await owner.query(
+      "UPDATE public.candidate_enrichment_runs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [abandoned.id],
+    );
+    const reused = await createCandidateEnrichment({
+      ...abandonedInput,
+      request: { ...abandonedInput.request, id: randomUUID() },
+    });
+    expect(reused.id).toBe(abandoned.id);
+    const queued = await queueCandidateEnrichment({ ...args, id: reused.id });
+    expect(queued.status).toBe('unknown');
+    const saved = await getCandidateEnrichment(abandonedArgs);
+    expect(saved).toMatchObject({
+      status: 'unknown',
+      error_code: 'outcome_unknown',
+      lease_token: originalClaim.run.lease_token,
+      charged_microusd: originalClaim.run.charged_microusd,
+      reserved_microusd: originalClaim.run.reserved_microusd,
+    });
+    expect((await claimCandidateEnrichment(abandonedArgs)).claimed).toBe(false);
     await expect(
       finishCandidateEnrichment({ ...args, token: claimed.run.lease_token, outcome: 'unknown' }),
     ).rejects.toThrow('stale_attempt');

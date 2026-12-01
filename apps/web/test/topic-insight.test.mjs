@@ -5,6 +5,7 @@ import {
   selectInsightSignals,
   validateInsightReport,
   currentInsight,
+  createCurrentInsightValidator,
   InsightReportValidationError,
 } from '../lib/topic-insight-core.ts';
 
@@ -100,4 +101,37 @@ test('an edited or withdrawn source invalidates an already published insight', (
     null,
   );
   assert.equal(currentInsight(result, [signals[0]]), null);
+});
+
+test('a report catalog hashes only cited evidence once per public snapshot', () => {
+  const signals = ['a', 'b', 'c', 'unrelated'].map((id) => signal(id, '2026-09-20'));
+  const reportFor = (entries) => ({
+    kind: 'topic_insight',
+    topicIds: ['topic-ai'],
+    windowStart: '2026-08-27T00:00:00Z',
+    windowEnd: '2026-09-26T00:00:00Z',
+    generatedAt: '2026-09-26T01:00:00Z',
+    inputs: entries.map(insightInput),
+    report: report(entries.map((entry) => entry.id)),
+  });
+  const first = reportFor(signals.slice(0, 2));
+  const second = reportFor(signals.slice(1, 3));
+  const hashed = [];
+  const validate = createCurrentInsightValidator(
+    signals.map((entry) => ({
+      ...entry,
+      get summary() {
+        hashed.push(entry.id);
+        return entry.summary;
+      },
+    })),
+  );
+  assert.ok(validate(first));
+  assert.ok(validate(second));
+  assert.deepEqual(hashed, ['a', 'b', 'c']);
+  const afterWithdrawal = createCurrentInsightValidator(
+    signals.filter((entry) => entry.id !== 'a'),
+  );
+  assert.equal(afterWithdrawal(first), null);
+  assert.ok(afterWithdrawal(second));
 });

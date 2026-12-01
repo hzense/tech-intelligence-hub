@@ -253,7 +253,7 @@ test('source discovery orchestrates originals and private candidates without dro
     f = setup(['https://example.com/a', 'https://example.com/b']);
     f.dispatchErrors = ['item-0'];
     f.cleanupError = true;
-    assert.equal(await automationWorkflow('owner', 'run'), 'failed');
+    assert.equal(await automationWorkflow('owner', 'run'), 'outcome_unknown');
     assert.equal(f.run.status, 'unknown');
     assert.equal(f.run.result.failed, 1);
     assert.deepEqual(f.dispatched, ['item-0', 'item-1']);

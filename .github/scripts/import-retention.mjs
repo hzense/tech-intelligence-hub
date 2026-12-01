@@ -52,7 +52,14 @@ export async function sweepImportOriginals({
         url.pathname !== `/${blob.pathname}`
       )
         throw new Error('unexpected_original_store');
-      if (originalExpired(blob.uploadedAt, now)) candidates.set(blob.pathname, true);
+      if (originalExpired(blob.uploadedAt, now)) {
+        if (typeof blob.etag !== 'string' || !blob.etag.trim())
+          throw new Error('retention_object_changed');
+        const previous = candidates.get(blob.pathname);
+        if (previous !== undefined && previous !== blob.etag)
+          throw new Error('retention_object_changed');
+        candidates.set(blob.pathname, blob.etag);
+      }
     }
     if (!page.hasMore) break;
     if (!page.cursor || cursors.has(page.cursor)) throw new Error('retention_cursor_invalid');
@@ -61,7 +68,7 @@ export async function sweepImportOriginals({
   } while (cursor);
   let deleted = 0;
   if (apply)
-    for (const pathname of candidates.keys()) {
+    for (const [pathname, listedEtag] of candidates) {
       // Recheck age/version after listing. Never delete a replaced or recently uploaded object.
       let current;
       try {
@@ -73,10 +80,10 @@ export async function sweepImportOriginals({
       if (
         current.pathname !== pathname ||
         !originalExpired(current.uploadedAt, now) ||
-        !current.etag
+        current.etag !== listedEtag
       )
         throw new Error('retention_object_changed');
-      await sdk.del(pathname, { token, ifMatch: current.etag });
+      await sdk.del(pathname, { token, ifMatch: listedEtag });
       deleted++;
     }
   return {

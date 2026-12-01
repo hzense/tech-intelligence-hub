@@ -251,6 +251,7 @@ test('actual server search orchestration cannot resurrect an editorial hit from 
     current: [result],
     indexed: [result],
     insights: [],
+    topics: new Map([['topic-ai', '人工智能']]),
     resources: [],
     topicInsights: [],
     signals: [],
@@ -282,7 +283,7 @@ test('actual server search orchestration cannot resurrect an editorial hit from 
                      date: row.published_at.slice(0,10), keywords: '', body: '', score: 20 }));
                  }`,
               '../content-runtime': `export async function getInsightEntries() { return globalThis.__editorialSearchTest.insights; }
-                 export async function getTopicTitleMap() { return new Map([['topic-ai', '人工智能']]); }`,
+                 export async function getTopicTitleMap() { return globalThis.__editorialSearchTest.topics; }`,
               '../seed-runtime':
                 'export async function getSignalEntries() { return globalThis.__editorialSearchTest.signals; }',
               '../public-exploration-runtime': `export async function getPublicExploration() {
@@ -353,6 +354,19 @@ test('actual server search orchestration cannot resurrect an editorial hit from 
         state.insights = [];
         assert.deepEqual(await searchPublishedContent('editorial', type), []);
       }
+    }
+    // The FTS index can still contain the last published title after a Topic
+    // was archived. Use the same Topic authority as its detail route.
+    const indexedTopic = { ...result, type: 'topic', href: '/topics/topic-ai' };
+    state.indexed = [indexedTopic, { ...indexedTopic, href: '/topics/topic-archived' }];
+    for (const signalMode of ['legacy', 'database']) {
+      process.env.HZENSE_SIGNAL_READ_MODE = signalMode;
+      state.topics.set('topic-ai', '人工智能');
+      for (const type of [undefined, 'topic'])
+        assert.deepEqual(await searchPublishedContent('editorial', type), [indexedTopic]);
+      state.topics.clear();
+      for (const type of [undefined, 'topic'])
+        assert.deepEqual(await searchPublishedContent('editorial', type), []);
     }
     const retiredResource = {
       ...result,
