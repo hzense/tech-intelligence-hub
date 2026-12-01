@@ -100,10 +100,12 @@ GitHub 仓库 `hzense/tech-intelligence-hub` 的 `main` 分支是网站唯一正
 | Include source files outside Root Directory | 开启                                       |
 | Node.js Version                             | 24.x                                       |
 | Install Command                             | 使用 Vercel 自动检测的 pnpm workspace 安装 |
-| Build Command                               | `pnpm build`                               |
+| Build Command                               | 由 `apps/web/vercel.json` 定义             |
 | Production Branch                           | `main`                                     |
 
 仓库根目录的 `packageManager` 固定为 pnpm 11.21.0，锁文件必须以 frozen 模式通过 CI。`apps/web` 的 `prebuild` 会先构建 `@hzense/content`，因此 Vercel 从 Web workspace 直接构建时不会依赖 Turborepo 的隐式前置产物。
+
+Vercel 在启动 `turbo run build` 前执行可选的导入解析器发布预检。启用该检查的生产构建每次都读取当前队列，之后才可以复用应用构建缓存。
 
 ## Monorepo 内容边界
 
