@@ -425,8 +425,11 @@ test(
       // unlike a confirmed hidden/missing row. Retry only GET, with a bound.
       const failedSummaryGets = gets;
       for (let count = 1; count <= 3; count++) {
+        run.snapshot.name = `第 ${count} 次候选状态核对`;
         await page.clock.runFor(15001);
-        await expect.poll(() => gets).toBe(failedSummaryGets + count);
+        // The next interval starts when the previous response has been processed.
+        await expect(page.getByText(run.snapshot.name, { exact: true })).toBeVisible();
+        assert.equal(gets, failedSummaryGets + count);
       }
       await expect(page.getByText('每 15 秒自动读取任务摘要', { exact: false })).toHaveCount(0);
       await page.clock.runFor(30001);
