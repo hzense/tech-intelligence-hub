@@ -4,7 +4,7 @@ import { importParserSource } from '../../../packages/ingestion/src/import-parse
 import { isLocalDevelopment } from './local-development.ts';
 import { ImportIOError } from './import-io.ts';
 
-export const localImportParserImage = 'hzense-local-import-parser:1';
+export const localImportParserImage = 'hzense-local-import-parser:6.21.4';
 type Environment = Readonly<Record<string, string | undefined>>;
 type Command = (args: string[], input?: Buffer, timeout?: number) => Promise<string>;
 

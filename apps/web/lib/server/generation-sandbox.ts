@@ -75,6 +75,11 @@ async function startSandbox(
       ],
       { signal },
     );
+  } catch {
+    await sandbox.stop({ signal: AbortSignal.timeout(15000) }).catch(() => undefined);
+    throw new Error('generation_dispatch_failed');
+  }
+  try {
     const command = await sandbox.runCommand({
       cmd: 'node',
       args: ['/vercel/sandbox/worker.cjs'],
@@ -83,7 +88,8 @@ async function startSandbox(
     });
     return { sandboxName: sandbox.name, commandId: command.cmdId };
   } catch {
-    await sandbox.stop({ signal: AbortSignal.timeout(15000) }).catch(() => undefined);
+    // A lost receipt may hide a paid, running command. Its own timeout bounds
+    // the sandbox lifetime; the caller can only fail a still-pending job.
     throw new Error('generation_dispatch_failed');
   }
 }

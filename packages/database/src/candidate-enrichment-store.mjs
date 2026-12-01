@@ -244,6 +244,7 @@ export async function listCandidateEnrichments({
 export async function queueCandidateEnrichment({ pool, owner: ownerId, id }) {
   return transaction(pool, async (client) => {
     const current = await row(client, ownerId, id, true);
+    if (current.status === 'running') return expireEnrichmentLease(client, current);
     if (current.status !== 'pending') return current;
     return (
       await client.query(
@@ -252,6 +253,15 @@ export async function queueCandidateEnrichment({ pool, owner: ownerId, id }) {
       )
     ).rows[0];
   });
+}
+
+async function expireEnrichmentLease(client, current) {
+  const { rows } = await client.query(
+    `UPDATE public.candidate_enrichment_runs SET status='unknown',error_code='outcome_unknown',finished_at=clock_timestamp()
+     WHERE id=$1 AND status='running' AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING ${columns}`,
+    [current.id],
+  );
+  return rows[0] ?? current;
 }
 
 export async function claimCandidateEnrichment({ pool, owner: ownerId, id, currentLimits }) {
@@ -263,13 +273,8 @@ export async function claimCandidateEnrichment({ pool, owner: ownerId, id, curre
       "SELECT pg_advisory_xact_lock(hashtextextended('generation:capacity-and-budget',0))",
     );
     let current = await row(client, ownerId, id, true);
-    if (current.status === 'running' && new Date(current.lease_until).getTime() <= Date.now()) {
-      current = (
-        await client.query(
-          `UPDATE public.candidate_enrichment_runs SET status='unknown',error_code='outcome_unknown',finished_at=clock_timestamp() WHERE id=$1 RETURNING ${columns}`,
-          [id],
-        )
-      ).rows[0];
+    if (current.status === 'running') {
+      current = await expireEnrichmentLease(client, current);
     }
     if (current.status !== 'pending') return { claimed: false, run: current };
     const active = (
@@ -325,16 +330,24 @@ export async function updateCandidateEnrichmentProgress({
   phase,
 }) {
   uuid(token);
-  if (!['generating', 'validating', 'saving'].includes(phase)) fail('invalid_request');
+  const phases = ['generating', 'validating', 'saving'];
+  if (!phases.includes(phase)) fail('invalid_request');
   return transaction(pool, async (client) => {
     const current = await row(client, ownerId, id, true);
-    if (current.status !== 'running' || current.lease_token !== token) fail('stale_attempt');
-    return (
+    if (
+      current.status !== 'running' ||
+      current.lease_token !== token ||
+      phases.indexOf(phase) < phases.indexOf(current.progress_phase)
+    )
+      fail('stale_attempt');
+    const updated = (
       await client.query(
-        `UPDATE public.candidate_enrichment_runs SET progress_phase=$2,progress_at=clock_timestamp() WHERE id=$1 RETURNING ${columns}`,
+        `UPDATE public.candidate_enrichment_runs SET progress_phase=$2,progress_at=clock_timestamp() WHERE id=$1 AND lease_until>clock_timestamp() RETURNING ${columns}`,
         [id, phase],
       )
     ).rows[0];
+    if (!updated) fail('stale_attempt');
+    return updated;
   });
 }
 
@@ -367,18 +380,21 @@ export async function finishCandidateEnrichment({
       providerCostMicrousd !== undefined
         ? BigInt(providerCostMicrousd)
         : BigInt(Math.max(chargedMicrousd, Number(current.reserved_microusd)));
-    return (
+    const updated = (
       await client.query(
-        `UPDATE public.candidate_enrichment_runs SET status=$2,result=$3::jsonb,error_code=$4,charged_microusd=$5,progress_phase='saving',progress_at=clock_timestamp(),finished_at=clock_timestamp() WHERE id=$1 RETURNING ${columns}`,
+        `UPDATE public.candidate_enrichment_runs SET status=$2,result=$3::jsonb,error_code=$4,charged_microusd=$5,progress_phase='saving',progress_at=clock_timestamp(),finished_at=clock_timestamp() WHERE id=$1 AND lease_until>clock_timestamp() RETURNING ${columns}`,
         [id, outcome, safe === null ? null : JSON.stringify(safe), errorCode, charged.toString()],
       )
     ).rows[0];
+    if (!updated) fail('stale_attempt');
+    return updated;
   });
 }
 
 export async function failQueuedCandidateEnrichment({ pool, owner: ownerId, id }) {
   return transaction(pool, async (client) => {
     const current = await row(client, ownerId, id, true);
+    if (current.status === 'running') return expireEnrichmentLease(client, current);
     if (current.status !== 'pending') return current;
     return (
       await client.query(

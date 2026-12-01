@@ -72,9 +72,11 @@ export function cancelImportBatch(args: Owned & { id: string }): Promise<ImportB
 export function confirmImportDocument(
   args: ItemArgs & { document: ImportDocument; fence?: number },
 ): Promise<{ item_id: string; received: boolean }>;
+export function importTransitionEligibilitySql(parameter: string): string;
 export function claimImportItem(
   args: ItemArgs & {
     parserVersion: string;
+    parserTransition?: string;
     reserveMicrousd?: number;
     dailyLimitMicrousd?: number;
     firstUrlAttemptOnly?: boolean;
@@ -100,6 +102,7 @@ export function expireImportAttempt(args: ItemArgs): Promise<{ changed: boolean;
 export function getImportQueue(args: {
   pool: ImportPool;
   parserVersion: string;
+  parserTransition?: string;
   reserveMicrousd?: number;
 }): Promise<{ owner: string; batchId: string; itemId: string; status: string }[]>;
 export function getImportOutput(args: ItemArgs): Promise<unknown>;

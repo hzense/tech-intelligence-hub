@@ -740,6 +740,85 @@ suite('private import PostgreSQL persistence', () => {
     const queue = await getImportQueue({ pool, parserVersion: 'new-parser', reserveMicrousd: 1 });
     expect(queue.map((x) => x.batchId)).toEqual([valid.id]);
   });
+  it('bridges only untouched URLs of the exact predecessor, with one real claim and the original budget and audit', async () => {
+    const source = `isolated-v1/${'1'.repeat(32)}`;
+    const target = `isolated-v1/${'2'.repeat(32)}`;
+    const older = `isolated-v1/${'3'.repeat(32)}`;
+    const owner = 'parser-transition-fixture';
+    const parserTransition = `${source}->${target}`;
+    const options = { pool, parserVersion: target, parserTransition };
+    const make = async (version, file = false, batchLimitMicrousd = 20) =>
+      created({
+        owner,
+        request: file
+          ? request()
+          : {
+              id: randomUUID(),
+              intent: 'preview',
+              manifest: { urlLines: 'https://example.com/fixture' },
+            },
+        configuration: { parserVersion: version, batchLimitMicrousd },
+      });
+    const run = (b, extra = {}) =>
+      claimImportItem({ ...args(b), owner, ...options, dailyLimitMicrousd: 1000000, ...extra });
+    const ids = async (extra = {}) =>
+      (await getImportQueue({ ...options, ...extra })).map((x) => x.batchId);
+    const fresh = await make(source);
+    const current = await make(target);
+    const stale = await make(older);
+    const budget = await make(source, false, 0);
+    const file = await make(source, true);
+    await confirmImportDocument({ ...args(file), owner, document: document(file) });
+    const orphan = await make(source);
+    await pool.query(
+      "INSERT INTO public.import_documents(item_id,object_key,object_version,sha256,byte_size,format,metadata) VALUES($1,$2,'test',repeat('a',64),5,'text','{}')",
+      [orphan.items[0].id, `imports/${orphan.id}/${orphan.items[0].id}`],
+    );
+    const oldAttempt = await make(source);
+    await pool.query(
+      "INSERT INTO public.import_attempts(item_id,fence,parser_version,status,lease_until,budget_day,reserved_microusd) VALUES($1,1,$2,'failed',now()-interval '1 day',current_date,0)",
+      [oldAttempt.items[0].id, source],
+    );
+    const cancelled = await make(source);
+    await cancelImportBatch({ pool, owner, id: cancelled.id });
+    expect(await ids({ reserveMicrousd: 1 })).toEqual(
+      expect.arrayContaining([fresh.id, current.id]),
+    );
+    for (const invalid of [stale, file, orphan, oldAttempt, cancelled, budget])
+      expect(await ids({ reserveMicrousd: 1 })).not.toContain(invalid.id);
+    for (const blocked of [stale, file, orphan, oldAttempt])
+      await expect(run(blocked)).rejects.toMatchObject({ code: 'configuration_conflict' });
+    await expect(run(cancelled)).rejects.toMatchObject({ code: 'cancelled' });
+    await expect(
+      run(budget, { reserveMicrousd: 1, dailyLimitMicrousd: 1000000 }),
+    ).rejects.toMatchObject({ code: 'budget_exceeded' });
+    await expect(run(fresh, { owner: 'other' })).rejects.toMatchObject({ code: 'not_found' });
+    for (const config of [undefined, 'invalid', `${older}->${source}`]) {
+      expect(await ids({ parserTransition: config })).not.toContain(fresh.id);
+      expect(await ids({ parserTransition: config })).toContain(current.id);
+      await expect(run(fresh, { parserTransition: config })).rejects.toMatchObject({
+        code: 'configuration_conflict',
+      });
+    }
+    const claims = await Promise.allSettled([run(fresh), run(fresh)]);
+    expect(claims.filter((claim) => claim.status === 'fulfilled')).toHaveLength(1);
+    expect(claims.find((claim) => claim.status === 'rejected').reason.code).toBe('not_claimable');
+    const history = await pool.query(
+      "SELECT a.parser_version,b.configuration->>'parserVersion' AS pinned,(SELECT count(*)::int FROM public.import_audit log WHERE log.item_id=i.id AND event='claimed') AS claims FROM public.import_attempts a JOIN public.import_items i ON i.id=a.item_id JOIN public.import_batches b ON b.id=i.batch_id WHERE i.id=$1",
+      [fresh.items[0].id],
+    );
+    expect(history.rows).toEqual([{ parser_version: target, pinned: source, claims: 1 }]);
+    await finishImportAttempt({
+      ...args(fresh),
+      owner,
+      fence: 1,
+      outcome: 'failed',
+      errorCode: 'fetch_failed',
+    });
+    await retryImportItem({ ...args(fresh), owner });
+    expect(await ids()).not.toContain(fresh.id);
+    await expect(run(fresh)).rejects.toMatchObject({ code: 'configuration_conflict' });
+  });
   it('migration refuses leaked default privileges atomically', async () => {
     const client = await pool.connect();
     try {

@@ -38,8 +38,14 @@ async function compile() {
     './local-topic-insight':
       'export async function runLocalTopicInsightStep(){return "local_topic_completed"}',
     '../lib/server/insight-topics': 'export async function assertTrackedInsightTopics(){}',
-    '../lib/server/topic-insight-sandbox':
-      'export async function startTopicInsightSandbox(){throw Error("unexpected sandbox")} export async function pollTopicInsightSandbox(){} export async function stopTopicInsightSandbox(){}',
+    '../lib/server/topic-insight-sandbox': `export async function startTopicInsightSandbox(){
+      const f=globalThis.${key};f.topicLaunches++;return f.topicHandle;
+    } export async function pollTopicInsightSandbox(){
+      const f=globalThis.${key};const state=f.topicPolls.shift();
+      if(state==='finished')f.run.status='completed';
+      if(!state||state==='unreachable')throw Error('observation unavailable');
+      return state;
+    } export async function stopTopicInsightSandbox(){globalThis.${key}.topicStops++;}`,
     '../lib/server/source-discovery': `export async function discoverSources(){
       const f=globalThis.${key};f.discoveries++;
       if(f.discovery)f.run.result.discovery=structuredClone(f.discovery);
@@ -64,6 +70,7 @@ async function compile() {
       export async function updateAutomationRun(args){
         const f=globalThis.${key};
         if(args.phase==='importing_sources'&&args.result?.sourceFailures&&f.failImportReceipt)throw Error('import receipt unconfirmed');
+        if(args.phase==='source_failed'&&f.settlementFault==='before')throw Error('write unavailable');
         let receiptFault;
         if(args.phase==='dispatching_candidates'){
           ++f.receiptWrites;
@@ -75,6 +82,7 @@ async function compile() {
         f.runUpdates.push(structuredClone(args));
         f.run={...f.run,...structuredClone(args),status:args.status??f.run.status};
         if(args.status && args.status!=='running')Object.assign(f.run,{lease_token:null,lease_until:null,finished_at:new Date().toISOString()});
+        if(args.phase==='source_failed'&&f.settlementFault==='after')throw Error('response lost');
         if(receiptFault==='after')throw new AutomationError('commit_unknown');
         return structuredClone(f.run);
       }
@@ -174,11 +182,24 @@ const compiled = compile();
 for (const option of ['failImportReceipt', 'failReadback']) {
   test(`${option} stops isolation when durable state cannot be confirmed`, async (t) => {
     const { state: f, execute } = await setup(t, { count: 3, unknownImport: 1, [option]: true });
-    assert.equal(await execute(), 'failed');
+    assert.equal(await execute(), 'outcome_unknown');
     assert.equal(f.run.status, 'unknown');
     assert.equal(f.creates.length, 1);
     assert.equal(f.dispatches.length, 1);
     assert.deepEqual(f.imports, [f.items[1].id]);
+  });
+}
+
+for (const [settlementFault, expected, stored] of [
+  ['before', 'observation_unconfirmed', 'running'],
+  ['after', 'outcome_unknown', 'unknown'],
+]) {
+  test(`source recovery reconciles a ${settlementFault}-commit storage failure without replay`, async (t) => {
+    const { state, execute } = await setup(t, { count: 2, failCreate: 1, settlementFault });
+    assert.equal(await execute(), expected);
+    assert.equal(state.run.status, stored);
+    assert.equal(state.discoveries, 1);
+    assert.equal(state.creates.length, 1);
   });
 }
 
@@ -234,6 +255,34 @@ async function setup(t, options = {}) {
   return { state, execute: () => automationWorkflow(owner, state.run.id) };
 }
 
+for (const item of [
+  { polls: ['unreachable', 'running', 'finished'], expected: 'completed', stops: 1, waits: 3 },
+  { polls: [], expected: 'observation_unconfirmed', stops: 0, waits: 60 },
+  {
+    handle: 'dispatch_unconfirmed',
+    polls: [],
+    expected: 'observation_unconfirmed',
+    stops: 0,
+    waits: 0,
+  },
+]) {
+  test(`topic worker returns ${item.expected} after ${item.waits} observations without restarting`, async (t) => {
+    const { state, execute } = await setup(t, {
+      topicLaunches: 0,
+      topicStops: 0,
+      topicHandle: item.handle ?? { sandboxName: 'fixture', commandId: 'command' },
+      topicPolls: [...item.polls],
+    });
+    state.run.snapshot.kind = 'topic_insight';
+    assert.equal(await execute(), item.expected);
+    assert.equal(state.topicLaunches, 1);
+    assert.equal(state.topicStops, item.stops);
+    assert.equal(state.sleeps.length, item.waits);
+    assert.equal(state.run.status, item.expected === 'completed' ? 'completed' : 'running');
+    assert.equal(state.runUpdates.length, 0);
+  });
+}
+
 function withSourceAlternative() {
   const url = 'https://example.com/fallback-0';
   return {
@@ -258,7 +307,7 @@ test('after a parent interruption, parse untouched original URLs without startin
     failCreate: 2,
     importOutcomes: { [uuid(5)]: [{ status: 'completed' }], [uuid(6)]: [{ status: 'completed' }] },
   });
-  assert.equal(await execute(), 'failed');
+  assert.equal(await execute(), 'outcome_unknown');
   assert.deepEqual(
     f.firstClaims,
     [uuid(5), uuid(6)].map((itemId) => ({
@@ -282,7 +331,7 @@ test('recovery stops on a budget refusal and leaves the rest available for manua
     failCreate: 1,
     importOutcomes: { [uuid(4)]: [{ admission: 'budget_exceeded' }] },
   });
-  assert.equal(await execute(), 'failed');
+  assert.equal(await execute(), 'outcome_unknown');
   assert.deepEqual(
     f.firstClaims.map((row) => row.itemId),
     [uuid(4)],
@@ -334,7 +383,7 @@ for (const [change, sleepRunPatch] of [
       importOutcomes: { [uuid(4)]: [{ admission: 'worker_busy' }, { status: 'completed' }] },
       sleepRunPatch,
     });
-    assert.equal(await execute(), 'failed');
+    assert.equal(await execute(), sleepRunPatch.status ?? 'outcome_unknown');
     assert.deepEqual(f.sleeps, ['30s']);
     assert.deepEqual(f.imports, [f.items[1].id]);
     assert.equal(f.items[1].status, 'queued');
@@ -647,7 +696,7 @@ for (const [reason, receiptFaults] of [
 ]) {
   test(`dispatch checkpoint stops safely for a ${reason}`, async (t) => {
     const { state: f, execute } = await setup(t, { receiptFaults });
-    assert.equal(await execute(), 'failed');
+    assert.equal(await execute(), 'outcome_unknown');
     assert.equal(f.receiptWrites, Object.keys(receiptFaults).length);
     assert.equal(f.discoveries, 1);
     assert.equal(f.creates.length, 1);
@@ -687,6 +736,19 @@ test('final receipt failure never dispatches acknowledged children a second time
   assert.deepEqual(f.cleanups, []);
   await execute();
   assert.equal(f.dispatches.length, 2);
+});
+
+test('all rejected imports return the same failed outcome as the saved task', async (t) => {
+  const { state: f, execute } = await setup(t, {
+    count: 1,
+    itemStatuses: ['queued'],
+    importOutcomes: { [uuid(3)]: [{ admission: 'cancelled', durableStatus: 'cancelled' }] },
+  });
+  assert.equal(await execute(), 'failed');
+  assert.equal(f.run.status, 'failed');
+  assert.equal(f.run.phase, 'source_failed');
+  assert.equal(f.run.result.failed, 1);
+  assert.deepEqual(f.dispatches, []);
 });
 
 test('normal completion still dispatches all children with their original fences', async (t) => {

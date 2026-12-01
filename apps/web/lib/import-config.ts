@@ -94,6 +94,14 @@ export function diagnoseImportConfiguration(env: Environment): ImportConfigurati
     const value = Number(env[field]);
     if (!Number.isSafeInteger(value) || value <= 0) issues.push(code);
   }
+  issues.push(...diagnoseCloudImportDatabase(env));
+  const enabled = env.HZENSE_IMPORT_ENABLED === '1';
+  return { enabled, valid: issues.length === 0, ready: enabled && issues.length === 0, issues };
+}
+
+// The production release check needs only the database binding, including when imports are paused.
+export function diagnoseCloudImportDatabase(env: Environment): Issue[] {
+  const issues: Issue[] = [];
   const raw = env.HZENSE_IMPORT_DATABASE_URL;
   try {
     if (
@@ -121,6 +129,5 @@ export function diagnoseImportConfiguration(env: Environment): ImportConfigurati
     else if (code === 'invalid_configuration') issues.push('database_parameters');
     else if (code !== 'not_production') issues.push('database_url');
   }
-  const enabled = env.HZENSE_IMPORT_ENABLED === '1';
-  return { enabled, valid: issues.length === 0, ready: enabled && issues.length === 0, issues };
+  return issues;
 }

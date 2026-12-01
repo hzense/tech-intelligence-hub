@@ -120,6 +120,25 @@ test('URL import rejects credentialed, IP and non-HTTPS targets', () => {
   ])
     assert.throws(() => assertImportFetchURL(url));
 });
+test('unreadable redirects and unsupported media types have deterministic import outcomes', async () => {
+  for (const [result, code] of [
+    [{ location: 'https://' }, 'fetch_failed'],
+    [{ bytes: Buffer.from('article'), type: 'constructor' }, 'unsupported_content'],
+  ]) {
+    let hops = 0;
+    await assert.rejects(
+      fetchImportURL('https://example.com/article', {
+        resolve: async () => ({ address: '93.184.216.34', family: 4 }),
+        hop: async () => {
+          hops++;
+          return result;
+        },
+      }),
+      { code },
+    );
+    assert.equal(hops, 1);
+  }
+});
 test('URL import validates every redirect and rejects DNS rebinding targets', async () => {
   let calls = 0;
   const deps = {

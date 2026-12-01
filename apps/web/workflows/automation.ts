@@ -97,23 +97,30 @@ export async function automationWorkflow(owner: string, id: string) {
   if (!run) return 'already_started_or_finished';
   if (run.kind === 'topic_insight') {
     if (run.local) return runLocalTopicInsightStep(owner, id, run.lease_token!);
-    let handle: TopicInsightSandboxHandle | null = null;
+    let handle: TopicInsightSandboxHandle | 'dispatch_unconfirmed' | null;
     try {
       handle = await startTopicWorker(owner, id);
-      if (!handle) return 'already_started_or_finished';
-      for (let poll = 0; poll < 60; poll++) {
-        await sleep('30s');
-        const state = await pollTopicWorker(handle);
-        if (state !== 'running') return await reconcileTopic(owner, id);
-      }
-      await markTopicUnknown(owner, id);
-      return 'outcome_unknown';
     } catch {
-      await markTopicUnknown(owner, id);
-      return 'outcome_unknown';
-    } finally {
-      if (handle) await stopTopicWorker(handle);
+      return reconcileTopic(owner, id, 'launch_unconfirmed');
     }
+    if (!handle) return 'already_started_or_finished';
+    if (handle === 'dispatch_unconfirmed')
+      return reconcileTopic(owner, id, 'observation_unconfirmed');
+    for (let poll = 0; poll < 60; poll++) {
+      await sleep('30s');
+      let state;
+      try {
+        state = await pollTopicWorker(handle);
+      } catch {
+        // A failed observation can coincide with a live, already paid worker.
+        continue;
+      }
+      if (state !== 'running') {
+        await stopTopicWorker(handle);
+        return reconcileTopic(owner, id, 'exited');
+      }
+    }
+    return reconcileTopic(owner, id, 'observation_unconfirmed');
   }
   let sourceBatch: SourceBatch | undefined;
   let visited = 0;
@@ -249,7 +256,7 @@ export async function automationWorkflow(owner: string, id: string) {
       unknown,
     });
     if (dispatchUnconfirmed) throw dispatchError;
-    await finishSourceRun(owner, run.id, run.lease_token!, {
+    const status = await finishSourceRun(owner, run.id, run.lease_token!, {
       batchId: batch.id,
       generationIds,
       queuedSources,
@@ -257,9 +264,9 @@ export async function automationWorkflow(owner: string, id: string) {
       skipped,
       unknown,
     });
-    return unknown ? 'outcome_unknown' : 'completed';
+    return status === 'unknown' ? 'outcome_unknown' : status;
   } catch {
-    await failSourceRun(owner, run.id, run.lease_token!);
+    const status = await failSourceRun(owner, run.id, run.lease_token!);
     // The current item may already have performed an external operation. Hand off
     // only the untouched tail of this original batch, after its parent settles.
     if (sourceBatch) {
@@ -268,7 +275,7 @@ export async function automationWorkflow(owner: string, id: string) {
         if (!(await resumeUnvisitedImport(owner, run.id, sourceBatch.id, item.id))) break;
       }
     }
-    return 'failed';
+    return status;
   }
 }
 
@@ -677,6 +684,11 @@ async function finishSourceRun(
 ) {
   'use step';
   const run = await store.readAutomationRun({ pool: automationPool, owner, id });
+  const status = result.unknown
+    ? 'unknown'
+    : result.failed && !result.generationIds.length
+      ? 'failed'
+      : 'completed';
   await store.updateAutomationRun({
     pool: automationPool,
     owner,
@@ -688,15 +700,12 @@ async function finishSourceRun(
         ? 'source_failed'
         : 'no_new_sources',
     result: { ...run.result, ...result },
-    status: result.unknown
-      ? 'unknown'
-      : result.failed && !result.generationIds.length
-        ? 'failed'
-        : 'completed',
+    status,
     ...(result.unknown ? { errorCode: 'outcome_unknown' } : {}),
     costMicrousd: Number(run.result?.discoveryCostMicrousd ?? 0),
     costSource: run.result?.discoveryCostSource === 'provider' ? 'provider' : 'estimate',
   });
+  return status;
 }
 finishSourceRun.maxRetries = 0;
 function isCheckpointStorageError(error: unknown) {
@@ -766,9 +775,10 @@ async function failSourceRun(owner: string, id: string, token: string) {
   // the saved batch and generation IDs for reconciliation; never create a new
   // batch merely because the workflow outcome is unknown.
   const run = await store.readAutomationRun({ pool: automationPool, owner, id });
-  if (run.status !== 'running' || run.lease_token !== token) return;
-  await store
-    .updateAutomationRun({
+  if (run.status !== 'running') return run.status === 'unknown' ? 'outcome_unknown' : run.status;
+  if (run.lease_token !== token) return 'observation_unconfirmed';
+  try {
+    await store.updateAutomationRun({
       pool: automationPool,
       owner,
       id,
@@ -789,8 +799,14 @@ async function failSourceRun(owner: string, id: string, token: string) {
                 : ('estimate' as const),
           }
         : {}),
-    })
-    .catch(() => undefined);
+    });
+    return 'outcome_unknown';
+  } catch {
+    // A lost write acknowledgement may hide a committed terminal status.
+    const saved = await store.readAutomationRun({ pool: automationPool, owner, id });
+    if (saved.status === 'running') return 'observation_unconfirmed';
+    return saved.status === 'unknown' ? 'outcome_unknown' : saved.status;
+  }
 }
 failSourceRun.maxRetries = 0;
 async function dispatchGeneration(owner: string, runId: string, generation: GenerationDispatch) {
@@ -832,40 +848,40 @@ async function stopTopicWorker(handle: TopicInsightSandboxHandle) {
   await stopTopicInsightSandbox(handle).catch(() => undefined);
 }
 stopTopicWorker.maxRetries = 0;
-async function reconcileTopic(owner: string, id: string) {
+async function reconcileTopic(
+  owner: string,
+  id: string,
+  observation: 'launch_unconfirmed' | 'exited' | 'observation_unconfirmed',
+) {
   'use step';
   const run = await store.readAutomationRun({ pool: automationPool, owner, id });
   if (run.status === 'running' && run.lease_token) {
-    await store.updateAutomationRun({
-      pool: automationPool,
-      owner,
-      id,
-      token: run.lease_token,
-      phase: 'outcome_unknown',
-      result: {},
-      status: 'unknown',
-      errorCode: 'outcome_unknown',
-    });
+    if (
+      observation === 'observation_unconfirmed' ||
+      (observation === 'launch_unconfirmed' && run.phase !== 'preparing')
+    )
+      return 'observation_unconfirmed';
+    // On a lost launch acknowledgement only release a job that has not crossed
+    // its database start fence. The worker may still save its paid result.
+    try {
+      await store.updateAutomationRun({
+        pool: automationPool,
+        owner,
+        id,
+        token: run.lease_token,
+        ...(observation === 'launch_unconfirmed' ? { expectedPhase: 'preparing' } : {}),
+        phase: 'outcome_unknown',
+        result: run.result ?? {},
+        status: 'unknown',
+        errorCode: 'outcome_unknown',
+      });
+    } catch (error) {
+      if (!(error instanceof store.AutomationError) || error.code !== 'stale_attempt') throw error;
+      const saved = await store.readAutomationRun({ pool: automationPool, owner, id });
+      return saved.status === 'running' ? 'observation_unconfirmed' : saved.status;
+    }
     return 'outcome_unknown';
   }
   return run.status;
 }
 reconcileTopic.maxRetries = 0;
-async function markTopicUnknown(owner: string, id: string) {
-  'use step';
-  const run = await store.readAutomationRun({ pool: automationPool, owner, id });
-  if (run.status === 'running' && run.lease_token)
-    await store
-      .updateAutomationRun({
-        pool: automationPool,
-        owner,
-        id,
-        token: run.lease_token,
-        phase: 'outcome_unknown',
-        result: {},
-        status: 'unknown',
-        errorCode: 'outcome_unknown',
-      })
-      .catch(() => undefined);
-}
-markTopicUnknown.maxRetries = 0;

@@ -49,6 +49,7 @@ const token = 'vercel_blob_rw_synthetic_secret',
 function fixture(overrides = {}) {
   const blob = {
     pathname: path,
+    etag: 'original-v1',
     uploadedAt: new Date(now - IMPORT_RETENTION_MS),
     url: `https://synthetic.private.blob.vercel-storage.com/${path}`,
   };
@@ -62,7 +63,7 @@ function fixture(overrides = {}) {
       now,
       sdk: {
         list: async () => ({ blobs: [blob], hasMore: false }),
-        head: async () => ({ ...blob, etag: 'original-v1' }),
+        head: async () => ({ ...blob }),
         del: async (p, options) => deleted.push({ p, options }),
         BlobNotFoundError: class extends Error {},
         ...overrides,
@@ -75,6 +76,8 @@ test('abandoned temporary original cutoff is exactly 24 hours and rejects invali
   assert.equal(originalExpired(now - IMPORT_RETENTION_MS, now), true);
   assert.equal(originalExpired(now - IMPORT_RETENTION_MS + 1, now), false);
   assert.throws(() => originalExpired('invalid', now));
+  for (const invalid of [null, false, [], new Date(null), new Date(true)])
+    assert.throws(() => originalExpired(invalid, now), /invalid_retention_time/);
 });
 test('dry run never deletes; apply rechecks metadata and conditionally deletes only the original', async () => {
   const { args, deleted } = fixture();
@@ -129,6 +132,13 @@ test('fresh and replaced originals are never deleted', async () => {
   blob.uploadedAt = new Date(now - IMPORT_RETENTION_MS);
   args.sdk.head = async () => ({ ...blob, uploadedAt: new Date(now), etag: 'replacement' });
   await assert.rejects(sweepImportOriginals({ ...args, apply: true }));
+  args.sdk.head = async () => ({ ...blob, etag: 'old-but-different-version' });
+  await assert.rejects(sweepImportOriginals({ ...args, apply: true }), /retention_object_changed/);
+  blob.uploadedAt = null;
+  await assert.rejects(sweepImportOriginals({ ...args, apply: true }), /invalid_retention_time/);
+  blob.uploadedAt = new Date(now - IMPORT_RETENTION_MS);
+  args.sdk.head = async () => ({ ...blob, uploadedAt: new Date(null) });
+  await assert.rejects(sweepImportOriginals({ ...args, apply: true }), /invalid_retention_time/);
   assert.equal(deleted.length, 0);
 });
 test('pagination is fully validated before deletion and duplicate cursors stop the job', async () => {

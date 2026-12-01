@@ -22,14 +22,24 @@ import { visibleTopicInsights } from './topic-insights';
 import { unifiedSignalEnabled } from '../unified-signal-mode';
 
 async function filterRetiredDocuments(results: SearchResult[]): Promise<SearchResult[]> {
-  const visibleInsights = results.some((result) => result.type === 'insight')
-    ? new Set((await getInsightEntries()).map((entry) => `/insights/${entry.frontMatter.id}`))
-    : undefined;
+  const [visibleInsights, visibleTopics] = await Promise.all([
+    results.some((result) => result.type === 'insight')
+      ? getInsightEntries().then(
+          (rows) => new Set(rows.map((entry) => `/insights/${entry.frontMatter.id}`)),
+        )
+      : undefined,
+    results.some((result) => result.type === 'topic')
+      ? getTopicTitleMap().then(
+          (topics) => new Set(Array.from(topics.keys(), (id) => `/topics/${id}`)),
+        )
+      : undefined,
+  ]);
   return results.filter(
     (result) =>
       result.type !== 'daily' &&
       result.type !== 'weekly' &&
-      (result.type !== 'insight' || visibleInsights?.has(result.href)),
+      (result.type !== 'insight' || visibleInsights?.has(result.href)) &&
+      (result.type !== 'topic' || visibleTopics?.has(result.href)),
   );
 }
 

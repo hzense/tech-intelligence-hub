@@ -213,7 +213,7 @@ pnpm local:db:init
 pnpm local:db:verify
 pnpm local:db:test
 # 开发后台需要本地解析镜像；首次构建需要联网：
-docker build --tag hzense-local-import-parser:1 docker/local-import-parser
+docker build --tag hzense-local-import-parser:6.21.4 docker/local-import-parser
 pnpm local:dev:check
 pnpm local:dev
 ```

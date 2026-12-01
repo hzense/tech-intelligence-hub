@@ -44,7 +44,7 @@ export async function readImportBytes(
           if (done) break;
           size += value.byteLength;
           if (size > limit) throw new ImportIOError('limit_exceeded');
-          chunks.push(value);
+          if (value.byteLength) chunks.push(value);
         }
         return Buffer.concat(chunks);
       })(),
@@ -52,17 +52,25 @@ export async function readImportBytes(
   } finally {
     clearTimeout(timer);
     void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+export async function readBoundedJSON(request: Request, limit: number): Promise<unknown> {
+  const length = request.headers.get('content-length');
+  if (length !== null && !/^\d+$/.test(length)) throw new ImportIOError('invalid_request');
+  if (length !== null && Number(length) > limit) throw new ImportIOError('limit_exceeded');
+  try {
+    const bytes = await readImportBytes(request.body, limit, 10000);
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch (error) {
+    if (error instanceof ImportIOError) throw error;
+    throw new ImportIOError('invalid_request');
   }
 }
 export async function readImportJSON(request: Request, limit = 262144): Promise<unknown> {
   if (request.headers.get('content-type')?.split(';')[0] !== 'application/json')
     throw new ImportIOError('invalid_request');
-  try {
-    return JSON.parse((await readImportBytes(request.body, limit, 10000)).toString('utf8'));
-  } catch (error) {
-    if (error instanceof ImportIOError) throw error;
-    throw new ImportIOError('invalid_request');
-  }
+  return readBoundedJSON(request, limit);
 }
 export const importHeaders = {
   'Cache-Control': 'private, no-store, max-age=0',

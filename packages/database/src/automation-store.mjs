@@ -109,8 +109,8 @@ const dto = (row) =>
 // must not reserve discovery money again; imports/generation have separate ledgers.
 // Keep the conservative reservation for every live or financially unknown run.
 // JSONB equality avoids unsafe casts and accepts only the exact integer charge.
-const automationBudgetUsageSql = `SELECT COALESCE(sum(CASE
-  WHEN status='unknown' AND phase='source_failed'
+export const settledUnknownDiscoverySql = `status='unknown'
+    AND phase IN ('source_failed','candidate_tasks_queued')
     AND snapshot->>'kind'='source_collection'
     AND jsonb_typeof(snapshot->'discovery')='object'
     AND lease_token IS NULL AND lease_until IS NULL AND finished_at IS NOT NULL
@@ -118,8 +118,9 @@ const automationBudgetUsageSql = `SELECT COALESCE(sum(CASE
     AND result->>'discoveryCostSource'='provider'
     AND jsonb_typeof(result->'discoveryCostMicrousd')='number'
     AND charged_microusd>=0
-    AND result->'discoveryCostMicrousd'=to_jsonb(charged_microusd)
-  THEN charged_microusd
+    AND result->'discoveryCostMicrousd'=to_jsonb(charged_microusd)`;
+const automationBudgetUsageSql = `SELECT COALESCE(sum(CASE
+  WHEN ${settledUnknownDiscoverySql} THEN charged_microusd
   WHEN status IN ('running','unknown')
   THEN greatest(reserved_microusd,charged_microusd)
   ELSE charged_microusd END),0) AS used

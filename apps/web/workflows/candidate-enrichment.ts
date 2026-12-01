@@ -13,17 +13,25 @@ export async function candidateEnrichmentWorkflow(owner: string, id: string) {
   'use workflow';
   for (let attempt = 0; attempt < 60; attempt++) {
     const handle = await runEnrichmentStep(owner, id);
-    if (!handle) return 'already_started_or_finished';
-    let status = 'running';
-    try {
-      for (let poll = 0; poll < 64; poll++) {
-        await sleep('30s');
-        status = await pollEnrichmentStep(handle);
-        if (status !== 'running') break;
-      }
-    } finally {
-      await stopEnrichmentStep(handle);
+    if (!handle) {
+      await failQueuedStep(owner, id); // Reconcile an expired claim without launching it again.
+      return 'already_started_or_finished';
     }
+    let status = 'running';
+    for (let poll = 0; poll < 64; poll++) {
+      await sleep('30s');
+      try {
+        status = await pollEnrichmentStep(handle);
+      } catch {
+        continue;
+      }
+      if (status !== 'running') break;
+    }
+    if (status === 'running') {
+      await failQueuedStep(owner, id); // Settle an unclaimed or expired job; a live worker keeps its lease.
+      return 'observation_unconfirmed';
+    }
+    await stopEnrichmentStep(handle);
     if (status !== 'busy') {
       await failQueuedStep(owner, id);
       return status;

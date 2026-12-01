@@ -601,6 +601,8 @@ test('route and server module preserve the Node-only, request-time deployment bo
   assert.doesNotMatch(routeSource, /console\.warn/);
   assert.deepEqual(vercelConfig, {
     $schema: 'https://openapi.vercel.sh/vercel.json',
+    buildCommand:
+      'turbo run build --filter=@hzense/search && node scripts/check-import-parser-release.mjs && turbo run build',
     regions: ['iad1'],
     functions: { 'app/.well-known/workflow/v1/step/route.js': { maxDuration: 300 } },
     crons: [{ path: '/api/cron/automation', schedule: '0 1 * * *' }],

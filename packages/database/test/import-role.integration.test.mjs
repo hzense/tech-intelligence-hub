@@ -5,6 +5,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { validateConnectionTarget } from '../src/connection-policy.mjs';
 import { assertImportRole } from '../src/import-role.mjs';
+import { inspectImportParserQueue } from '../../../apps/web/scripts/check-import-parser-release.mjs';
 import { importRoleColumns } from '../src/import-role-columns.mjs';
 import {
   createImportBatch,
@@ -101,6 +102,102 @@ suite('dedicated import service role', () => {
         }
       }
       await admin.end();
+    }
+  });
+  it('counts old import work across owners without exposing private task rows', async () => {
+    const target = 'isolated-v1/' + 'a'.repeat(32);
+    const previous = 'isolated-v1/' + 'b'.repeat(32);
+    expect((await inspectImportParserQueue(reader, target)).owners).toBe(0);
+    const batches = [];
+    try {
+      for (const {
+        parser = previous,
+        status = 'queued',
+        hidden = false,
+        lease,
+        label = 'owner-A',
+        kind = 'url',
+        fence = 0,
+        document = false,
+      } of [
+        { label: 'owner-B' },
+        { label: 'owner-C' },
+        { kind: 'file' },
+        { status: 'awaiting_upload', kind: 'file', label: 'owner-B' },
+        { status: 'running', lease: 'running', fence: 1 },
+        { status: 'cancelled', hidden: true, lease: 'cancelled', fence: 1, label: 'owner-B' },
+        { status: 'unknown', lease: 'expired', fence: 1 },
+        { status: 'completed', lease: 'completed', fence: 1 },
+        { hidden: true },
+        { fence: 1 },
+        { lease: 'expired' },
+        { document: true },
+        { parser: 'isolated-v1/' + 'c'.repeat(32) },
+        { parser: target },
+        { parser: target, status: 'running', lease: 'running', fence: 1 },
+      ]) {
+        const batchId = randomUUID(),
+          itemId = randomUUID();
+        batches.push(batchId);
+        await owner.query(
+          "INSERT INTO public.import_batches(id,owner_id,fingerprint,intent,configuration,cancelled,deleted_at) VALUES($1,$2,repeat('a',64),'preview',jsonb_build_object('parserVersion',$3::text),$4,CASE WHEN $4 THEN now() END)",
+          [batchId, label, parser, hidden],
+        );
+        await owner.query(
+          "INSERT INTO public.import_items(id,batch_id,position,kind,declaration,status,fence,created_at) VALUES($1,$2,0,$3,'{}',$4,$5,now()-interval '2 days')",
+          [itemId, batchId, kind, status, fence],
+        );
+        if (document)
+          await owner.query(
+            "INSERT INTO public.import_documents(item_id,object_key,object_version,sha256,byte_size,format,metadata) VALUES($1,$2,'test',repeat('c',64),1,'html','{}')",
+            [itemId, 'imports/' + batchId + '/' + itemId],
+          );
+        if (lease)
+          await owner.query(
+            'INSERT INTO public.import_attempts(item_id,fence,parser_version,status,lease_until,budget_day,reserved_microusd) VALUES($1,1,$2,$3,now()+$4::interval,current_date,100)',
+            [
+              itemId,
+              parser,
+              lease === 'expired' ? 'unknown' : lease,
+              lease === 'expired' ? '-1 minute' : '1 minute',
+            ],
+          );
+      }
+      const connection = await reader.connect();
+      try {
+        await connection.query('BEGIN READ ONLY');
+        await assertImportRole(connection);
+        const strict = {
+          owners: 3,
+          awaiting_upload: 1,
+          queued: 7,
+          compatible_queued: 0,
+          running: 1,
+          active_leases: 2,
+        };
+        expect(await inspectImportParserQueue(connection, target)).toEqual(strict);
+        expect(await inspectImportParserQueue(connection, target, previous)).toEqual({
+          ...strict,
+          queued: 5,
+          compatible_queued: 2,
+        });
+      } finally {
+        await connection.query('ROLLBACK');
+        connection.release();
+      }
+    } finally {
+      await owner.query(
+        'DELETE FROM public.import_documents USING public.import_items WHERE item_id=id AND batch_id=ANY($1::uuid[])',
+        [batches],
+      );
+      await owner.query(
+        'DELETE FROM public.import_attempts USING public.import_items WHERE item_id=id AND batch_id=ANY($1::uuid[])',
+        [batches],
+      );
+      await owner.query('DELETE FROM public.import_items WHERE batch_id=ANY($1::uuid[])', [
+        batches,
+      ]);
+      await owner.query('DELETE FROM public.import_batches WHERE id=ANY($1::uuid[])', [batches]);
     }
   });
   it('accepts exact role and creates private batch without owner credentials', async () => {

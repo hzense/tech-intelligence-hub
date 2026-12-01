@@ -1,13 +1,15 @@
 import 'server-only';
 import { getPublishedTopicInsight, getPublishedTopicInsights } from './automation-insights';
-import { currentInsight } from '../topic-insight-core';
+import { createCurrentInsightValidator, currentInsight } from '../topic-insight-core';
 import type { SignalEntry } from '../public-signal-reader-core';
 
 export async function visibleTopicInsights(signals: SignalEntry[]) {
   const rows = await getPublishedTopicInsights();
+  if (!rows.length) return [];
+  const validate = createCurrentInsightValidator(signals);
   return rows
     .flatMap((row) => {
-      const result = currentInsight(row.result, signals);
+      const result = validate(row.result);
       return result ? [{ id: row.id, result, published_at: row.published_at }] : [];
     })
     .sort(

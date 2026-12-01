@@ -234,7 +234,7 @@ test('automation cleanup failure retains the original dispatch error and does no
     f.dispatches.length = 0;
     f.cleanupCalls.length = 0;
     f.queueCalls.length = 0;
-    assert.equal(await workflow.automationWorkflow(owner, f.run.id), 'failed');
+    assert.equal(await workflow.automationWorkflow(owner, f.run.id), 'outcome_unknown');
     assert.deepEqual(
       f.dispatches,
       f.items.map((id) => [owner, id, queuedAt]),

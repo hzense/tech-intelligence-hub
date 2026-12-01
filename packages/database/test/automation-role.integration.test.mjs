@@ -491,9 +491,13 @@ suite('automation role isolation and publication boundary', () => {
   it('settles old source-failure provider receipts across owners without rewriting the failed tasks', async () => {
     await withBudgetFixture(async ({ queue, record }) => {
       const ids = [];
-      for (const charged of [7903, 7349]) {
+      for (const [phase, charged] of [
+        ['source_failed', 7903],
+        ['candidate_tasks_queued', 7349],
+      ]) {
         ids.push(
           await record({
+            phase,
             charged,
             result: {
               discovery: { articles: [] },

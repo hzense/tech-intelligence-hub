@@ -31,6 +31,13 @@ export function assertImportFetchURL(input: string) {
   if (!v.valid || v.urls.length !== 1) throw new ImportIOError('fetch_failed');
   return new URL(v.urls[0]!.canonicalUrl!);
 }
+const fetchFormats = new Map([
+  ['text/html', 'html'],
+  ['text/plain', 'text'],
+  ['text/markdown', 'markdown'],
+  ['text/csv', 'csv'],
+  ['application/pdf', 'pdf'],
+]);
 export function fetchImportHop(
   url: URL,
   address: { address: string; family: number },
@@ -142,18 +149,12 @@ export async function fetchImportURL(
         // Independent source verification must not attribute another origin's
         // response to the originally reviewed URL. Ordinary imports keep redirects.
         if (options.allowRedirects === false) throw new ImportIOError('fetch_failed');
-        url = assertImportFetchURL(new URL(result.location, url).href);
+        const next = URL.parse(result.location, url);
+        if (!next) throw new ImportIOError('fetch_failed');
+        url = assertImportFetchURL(next.href);
         continue;
       }
-      const format = (
-        {
-          'text/html': 'html',
-          'text/plain': 'text',
-          'text/markdown': 'markdown',
-          'text/csv': 'csv',
-          'application/pdf': 'pdf',
-        } as Record<string, string>
-      )[result.type];
+      const format = fetchFormats.get(result.type);
       if (!format || !result.bytes.length) throw new ImportIOError('unsupported_content');
       return { bytes: result.bytes, format };
     }
