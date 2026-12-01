@@ -1,0 +1,102 @@
+{
+  "observed_utc": "2026-11-30T15:38:19.705604+00:00",
+  "repo": {
+    "commit": "898c9b5bdec541130d1ef52b652f7552f246bc15",
+    "tracked_files": 1284,
+    "public_page_files": 14,
+    "admin_page_files": 17,
+    "route_handlers": 29,
+    "numbered_sql_migrations": 34,
+    "latest_migration_file": "db/migrations/0033_signal_event_types.sql",
+    "application_implementation_files": 428,
+    "application_test_files": 383,
+    "application_implementation_lines": 78431,
+    "application_test_lines": 124621
+  },
+  "public": {
+    "radar": {
+      "status": 200,
+      "path": "/",
+      "html_bytes_uncompressed": 581738,
+      "h1": "技术热点词云",
+      "captions": ["近 30 日 · 196 条信号", "累计 332 条", "显示全部热点（44）"]
+    },
+    "signals": {
+      "status": 200,
+      "path": "/signals",
+      "html_bytes_uncompressed": 1198915,
+      "h1": "每一个变化，都有迹可循。",
+      "cards": 332,
+      "source_counts": {
+        "1": 331
+      },
+      "zero_sources": 1,
+      "shows_person": 213,
+      "shows_org": 330,
+      "person_links": 209,
+      "org_links": 328,
+      "newest_signal_date": "2026-11-29",
+      "oldest_signal_date": "2026-03-03",
+      "by_date": {
+        "2026-11-29": 6,
+        "2026-11-28": 6,
+        "2026-11-27": 7,
+        "2026-11-26": 5,
+        "2026-11-25": 12,
+        "2026-11-24": 11,
+        "2026-11-23": 12,
+        "2026-11-22": 4,
+        "2026-11-21": 5,
+        "2026-11-20": 12
+      },
+      "cards_without_public_source_link": ["/signals/editorial-d32aa0ee9b4be4cd85956c3056c8d1a4"]
+    },
+    "signal_detail": {
+      "status": 200,
+      "path": "/signals/editorial-0f1040a9505bf1e47f596499da3b0dab",
+      "html_bytes_uncompressed": 26888,
+      "h1": "GS集团在东海市动工建设2.4吉瓦AI数据中心园区"
+    },
+    "topics": {
+      "status": 200,
+      "path": "/topics",
+      "html_bytes_uncompressed": 33307,
+      "h1": "专题洞察",
+      "tracked_topics": 12,
+      "tracked_without_report": 12,
+      "lead_topics": [
+        {
+          "title": "物理世界 AI",
+          "signal_count": 23,
+          "report_count": 0
+        },
+        {
+          "title": "推理基础设施",
+          "signal_count": 21,
+          "report_count": 0
+        },
+        {
+          "title": "具身智能",
+          "signal_count": 20,
+          "report_count": 0
+        }
+      ],
+      "unique_report_links": 0,
+      "edition_links": 0
+    },
+    "resources": {
+      "status": 200,
+      "path": "/resources",
+      "html_bytes_uncompressed": 2090190,
+      "h1": "把参与者放回技术变化中。",
+      "counts": ["组织 · 458", "人物 · 405"]
+    },
+    "search": {
+      "status": 200,
+      "path": "/search",
+      "html_bytes_uncompressed": 58030,
+      "h1": "搜索结构化科技情报。",
+      "linked_results": 29
+    }
+  }
+}
