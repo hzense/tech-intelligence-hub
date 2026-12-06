@@ -1,7 +1,4 @@
-import { fileURLToPath, URL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { loadSeedCatalog } from '../../content/src/seed.ts';
-import { projectLegacySignalEntries } from '../../../apps/web/lib/legacy-signal-projection.ts';
 import {
   applyLegacySignalArchive,
   assertLegacySignalArchivePlan,
@@ -14,15 +11,7 @@ import {
   legacyArchivePlanHash,
   legacyArchiveProjectionHashes,
 } from '../src/legacy-signal-archive-manifest.mjs';
-
-export async function archiveFixture() {
-  const catalog = await loadSeedCatalog(
-    fileURLToPath(new URL('../../../data/seed/', import.meta.url)),
-    fileURLToPath(new URL('../../../data/taxonomy/taxonomy.yaml', import.meta.url)),
-  );
-  const projections = projectLegacySignalEntries(catalog);
-  return { catalog, projections, plan: buildLegacySignalArchivePlan(catalog, projections) };
-}
+import { archiveFixture } from './fixtures/legacy-signal-archive.mjs';
 
 describe('frozen historical Signal archive', () => {
   it('preserves all 110 original identities, dates, roles, links and missing strength', async () => {

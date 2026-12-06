@@ -1,3 +1,4 @@
+import { matchesAdminOrigin } from './admin-request.ts';
 import { GenerationError } from './signal-generation-core.ts';
 import { SignalGenerationError } from '../../../packages/database/src/signal-generation-store.mjs';
 import { AiConfigError } from '../../../packages/database/src/ai-config-contract.mjs';
@@ -50,16 +51,7 @@ export function createGenerationHandler(deps: {
       if (!session) return importResponse({ error: 'unauthorized' }, 401);
       const origin = deps.origin(),
         url = new URL(request.url);
-      if (
-        !origin ||
-        request.headers.get('host') !== new URL(origin).host ||
-        !['same-origin', null].includes(request.headers.get('sec-fetch-site')) ||
-        (request.method === 'GET'
-          ? request.headers.has('origin') && request.headers.get('origin') !== origin
-          : request.headers.get('origin') !== origin)
-      )
-        return importResponse({ error: 'forbidden' }, 403);
-      // Next reconstructs an internal URL; authority comes from actual Host and fixed auth origin.
+      if (!matchesAdminOrigin(request, origin)) return importResponse({ error: 'forbidden' }, 403);
       if (
         request.method === 'GET' &&
         url.search === '?view=unpublished-count' &&

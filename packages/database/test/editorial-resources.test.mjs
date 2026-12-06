@@ -5,60 +5,11 @@ import {
   normalizeEditorialResources,
 } from '../src/editorial-signal-contract.mjs';
 import { previewEditorialResources } from '../src/editorial-signal-store.mjs';
-import { editorialFixture } from './editorial-signal.test.mjs';
-
-export function resourceFixture(suffix = '') {
-  const fixture = editorialFixture();
-  const resources = [
-    {
-      type: 'company',
-      name: `Organization${suffix}`,
-      introduction: 'Builds a platform.',
-      event_role: 'Released the platform',
-      evidence: [
-        { fragment_id: 'fragment-1', quote: `Organization${suffix} released the platform.` },
-      ],
-    },
-    {
-      type: 'person',
-      name: `Person${suffix}`,
-      introduction: null,
-      event_role: 'Announced the platform',
-      evidence: [{ fragment_id: 'fragment-1', quote: `Person${suffix} announced the platform.` }],
-    },
-  ];
-  fixture.content.organizations = [resources[0].name];
-  fixture.content.persons = [resources[1].name];
-  fixture.content.resources = resources.map((resource) => ({ ...resource, entity_id: null }));
-  fixture.material.resources = resources;
-  fixture.material.resourceSourceOptions = resources.map(({ name, type }) => ({
-    name,
-    type,
-    sourceUrls: fixture.content.sourceUrls,
-  }));
-  return fixture;
-}
-
-export function manualOrganizationFixture(suffix = '') {
-  const fixture = resourceFixture(suffix);
-  fixture.material.resources = [];
-  fixture.material.resourceSourceOptions = [];
-  fixture.material.sourceOptions = [...fixture.content.sourceUrls];
-  fixture.content.persons = [];
-  fixture.content.resources = [
-    {
-      type: 'institution',
-      name: `Manual organization${suffix}`,
-      introduction: null,
-      event_role: null,
-      evidence: [],
-      basis: 'manual_confirmation',
-      entity_id: null,
-    },
-  ];
-  fixture.content.organizations = [fixture.content.resources[0].name];
-  return fixture;
-}
+import {
+  editorialFixture,
+  manualOrganizationFixture,
+  resourceFixture,
+} from './fixtures/editorial-signal.mjs';
 
 describe('manual organization publication contract', () => {
   it('records administrator assertions with no fabricated evidence and requires explicit consent', () => {

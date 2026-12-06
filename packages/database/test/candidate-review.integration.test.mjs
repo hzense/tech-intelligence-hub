@@ -6,7 +6,7 @@ import pg from 'pg';
 import { beforeAll, afterAll, it, describe, expect } from 'vitest';
 import { validateConnectionTarget } from '../src/connection-policy.mjs';
 import { saveCandidateReview, readCandidateReviews } from '../src/candidate-review-store.mjs';
-import { fixture } from './candidate-review.test.mjs';
+import { fixture } from './fixtures/candidate-review.mjs';
 const adminUrl = process.env.MIGRATION_TEST_ADMIN_URL;
 if (adminUrl) validateConnectionTarget({ connectionString: adminUrl, profile: 'local-test' });
 const suite = adminUrl ? describe.sequential : describe.skip;
