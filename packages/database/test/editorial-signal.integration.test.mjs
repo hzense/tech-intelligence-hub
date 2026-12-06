@@ -21,8 +21,11 @@ import {
   canonicalVectorManifest,
 } from '../src/editorial-vector-query.mjs';
 import { editorialVectorManifest } from '../src/editorial-vector-manifest.mjs';
-import { editorialFixture } from './editorial-signal.test.mjs';
-import { resourceFixture, manualOrganizationFixture } from './editorial-resources.test.mjs';
+import {
+  editorialFixture,
+  manualOrganizationFixture,
+  resourceFixture,
+} from './fixtures/editorial-signal.mjs';
 const adminUrl = process.env.MIGRATION_TEST_ADMIN_URL;
 if (adminUrl) validateConnectionTarget({ connectionString: adminUrl, profile: 'local-test' });
 const suite = adminUrl ? describe.sequential : describe.skip;

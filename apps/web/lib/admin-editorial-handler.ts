@@ -1,3 +1,4 @@
+import { matchesAdminOrigin, parseCandidateQuery } from './admin-request.ts';
 import { importResponse, readImportJSON } from './import-io.ts';
 
 const safeErrors = new Set([
@@ -33,27 +34,13 @@ export function createEditorialHandler(deps: {
     try {
       const session = await deps.session();
       if (!session) return importResponse({ error: 'unauthorized' }, 401);
-      const origin = deps.origin();
-      if (
-        !origin ||
-        request.headers.get('host') !== new URL(origin).host ||
-        ![null, 'same-origin'].includes(request.headers.get('sec-fetch-site')) ||
-        (request.method === 'GET'
-          ? request.headers.has('origin') && request.headers.get('origin') !== origin
-          : request.headers.get('origin') !== origin)
-      )
+      if (!matchesAdminOrigin(request, deps.origin()))
         return importResponse({ error: 'forbidden' }, 403);
       const url = new URL(request.url);
       if (request.method === 'GET') {
-        const runId = url.searchParams.get('runId') ?? '';
-        const index = url.searchParams.get('candidateIndex') ?? '';
-        if (
-          [...url.searchParams.keys()].sort().join(',') !== 'candidateIndex,runId' ||
-          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId) ||
-          !/^[0-4]$/.test(index)
-        )
-          return importResponse({ error: 'invalid_request' }, 400);
-        return importResponse(await deps.read(session.user.id, runId, Number(index)));
+        const query = parseCandidateQuery(url.searchParams);
+        if (!query) return importResponse({ error: 'invalid_request' }, 400);
+        return importResponse(await deps.read(session.user.id, query.runId, query.candidateIndex));
       }
       if (request.method !== 'POST') return importResponse({ error: 'method_not_allowed' }, 405);
       if (url.search || url.hash) return importResponse({ error: 'invalid_request' }, 400);

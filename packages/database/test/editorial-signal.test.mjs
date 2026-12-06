@@ -6,38 +6,8 @@ import {
   normalizeEditorialRequest,
   contentReadiness,
 } from '../src/editorial-signal-contract.mjs';
-export function editorialFixture() {
-  const content = {
-    title: '机构发布新产品',
-    summary: '管理员确认该机构发布的新产品与相关资料。',
-    eventDate: '2026-09-25',
-    signalType: 'product',
-    organizations: ['Organization'],
-    persons: ['Person'],
-    topics: [{ id: 'ai', title: 'AI' }],
-    sourceUrls: ['https://example.com/event'],
-  };
-  const material = {
-    materialHash: 'a'.repeat(64),
-    title: content.title,
-    summary: content.summary,
-    sourceUrls: content.sourceUrls,
-  };
-  return {
-    content,
-    material,
-    request: {
-      requestId: '11111111-1111-1111-1111-111111111111',
-      runId: '22222222-2222-2222-2222-222222222222',
-      candidateIndex: 0,
-      expectedRevision: 0,
-      materialHash: material.materialHash,
-      action: 'publish',
-      content,
-      consent: true,
-    },
-  };
-}
+import { editorialFixture } from './fixtures/editorial-signal.mjs';
+
 describe('editorial confirmation contract', () => {
   it('requires Chinese narrative for new publication, while drafts and historical content remain readable', () => {
     const { request, material } = editorialFixture();

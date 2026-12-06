@@ -16,7 +16,7 @@ import {
   legacyPublicSignalViewHashes,
 } from '../src/legacy-signal-archive-catalog.mjs';
 import { canonicalPublicationControlCheck } from '../src/signal-publication-control-catalog.mjs';
-import { archiveFixture } from './legacy-signal-archive.test.mjs';
+import { archiveFixture } from './fixtures/legacy-signal-archive.mjs';
 
 const adminUrl = process.env.MIGRATION_TEST_ADMIN_URL;
 if (adminUrl) validateConnectionTarget({ connectionString: adminUrl, profile: 'local-test' });

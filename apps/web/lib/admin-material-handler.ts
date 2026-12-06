@@ -1,3 +1,4 @@
+import { isLowercaseUuid, matchesAdminOrigin, parseCandidateQuery } from './admin-request.ts';
 import { importResponse, readImportJSON } from './import-io.ts';
 import { validOrganizationConfirmation } from './material-organization-review.ts';
 const safe = new Set([
@@ -33,8 +34,6 @@ const safe = new Set([
   'budget_exceeded',
   'invalid_enrichment_output',
 ]);
-const uuid = (value: unknown) =>
-  typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 const hash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
   return Boolean(
@@ -47,8 +46,8 @@ function exact(value: unknown, keys: string[]): value is Record<string, unknown>
 function validCreate(value: unknown) {
   return (
     exact(value, ['id', 'runId', 'candidateIndex', 'materialHash', 'supplements', 'consent']) &&
-    uuid(value.id) &&
-    uuid(value.runId) &&
+    isLowercaseUuid(value.id) &&
+    isLowercaseUuid(value.runId) &&
     Number.isInteger(value.candidateIndex) &&
     Number(value.candidateIndex) >= 0 &&
     Number(value.candidateIndex) <= 4 &&
@@ -57,15 +56,18 @@ function validCreate(value: unknown) {
     Array.isArray(value.supplements) &&
     value.supplements.length <= 3 &&
     value.supplements.every(
-      (row) => exact(row, ['batchId', 'itemId']) && uuid(row.batchId) && uuid(row.itemId),
+      (row) =>
+        exact(row, ['batchId', 'itemId']) &&
+        isLowercaseUuid(row.batchId) &&
+        isLowercaseUuid(row.itemId),
     )
   );
 }
 function validConfirm(value: unknown) {
   return (
     exact(value, ['requestId', 'reportId', 'planHash', 'consent']) &&
-    uuid(value.requestId) &&
-    uuid(value.reportId) &&
+    isLowercaseUuid(value.requestId) &&
+    isLowercaseUuid(value.reportId) &&
     hash(value.planHash) &&
     value.consent === true
   );
@@ -107,28 +109,14 @@ export function createAdminMaterialHandler(deps: {
     try {
       const session = await deps.session();
       if (!session) return importResponse({ error: 'unauthorized' }, 401);
-      const origin = deps.origin();
-      if (
-        !origin ||
-        request.headers.get('host') !== new URL(origin).host ||
-        !['same-origin', null].includes(request.headers.get('sec-fetch-site')) ||
-        (request.method === 'GET'
-          ? request.headers.has('origin') && request.headers.get('origin') !== origin
-          : request.headers.get('origin') !== origin)
-      )
+      if (!matchesAdminOrigin(request, deps.origin()))
         return importResponse({ error: 'forbidden' }, 403);
       const url = new URL(request.url);
       if (url.hash) return importResponse({ error: 'invalid_request' }, 400);
       if (request.method === 'GET') {
-        const runId = url.searchParams.get('runId') ?? '',
-          index = url.searchParams.get('candidateIndex') ?? '';
-        if (
-          [...url.searchParams.keys()].sort().join(',') !== 'candidateIndex,runId' ||
-          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId) ||
-          !/^[0-4]$/.test(index)
-        )
-          return importResponse({ error: 'invalid_request' }, 400);
-        return importResponse(await deps.read(session.user.id, runId, Number(index)));
+        const query = parseCandidateQuery(url.searchParams);
+        if (!query) return importResponse({ error: 'invalid_request' }, 400);
+        return importResponse(await deps.read(session.user.id, query.runId, query.candidateIndex));
       }
       if (request.method !== 'POST') return importResponse({ error: 'method_not_allowed' }, 405);
       if (url.search || url.hash) return importResponse({ error: 'invalid_request' }, 400);
@@ -150,8 +138,8 @@ export function createAdminMaterialHandler(deps: {
         body.action === 'enrich' &&
         deps.enrich &&
         exact(body.request, ['id', 'requestId', 'consent']) &&
-        uuid(body.request.id) &&
-        uuid(body.request.requestId) &&
+        isLowercaseUuid(body.request.id) &&
+        isLowercaseUuid(body.request.requestId) &&
         body.request.consent === true
       )
         return importResponse(
@@ -166,15 +154,15 @@ export function createAdminMaterialHandler(deps: {
         (exact(body.request, ['requestId']) ||
           (exact(body.request, ['requestId', 'organizationConfirmation']) &&
             validOrganizationConfirmation(body.request.organizationConfirmation))) &&
-        uuid(body.request.requestId)
+        isLowercaseUuid(body.request.requestId)
       )
         return importResponse(await deps.prepare(session.user.id, body.request));
       if (
         body.action === 'approve' &&
         deps.approve &&
         exact(body.request, ['requestId', 'proposalId', 'proposalHash', 'consent']) &&
-        uuid(body.request.requestId) &&
-        uuid(body.request.proposalId) &&
+        isLowercaseUuid(body.request.requestId) &&
+        isLowercaseUuid(body.request.proposalId) &&
         hash(body.request.proposalHash) &&
         body.request.consent === true
       )

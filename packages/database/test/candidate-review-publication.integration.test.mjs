@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { beforeAll, afterAll, it, describe, expect } from 'vitest';
 import { validateConnectionTarget } from '../src/connection-policy.mjs';
-import { fixture } from './candidate-review.test.mjs';
+import { fixture } from './fixtures/candidate-review.mjs';
 import { publicSignalSearchQuery } from '../src/public-signal-query.mjs';
 import { SIGNAL_EVENT_TYPE_LABELS } from '../../ingestion/src/signal-types.mjs';
 import { saveCandidateReview } from '../src/candidate-review-store.mjs';

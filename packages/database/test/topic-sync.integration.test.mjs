@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import process from 'node:process';
-import { URL } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { validateConnectionTarget } from '../src/connection-policy.mjs';
 import { loadMigrations, runMigrations, migrationLockKeys } from '../src/migrate.mjs';
 import { inspectTopicSyncPreflight } from '../src/topic-sync-preflight.mjs';
 import { runTopicSync, syncTopics } from '../src/topic-sync.mjs';
+import {
+  createTestDatabaseUrls,
+  quotedIdentifier,
+  withClient,
+} from './fixtures/postgres-connections.mjs';
 
 const { Client } = pg;
 const adminUrl = process.env.MIGRATION_TEST_ADMIN_URL;
@@ -15,6 +19,7 @@ if (adminUrl) validateConnectionTarget({ connectionString: adminUrl, profile: 'l
 const integrationSuite = adminUrl ? describe : describe.skip;
 const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
 const databaseName = `hzense_topic_sync_${suffix}`;
+const { adminDatabaseUrl, databaseUrl } = createTestDatabaseUrls(adminUrl, databaseName);
 const migratorRole = `hzense_migrator_${suffix}`;
 const syncRole = `hzense_sync_${suffix}`;
 const migratorPassword = `migrator-${suffix}`;
@@ -43,35 +48,6 @@ const desiredTopics = [
     runtimeEnabled: false,
   },
 ];
-
-function quotedIdentifier(value) {
-  if (!/^[a-z][a-z0-9_]+$/.test(value)) throw new Error(`Unsafe test identifier: ${value}`);
-  return `"${value}"`;
-}
-
-function databaseUrl(role, password) {
-  const url = new URL(adminUrl);
-  url.username = role;
-  url.password = password;
-  url.pathname = `/${databaseName}`;
-  return url.toString();
-}
-
-function adminDatabaseUrl() {
-  const url = new URL(adminUrl);
-  url.pathname = `/${databaseName}`;
-  return url.toString();
-}
-
-async function withClient(connectionString, callback) {
-  const client = new Client({ connectionString });
-  await client.connect();
-  try {
-    return await callback(client);
-  } finally {
-    await client.end();
-  }
-}
 
 function syncPreflight(client) {
   return inspectTopicSyncPreflight(client, {

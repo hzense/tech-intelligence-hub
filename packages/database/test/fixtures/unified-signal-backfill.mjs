@@ -1,18 +1,11 @@
-import { fileURLToPath, URL } from 'node:url';
-import { loadSeedCatalog } from '../../../content/src/seed.ts';
-import { projectLegacySignalEntries } from '../../../../apps/web/lib/legacy-signal-projection.ts';
-import { buildLegacySignalArchivePlan } from '../../src/legacy-signal-archive.mjs';
 import {
   buildUnifiedSignalPlan,
   previewUnifiedPublicSignals,
 } from '../../src/unified-signal-plan.mjs';
+import { archiveFixture } from './legacy-signal-archive.mjs';
 
 export async function unifiedBackfillFixture() {
-  const catalog = await loadSeedCatalog(
-    fileURLToPath(new URL('../../../../data/seed/', import.meta.url)),
-    fileURLToPath(new URL('../../../../data/taxonomy/taxonomy.yaml', import.meta.url)),
-  );
-  const archivePlan = buildLegacySignalArchivePlan(catalog, projectLegacySignalEntries(catalog));
+  const { plan: archivePlan } = await archiveFixture();
   const content = {
     title: '研究组织发布技术进展',
     summary: '仅用于隔离数据库测试的合成摘要。',

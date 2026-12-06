@@ -6,7 +6,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { getLocalAdminSession } from '../lib/local-admin-auth.ts';
-import { localEnvironment } from './local-development.test.mjs';
+import { localEnvironment } from './fixtures/local-environment.mjs';
 
 const now = 1900000000000;
 function request(overrides = {}, method = 'GET') {
