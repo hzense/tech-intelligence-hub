@@ -124,7 +124,7 @@ test('patched minimatch supports the installed Queue, oclif and FileList consume
         const semver = core('semver');
         for (const consumer of [queue, core, filelist]) {
           const metadata = consumer('minimatch/package.json');
-          assert.ok(semver.gte(metadata.version, '11.0.1'), 'production edge must be patched');
+          assert.ok(semver.gte(metadata.version, '11.0.10'), 'production edge must be patched');
           assert.ok(semver.satisfies(process.version, metadata.engines.node));
           const cjs = consumer('minimatch');
           const esm = await import(new URL(
