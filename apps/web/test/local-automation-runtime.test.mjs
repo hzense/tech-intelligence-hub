@@ -5,6 +5,7 @@ import process from 'node:process';
 import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 import { build } from 'esbuild';
+import { trackedTopicIds } from '../lib/tracking-topics.ts';
 import {
   isLocalAutomationSchedulerEnabled,
   isLocalRealAutomationEnabled,
@@ -305,6 +306,54 @@ test('local topic Sandbox start, poll and stop fail before any cloud or private-
     await assert.rejects(service.stopTopicInsightSandbox(handle), /execution_disabled/);
   }
   assert.deepEqual(state.cloudEffects, []);
+});
+
+test('cloud insight Sandbox admits the same tracked topics as the site in each signal read mode', async (t) => {
+  const state = isolatedState(t);
+  const topics = new Set([
+    'topic-inference-infrastructure',
+    'topic-embodied-ai',
+    'topic-ai-safety',
+    'topic-semiconductor-supply-chain',
+    'topic-ai-runtime-security',
+  ]);
+  state.signals = Array.from({ length: 10 }, (_, n) => ({ id: String(n), topics: [...topics] }));
+  const { readTaskPublicSignals } = await fixture('../lib/server/task-public-signals.ts', {
+    'server-only': '',
+    '../public-signal-reader-core':
+      'export const readSignalReadMode=env=>env.HZENSE_SIGNAL_READ_MODE',
+    '../unified-signal-mode': await readFile(
+      new URL('../lib/unified-signal-mode.ts', import.meta.url),
+      'utf8',
+    ),
+    './unified-signals': `export const readUnifiedSignalsForTask=()=>globalThis.${fixtureKey}.signals`,
+    './runtime-reader': `export const readRuntimePublicSignals=()=>globalThis.${fixtureKey}.signals.slice(0,9)`,
+    './editorial-signals': 'export const readEditorialSignalsForTask=()=>[]',
+  });
+  const { startTopicInsightSandbox } = await fixture('../lib/server/topic-insight-sandbox.ts', {
+    'server-only': '',
+    'node:fs/promises': 'export const readFile=()=>Buffer.from("worker")',
+    'node:path': 'export const join=(...parts)=>parts.join("/")',
+    './sandbox-command': 'export function observeSandboxCommandExit(){}',
+    './automation-store-access': 'export const automationPool={}',
+    '../../../../packages/database/src/automation-store.mjs':
+      'export const readAutomationRun=()=>({status:"running",lease_token:"lease",snapshot:{kind:"topic_insight"}})',
+    '../admin-ai-core': 'export const readAiBackendConfiguration=()=>({allowedHosts:[]})',
+    '@vercel/sandbox': `export const Sandbox={create:()=>({
+      writeFiles(files){globalThis.${fixtureKey}.task=JSON.parse(files.find(file=>file.path==='/vercel/sandbox/task.json').content)},
+      runCommand(){ return {cmdId:'cmd'} }
+    })}`,
+  });
+  for (const flag of ['1', '0', undefined]) {
+    process.env = { HZENSE_SIGNAL_READ_MODE: 'database' };
+    if (flag !== undefined) process.env.HZENSE_UNIFIED_SIGNAL_ENABLED = flag;
+    const site = trackedTopicIds(topics, await readTaskPublicSignals());
+    assert.deepEqual(site, flag === '1' ? topics : new Set());
+    await startTopicInsightSandbox(owner, runId);
+    process.env = state.task.env;
+    assert.deepEqual(trackedTopicIds(topics, await readTaskPublicSignals()), site);
+    assert.equal(process.env.HZENSE_UNIFIED_SIGNAL_ENABLED, flag);
+  }
 });
 
 test('local scheduling uses the complete isolation contract and an explicit opt-in', () => {
