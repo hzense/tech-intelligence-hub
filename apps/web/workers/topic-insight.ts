@@ -1,10 +1,9 @@
 import { readFile, unlink } from 'node:fs/promises';
 import { automationPool } from '../lib/server/automation-store-access';
-import {
-  readAutomationRun,
-  updateAutomationRun,
-} from '../../../packages/database/src/automation-store.mjs';
+import { readAutomationRun } from '../../../packages/database/src/automation-store.mjs';
 import { executeTopicInsight } from '../lib/server/topic-insight-executor';
+import { TopicInsightProviderError } from '../lib/topic-insight-provider';
+import { settleTopicInsightRun } from '../lib/topic-insight-settlement';
 
 async function main() {
   const path = '/vercel/sandbox/task.json';
@@ -13,11 +12,10 @@ async function main() {
   Object.assign(process.env, env);
   const run = await readAutomationRun({ pool: automationPool, owner, id });
   if (run.status !== 'running' || run.snapshot.kind !== 'topic_insight' || !run.lease_token) return;
-  let executionCompleted = false;
+  let completion: Awaited<ReturnType<typeof executeTopicInsight>> | undefined;
   try {
-    const completion = await executeTopicInsight(owner, run);
-    executionCompleted = true;
-    await updateAutomationRun({
+    completion = await executeTopicInsight(owner, run);
+    await settleTopicInsightRun({
       pool: automationPool,
       owner,
       id,
@@ -29,29 +27,44 @@ async function main() {
       costSource: completion.costSource,
     });
   } catch (error) {
-    // A provider failure can have incurred a charge. Keep the entire reservation.
+    const provider = !completion && error instanceof TopicInsightProviderError ? error : null;
     const code =
       error instanceof Error && /^[a-z][a-z0-9_]{0,79}$/.test(error.message)
         ? error.message
         : 'outcome_unknown';
-    const topicRefusal =
-      !executionCompleted &&
+    const preflightRefusal =
+      !completion &&
       [
         'insight_topic_not_leaf',
         'insight_topic_not_tracked',
         'insight_insufficient_evidence',
+        'budget_exceeded',
       ].includes(code);
-    await updateAutomationRun({
+    const receipt = provider?.providerCostMicrousd ?? undefined;
+    let costSource: 'reserve' | 'provider' | 'estimate' = 'reserve';
+    let costMicrousd: number | undefined;
+    if (receipt !== undefined && Number.isSafeInteger(receipt) && receipt >= 0) {
+      costSource = 'provider';
+      costMicrousd = receipt;
+    } else if (receipt === undefined && (preflightRefusal || provider?.requestSent === false)) {
+      costSource = 'estimate';
+      costMicrousd = 0;
+    }
+    await settleTopicInsightRun({
       pool: automationPool,
       owner,
       id,
       token: run.lease_token,
       phase: 'failed',
-      result: {},
-      status: topicRefusal ? 'failed' : 'unknown',
-      errorCode: code,
-      ...(topicRefusal ? { costMicrousd: 0 } : {}),
-      costSource: topicRefusal ? 'estimate' : 'reserve',
+      result: {
+        ...completion?.result,
+        ...(provider ? { providerDiagnostic: provider.diagnostic } : {}),
+        ...(receipt !== undefined ? { providerCostMicrousd: receipt } : {}),
+      },
+      status: costMicrousd === undefined ? 'unknown' : 'failed',
+      errorCode: provider?.diagnostic.code ?? code,
+      costMicrousd: completion?.costMicrousd ?? costMicrousd,
+      costSource: completion?.costSource ?? costSource,
     }).catch(() => undefined);
   }
 }

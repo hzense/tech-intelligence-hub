@@ -78,7 +78,7 @@ const historicalProfile = {
         model_id: modelsA[0],
         prompt: `Historical ${stage} prompt: preserve exactly.`,
         temperature: [0, 1.2, 2][index],
-        max_output_tokens: 2048,
+        max_output_tokens: stage === 'analyze' ? 4096 : 2048,
         require_tools: false,
       },
     ]),
@@ -345,6 +345,8 @@ test(
     const model = (stage) => group(stage).getByRole('combobox', { name: modelLabel, exact: true });
     const connection = (stage) => group(stage).locator(`select[name="${stage}.connection"]`);
     const prompt = (stage) => group(stage).locator(`textarea[name="${stage}.prompt"]`);
+    const outputLimit = (stage) =>
+      group(stage).getByRole('spinbutton', { name: '输出 token 上限' });
     const posts = (path = 'probes') =>
       fixture.requests.filter(
         (request) => request.method === 'POST' && request.path === `/api/admin/ai/${path}`,
@@ -370,9 +372,9 @@ test(
         await expect(model(stage)).toHaveValue('');
         await expect(model(stage)).toBeDisabled();
         await expect(prompt(stage)).toHaveValue(aiProfileDefaultPrompts[stage]);
-        await expect(group(stage).getByRole('spinbutton', { name: '输出 token 上限' })).toHaveValue(
-          String(aiProfileDefaultOutputTokens[stage]),
-        );
+        if (stage === 'analyze') await expect(outputLimit(stage)).toHaveCount(0);
+        else
+          await expect(outputLimit(stage)).toHaveValue(String(aiProfileDefaultOutputTokens[stage]));
         await expect(group(stage).getByRole('checkbox')).not.toBeChecked();
       }
       await expect(page.getByRole('button', { name: '创建新配置', exact: true })).toBeVisible();
@@ -531,7 +533,7 @@ test(
           await connection(stage).selectOption(connectionB.id);
           await choose(stage, modelsB[0]);
           await prompt(stage).fill(`Discard this unsaved ${stage} prompt.`);
-          await group(stage).getByRole('spinbutton', { name: '输出 token 上限' }).fill('4096');
+          if (stage !== 'analyze') await outputLimit(stage).fill('4096');
           await group(stage).getByRole('checkbox').check();
         }
         await original.getByRole('button', { name: '版本历史', exact: true }).click();
@@ -671,12 +673,16 @@ test(
           await expect(model(stage)).toHaveCount(1);
           await expect(model(stage)).toHaveAttribute('name', `${stage}.model`);
           await expect(prompt(stage)).toHaveValue(aiProfileDefaultPrompts[stage]);
-          await expect(
-            group(stage).getByRole('spinbutton', { name: '输出 token 上限' }),
-          ).toHaveValue(stage === 'extract' ? '50000' : '2048');
-          await expect(
-            group(stage).getByRole('spinbutton', { name: '输出 token 上限' }),
-          ).toHaveAttribute('max', stage === 'extract' ? '50000' : '8192');
+          if (stage === 'analyze') {
+            await expect(outputLimit(stage)).toHaveCount(0);
+            await expect(group(stage)).toContainText('专题报告的输出长度由模型供应商决定');
+          } else {
+            await expect(outputLimit(stage)).toHaveValue(stage === 'extract' ? '50000' : '2048');
+            await expect(outputLimit(stage)).toHaveAttribute(
+              'max',
+              stage === 'extract' ? '50000' : '8192',
+            );
+          }
           inputIds.push(await model(stage).getAttribute('id'));
           await connection(stage).selectOption(connectionA.id);
           await group(stage).getByRole('button', { name: '展开模型列表', exact: true }).click();
@@ -1102,9 +1108,8 @@ test(
         await page.getByRole('button', { name: '编辑新修订', exact: true }).click();
         for (const stage of Object.keys(stageLabels)) {
           await expect(prompt(stage)).toHaveValue(historicalProfile.stages[stage].prompt);
-          await expect(
-            group(stage).getByRole('spinbutton', { name: '输出 token 上限' }),
-          ).toHaveValue('2048');
+          if (stage === 'analyze') await expect(outputLimit(stage)).toHaveCount(0);
+          else await expect(outputLimit(stage)).toHaveValue('2048');
           await expect(model(stage)).toHaveValue(modelsA[0]);
         }
         await barrier();
@@ -1124,7 +1129,10 @@ test(
         assert.equal(request.expected_revision, historicalProfile.revision);
         for (const stage of Object.keys(stageLabels)) {
           assert.equal(request.stages[stage].temperature, 0.7);
-          assert.equal(request.stages[stage].max_output_tokens, 2048);
+          assert.equal(
+            request.stages[stage].max_output_tokens,
+            historicalProfile.stages[stage].max_output_tokens,
+          );
           assert.equal(
             request.stages[stage].prompt,
             stage === 'extract'

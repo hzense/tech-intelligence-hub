@@ -6,6 +6,7 @@ import { automationPool } from '../lib/server/automation-store-access';
 import { executeTopicInsight } from '../lib/server/topic-insight-executor';
 import { assertTrackedInsightTopics } from '../lib/server/insight-topics';
 import { TopicInsightProviderError } from '../lib/topic-insight-provider';
+import { settleTopicInsightRun } from '../lib/topic-insight-settlement';
 import * as store from '../../../packages/database/src/automation-store.mjs';
 
 const preflightFailures = new Set([
@@ -51,7 +52,7 @@ export async function runLocalTopicInsightStep(owner: string, id: string, token:
   try {
     await assertTrackedInsightTopics(run.snapshot.topicIds);
     completion = await executeTopicInsight(owner, run);
-    await store.updateAutomationRun({
+    const saved = await settleTopicInsightRun({
       pool: automationPool,
       owner,
       id,
@@ -62,7 +63,7 @@ export async function runLocalTopicInsightStep(owner: string, id: string, token:
       costMicrousd: completion.costMicrousd,
       costSource: completion.costSource,
     });
-    return 'completed';
+    return saved.status;
   } catch (error) {
     // A completion commit can succeed even if its acknowledgement is lost.
     // Reconcile once, preserving the successful response and any known charge.
@@ -83,7 +84,7 @@ export async function runLocalTopicInsightStep(owner: string, id: string, token:
           ? 'estimate'
           : 'reserve');
     const status = completion || costMicrousd === undefined ? 'unknown' : 'failed';
-    await store.updateAutomationRun({
+    const saved = await settleTopicInsightRun({
       pool: automationPool,
       owner,
       id,
@@ -108,7 +109,7 @@ export async function runLocalTopicInsightStep(owner: string, id: string, token:
       ...(costMicrousd !== undefined ? { costMicrousd } : {}),
       costSource,
     });
-    return status;
+    return saved.status;
   }
 }
 // A provider request may already have been charged when acknowledgement is lost.

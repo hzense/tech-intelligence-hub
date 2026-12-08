@@ -13,7 +13,14 @@ async function compile() {
     '../../../packages/database/src/automation-store.mjs': `
       export async function readAutomationRun(){return {status:'running',snapshot:{kind:'topic_insight'},lease_token:'lease'}}
       export async function updateAutomationRun(args){const f=globalThis.${key};f.updates.push(args);if(args.status==='completed'&&f.commitError)throw Error(f.commitError);}`,
-    '../lib/server/topic-insight-executor': `export async function executeTopicInsight(){const f=globalThis.${key};f.executions++;if(f.executionError)throw Error(f.executionError);return {result:{report:{title:'report'}},costMicrousd:73,costSource:'provider'}}`,
+    '../lib/server/topic-insight-executor': `
+      import { TopicInsightProviderError } from '../lib/topic-insight-provider';
+      export async function executeTopicInsight(){
+        const f=globalThis.${key};f.executions++;
+        if(f.providerError)throw new TopicInsightProviderError(...f.providerError);
+        if(f.executionError)throw Error(f.executionError);
+        return {result:{report:{title:'report'}},costMicrousd:73,costSource:'provider',...f.completion};
+      }`,
   };
   const output = await build({
     entryPoints: [fileURLToPath(new URL('../workers/topic-insight.ts', import.meta.url))],
@@ -31,6 +38,7 @@ async function compile() {
           builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({
             contents: modules[path],
             loader: 'js',
+            resolveDir: fileURLToPath(new URL('../workers/', import.meta.url)),
           }));
         },
       },
@@ -62,6 +70,7 @@ test('cloud insight worker charges zero for explicit scope/evidence refusal and 
   t.after(() => delete globalThis[key]);
   const run = await compile();
   for (const executionError of [
+    'budget_exceeded',
     'insight_topic_not_leaf',
     'insight_topic_not_tracked',
     'insight_insufficient_evidence',
@@ -75,6 +84,7 @@ test('cloud insight worker charges zero for explicit scope/evidence refusal and 
     assert.equal(f.updates[0].costSource, 'estimate');
   }
   for (const commitError of [
+    'budget_exceeded',
     'database_unavailable',
     'insight_topic_not_leaf',
     'insight_topic_not_tracked',
@@ -85,14 +95,77 @@ test('cloud insight worker charges zero for explicit scope/evidence refusal and 
     assert.equal(f.updates[0].costMicrousd, 73);
     assert.equal(f.updates[0].costSource, 'provider');
     assert.equal(f.updates[1].status, 'unknown');
-    assert.equal(f.updates[1].costSource, 'reserve');
-    assert.equal(
-      Object.hasOwn(f.updates[1], 'costMicrousd'),
-      false,
-      'A failed completion acknowledgement must never be charged zero',
-    );
+    assert.equal(f.updates[1].costSource, 'provider');
+    assert.equal(f.updates[1].costMicrousd, 73);
+    assert.deepEqual(f.updates[1].result.report, { title: 'report' });
+    assert.equal(f.executions, 1);
   }
   const unknown = await run({ executionError: 'database_unavailable' });
   assert.equal(unknown.updates[0].status, 'unknown');
   assert.equal(unknown.updates[0].costSource, 'reserve');
+});
+
+test('cloud insight worker preserves truncated-response diagnostics and reconciles only known costs', async (t) => {
+  t.after(() => delete globalThis[key]);
+  const run = await compile();
+  const diagnostic = {
+    code: 'insight_output_truncated',
+    finishReason: 'length',
+    generationId: 'gen-123456-abcdef',
+  };
+  for (const [receipt, expectedStatus, expectedSource] of [
+    [189, 'failed', 'provider'],
+    [0, 'failed', 'provider'],
+    [null, 'unknown', 'reserve'],
+    [50_000_001, 'unknown', 'reserve'],
+  ]) {
+    const f = await run({
+      providerError: [receipt, true, { ...diagnostic, rawResponse: 'private fixture' }],
+    });
+    assert.equal(f.executions, 1);
+    assert.equal(f.updates.length, 1);
+    const [update] = f.updates;
+    assert.equal(update.status, expectedStatus);
+    assert.equal(
+      update.errorCode,
+      receipt > 50_000_000 ? 'insight_cost_exceeds_ledger' : diagnostic.code,
+    );
+    assert.equal(update.costSource, expectedSource);
+    if (expectedSource === 'provider') assert.equal(update.costMicrousd, receipt);
+    else assert.equal(Object.hasOwn(update, 'costMicrousd'), false);
+    assert.deepEqual(update.result, {
+      providerDiagnostic: diagnostic,
+      ...(receipt !== null ? { providerCostMicrousd: receipt } : {}),
+    });
+  }
+  const refused = await run({
+    providerError: [null, false, { code: 'insight_provider_failed' }],
+  });
+  assert.equal(refused.updates[0].costMicrousd, 0);
+  assert.equal(refused.updates[0].costSource, 'estimate');
+  assert.equal(refused.updates[0].status, 'failed');
+});
+
+test('cloud insight worker preserves reports and unposted charges above the ledger limit', async (t) => {
+  t.after(() => delete globalThis[key]);
+  const run = await compile();
+  for (const [costSource, field] of [
+    ['provider', 'providerCostMicrousd'],
+    ['estimate', 'estimatedCostMicrousd'],
+  ]) {
+    const { executions, updates } = await run({
+      completion: { costMicrousd: 50_000_001, costSource },
+    });
+    assert.equal(executions, 1);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].status, 'unknown');
+    assert.equal(updates[0].errorCode, 'insight_cost_exceeds_ledger');
+    assert.equal(updates[0].costSource, 'reserve');
+    assert.equal(Object.hasOwn(updates[0], 'costMicrousd'), false);
+    assert.equal(updates[0].result[field], 50_000_001);
+    assert.deepEqual(updates[0].result.report, { title: 'report' });
+  }
+  const { updates } = await run({ completion: { costMicrousd: 50_000_000 } });
+  assert.equal(updates[0].status, 'completed');
+  assert.equal(updates[0].costMicrousd, 50_000_000);
 });

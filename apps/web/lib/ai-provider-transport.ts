@@ -511,6 +511,17 @@ function redactJsonResponse(text: string, apiKey: string): string {
   }
 }
 
+/** The endpoint catalog accepts exactly two literal path segments: author/model. */
+export function openRouterModelEndpointsPath(modelId: string): string | undefined {
+  if (
+    typeof modelId === 'string' &&
+    modelId.length <= 200 &&
+    modelId.match(/^~?[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/)?.[0] === modelId
+  )
+    return `/models/${modelId}/endpoints`;
+  return undefined;
+}
+
 /** Test injection is server-owned and never accepted from an admin/model request. */
 export function createPinnedAiFetch(
   config: {
@@ -518,7 +529,8 @@ export function createPinnedAiFetch(
     allowedHosts: readonly string[];
     apiKey: string;
     signal: AbortSignal;
-    requestPurpose?: 'probe' | 'signal-generation' | 'candidate-enrichment';
+    requestPurpose?: 'probe' | 'signal-generation' | 'candidate-enrichment' | 'topic-insight';
+    topicInsightModelId?: string;
     captureRejectionDiagnostics?: boolean;
   },
   dependencies: { resolve?: AiResolver; request?: AiWireRequest } = {},
@@ -532,12 +544,20 @@ export function createPinnedAiFetch(
   )
     return fail('invalid_configuration');
   const basePath = base.pathname.replace(/\/$/, '');
+  const endpointPath =
+    config.requestPurpose === 'topic-insight' &&
+    base.hostname === 'openrouter.ai' &&
+    config.topicInsightModelId &&
+    !config.topicInsightModelId.includes(config.apiKey)
+      ? openRouterModelEndpointsPath(config.topicInsightModelId)
+      : undefined;
+  const reportEndpointsUrl = endpointPath ? `${base.origin}${basePath}${endpointPath}` : undefined;
   const resolve = dependencies.resolve ?? defaultResolver;
   const request = dependencies.request ?? defaultWireRequest;
   // Server-owned presets: keep probes small while allowing a bounded source,
   // extraction prompt and schema after the SDK's JSON serialization.
   const requestMaximumBytes =
-    config.requestPurpose === 'signal-generation'
+    config.requestPurpose === 'signal-generation' || config.requestPurpose === 'topic-insight'
       ? 3 * 1024 * 1024
       : config.requestPurpose === 'candidate-enrichment'
         ? 256 * 1024
@@ -561,6 +581,7 @@ export function createPinnedAiFetch(
       url.hash ||
       !(
         (method === 'GET' && url.pathname === `${basePath}/models`) ||
+        (method === 'GET' && raw === reportEndpointsUrl && init?.body == null) ||
         (method === 'POST' && url.pathname === `${basePath}/chat/completions`)
       )
     )
