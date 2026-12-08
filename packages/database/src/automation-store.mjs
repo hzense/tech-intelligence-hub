@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { validInsightBudgetCalculation } from './automation-budget-calculation.mjs';
 import { automationConfigDeletionAvailable } from './automation-role.mjs';
 import {
   AutomationError,
@@ -34,6 +35,9 @@ const runColumns =
 // results. Project small public metadata in PostgreSQL, before network transfer.
 const publicRunColumns = `id,status,phase,error_code,created_at,finished_at,
   charged_microusd,cost_source,publication_status,
+  CASE WHEN snapshot->>'kind'='topic_insight' AND status='failed' AND error_code='budget_exceeded'
+    AND result #>> '{providerDiagnostic,code}'='budget_exceeded' AND reserved_microusd BETWEEN 1 AND 50000000
+    THEN to_jsonb(reserved_microusd) END AS reserved_microusd,
   jsonb_build_object('name',snapshot->'name','kind',snapshot->'kind',
     'publicationMode',CASE WHEN snapshot->>'publicationMode'='automatic'
       AND snapshot->>'kind'='source_collection' THEN 'automatic' ELSE 'manual' END) AS snapshot`;
@@ -296,7 +300,13 @@ export async function readAutomationDashboard({ pool, owner, includeSchedule = f
       ).rows,
       runs: (
         await client.query(
-          `SELECT ${publicRunColumns},${runSummaryResult} FROM public.automation_runs WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 100`,
+          `SELECT ${publicRunColumns},${runSummaryResult},
+            CASE WHEN status='failed' AND snapshot->>'kind'='topic_insight' THEN
+              jsonb_path_query_first(COALESCE(frozen_inputs->'insightBudget',result->'insightBudget'),
+                'strict $ ? (@.version == 1).estimatedMicrousd ? (@.type() == "number" && @ >= 0 && @ <= 9007199254740991 && @ == @.floor())',
+                '{}'::jsonb,true)
+            END AS insight_estimated_microusd
+           FROM public.automation_runs WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 100`,
           [owner],
         )
       ).rows.map(publicRunDto),
@@ -710,11 +720,16 @@ function validBudgetLimits(limits) {
 
 /** One paid request per frozen report attempt. Zero is valid for free models. */
 export async function authorizeTopicInsightBudget(input) {
+  if (
+    input.calculation !== undefined &&
+    !validInsightBudgetCalculation(input.calculation, input.estimateMicrousd)
+  )
+    fail('invalid_request');
   return reserveAutomationBudget(input, 'insight');
 }
 
 async function reserveAutomationBudget(
-  { pool, owner, id, token, estimateMicrousd, limits },
+  { pool, owner, id, token, estimateMicrousd, limits, calculation },
   kind,
   requestReceipt,
 ) {
@@ -753,6 +768,7 @@ async function reserveAutomationBudget(
       dailyLimitMicrousd: limits.daily,
       dailyUsedMicrousd: used,
       dailyRemainingMicrousd: Math.max(0, limits.daily - used),
+      ...(insight && calculation !== undefined ? { calculation } : {}),
     };
     const errorCode =
       estimateMicrousd > limits.batch

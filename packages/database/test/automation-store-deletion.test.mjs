@@ -166,7 +166,10 @@ describe('automation configuration deletion transaction contract', () => {
     const { pool, calls } = fixture();
     await readAutomationDashboard({ pool, owner });
     const list = calls.find(({ sql }) => sql.includes('FROM public.automation_runs'));
-    expect(list.sql).not.toMatch(/frozen_inputs|lease_token|lease_until|config_snapshot/);
+    expect(list.sql).toContain('END AS insight_estimated_microusd');
+    expect(list.sql.replaceAll("frozen_inputs->'insightBudget'", '')).not.toMatch(
+      /frozen_inputs|lease_token|lease_until|config_snapshot/,
+    );
     expect(list.sql).not.toMatch(/(?:SELECT |,)\s*(?:snapshot|result)\s*(?:,|FROM)/);
     expect(list.sql).toContain("'name',snapshot->'name','kind',snapshot->'kind'");
     expect(list.sql).toContain('LIMIT 8');

@@ -24,7 +24,7 @@ import {
 import { readAutomationSourceFallbacks } from '../lib/automation-source-fallbacks';
 import { parseImportRecoveryBatchId } from '../lib/import-recovery';
 import { discoveryMissingTopicNames } from '../lib/source-discovery-topics';
-import { automationBudgetItems } from '../lib/automation-budget-presentation';
+import { automationBudgetItems, formatBudgetMicrousd } from '../lib/automation-budget-presentation';
 import { discoveryRequestFailureMessage } from '../lib/source-discovery-request-failure';
 import controls from './admin-controls.module.css';
 import {
@@ -158,6 +158,21 @@ async function api<T>(body?: unknown, signal?: AbortSignal, id?: string): Promis
   return result;
 }
 const money = (microusd: number, precision = 4) => `$${(microusd / 1_000_000).toFixed(precision)}`;
+function insightFailureEstimateLabel(row: RunView) {
+  const estimate = row.insight_estimated_microusd;
+  if (typeof estimate === 'number' && Number.isSafeInteger(estimate) && estimate >= 0)
+    return `调用前预估 ${formatBudgetMicrousd(estimate)}`;
+  // The dashboard exposes the historical reservation only for confirmed adapter refusals.
+  const reserve = row.reserved_microusd;
+  if (
+    row.error_code === 'budget_exceeded' &&
+    typeof reserve === 'number' &&
+    Number.isSafeInteger(reserve) &&
+    reserve > 0
+  )
+    return `调用前预估高于 ${formatBudgetMicrousd(reserve)}`;
+  return '无预估记录';
+}
 function reserveCostNote(row: RunView, detail: AutomationRunView | null): string {
   if (row.snapshot.kind === 'topic_insight' && row.error_code === 'insight_cost_exceeds_ledger') {
     const sameLedger =
@@ -213,6 +228,7 @@ function RunCost({
     row.cost_source === 'estimate';
   return (
     <>
+      {row.snapshot.kind === 'topic_insight' && row.status === 'failed' ? '记账 ' : ''}
       {money(row.charged_microusd)}
       {stoppedBeforeCall ? (
         <small>调用前停止，未计费</small>
@@ -345,14 +361,18 @@ const insightFinishReasons = new Set([
 function BudgetDetails({
   snapshot,
   kind,
+  failed = false,
+  errorCode,
 }: {
   snapshot: unknown;
   kind: 'source_collection' | 'topic_insight';
+  failed?: boolean;
+  errorCode?: string | null;
 }) {
-  const items = automationBudgetItems(snapshot, kind);
-  if (!items.length) return null;
+  const items = automationBudgetItems(snapshot, kind, errorCode);
+  if (!items.length) return failed ? <p>此任务没有可显示的调用前费用估算。</p> : null;
   return (
-    <details>
+    <details open={failed}>
       <summary>查看{kind === 'topic_insight' ? '专题' : '采集'}预算详情</summary>
       <ul>
         {items.map((item) => (
@@ -408,7 +428,6 @@ function TopicResult({
           {finishReason ? <p>供应商结束标记：{finishReason}</p> : null}
         </div>
       ) : null}
-      <BudgetDetails snapshot={result.insightBudget} kind="topic_insight" />
       {result.report && typeof result.report === 'object' ? (
         <TopicReport result={result} topics={topics} insightLeafTopicIds={insightLeafTopicIds} />
       ) : (
@@ -889,6 +908,9 @@ function AutomationRunRow({
         </td>
         <td className={tables.cost}>
           <RunCost row={row} compact />
+          {row.snapshot.kind === 'topic_insight' && row.status === 'failed' ? (
+            <small>{insightFailureEstimateLabel(row)}</small>
+          ) : null}
         </td>
         <td className={styles.actionsCell}>
           <button
@@ -958,6 +980,11 @@ function AutomationRunRow({
               {legacyOutputBudgetFailure ? (
                 <p>
                   按模型输出容量估算的费用超过当时任务预留，付费调用前停止。旧记录未保存具体估算金额。
+                  {typeof detail.reserved_microusd === 'number' &&
+                  Number.isSafeInteger(detail.reserved_microusd) &&
+                  detail.reserved_microusd > 0
+                    ? `当时任务预留：${formatBudgetMicrousd(detail.reserved_microusd)}，估算金额高于此值。`
+                    : null}
                 </p>
               ) : errorMessage ? (
                 <p>{errorMessage}</p>
@@ -990,6 +1017,14 @@ function AutomationRunRow({
               {detail ? (
                 <>
                   <p>详情按需读取，不自动刷新，也不会调用 AI。</p>
+                  {detail.snapshot.kind === 'topic_insight' && !legacyOutputBudgetFailure ? (
+                    <BudgetDetails
+                      kind="topic_insight"
+                      snapshot={detail.result?.insightBudget}
+                      errorCode={detail.error_code}
+                      failed={detail.status === 'failed'}
+                    />
+                  ) : null}
                   {detail.result ? (
                     detail.snapshot.kind === 'topic_insight' ? (
                       <TopicResult

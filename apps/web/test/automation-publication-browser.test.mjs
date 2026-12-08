@@ -693,7 +693,7 @@ test(
         },
       );
       await t.test(
-        'topic budget details distinguish admission limits from legacy and pricing failures',
+        'failed topic rows show saved pre-call estimates and their details explain the shortfall',
         async () => {
           const f = await setup({ kind: 'topic_insight', legacy: false });
           const snapshot = {
@@ -705,7 +705,20 @@ test(
             dailyRemainingMicrousd: 1_500_000,
           };
           const cases = [
-            ['insight_batch_budget_exceeded', '超过单次预算上限', snapshot],
+            [
+              'insight_batch_budget_exceeded',
+              '超过单次预算上限',
+              {
+                ...snapshot,
+                calculation: {
+                  inputTokens: 25_000,
+                  outputTokens: 245_000,
+                  inputPriceMicrousdPerMillion: 4_000_000,
+                  outputPriceMicrousdPerMillion: 20_000_000,
+                  requestFeeMicrousd: 1,
+                },
+              },
+            ],
             [
               'insight_daily_budget_exceeded',
               '当日可用余额不足',
@@ -725,6 +738,7 @@ test(
               created_at: '2026-12-07T00:00:00Z',
               charged_microusd: 0,
               cost_source: 'estimate',
+              insight_estimated_microusd: budget?.estimatedMicrousd ?? null,
               result: null,
             };
             f.details.set(row.id, { ...row, result: budget ? { insightBudget: budget } : null });
@@ -735,6 +749,15 @@ test(
             const row = f.page
               .getByRole('row')
               .filter({ has: f.page.getByText(code, { exact: true }) });
+            const amount = budget ? `$${(budget.estimatedMicrousd / 1_000_000).toFixed(6)}` : null;
+            await expect(
+              row.getByText(amount ? `调用前预估 ${amount}` : '无预估记录', { exact: true }),
+            ).toBeVisible();
+            await expect(row).toContainText('$0.0000');
+            assert.ok(
+              !f.detailReads.includes(code),
+              'estimates must appear before reading any detail for this row',
+            );
             if (code === 'budget_exceeded') await expect(row).not.toContainText('调用前停止');
             else await expect(row).toContainText('调用前停止，未计费');
             await row.getByRole('button', { name: '查看失败详情' }).click();
@@ -742,13 +765,45 @@ test(
             await expect(detail).toContainText(explanation);
             const disclosure = detail.getByText('查看专题预算详情', { exact: true });
             if (budget) {
-              await disclosure.click();
-              await expect(detail).toContainText(
-                `本次专题预估：$${(budget.estimatedMicrousd / 1_000_000).toFixed(6)}`,
-              );
-              await expect(detail).toContainText('当时可用余额：$1.500000');
+              await expect(
+                detail.getByText(`本次专题预估：${amount}`, { exact: true }),
+              ).toBeVisible();
+              await expect(
+                detail.getByText('当时可用余额：$1.500000', { exact: true }),
+              ).toBeVisible();
+              if (code === 'insight_batch_budget_exceeded') {
+                await expect(
+                  detail.getByText('超出单次上限：$0.000001', { exact: true }),
+                ).toBeVisible();
+                await expect(
+                  detail.getByText('单次预算上限：$5.000000', { exact: true }),
+                ).toBeVisible();
+                await expect(
+                  detail.getByText('估算输入：25,000 tokens × $4.000000 / 百万 tokens', {
+                    exact: true,
+                  }),
+                ).toBeVisible();
+                await expect(
+                  detail.getByText('输出容量：245,000 tokens × $20.000000 / 百万 tokens', {
+                    exact: true,
+                  }),
+                ).toBeVisible();
+                await expect(
+                  detail.getByText('每次请求费用：$0.000001', { exact: true }),
+                ).toBeVisible();
+              } else {
+                await expect(
+                  detail.getByText('当日余额缺口：$0.000001', { exact: true }),
+                ).toBeVisible();
+                await expect(detail.getByText(/估算输入：|输出容量：|每次请求费用：/)).toHaveCount(
+                  0,
+                );
+              }
             } else {
               await expect(disclosure).toHaveCount(0);
+              await expect(
+                detail.getByText('此任务没有可显示的调用前费用估算。', { exact: true }),
+              ).toBeVisible();
             }
           }
           const historical = f.details.get('budget_exceeded');
@@ -757,8 +812,12 @@ test(
             exact: true,
           });
           const savedDiagnostic = { providerDiagnostic: { code: 'budget_exceeded' } };
-          async function refreshReceipt(result) {
-            f.details.set(historical.id, { ...historical, result });
+          async function refreshReceipt(result, reservedMicrousd) {
+            f.details.set(historical.id, {
+              ...historical,
+              reserved_microusd: reservedMicrousd,
+              result,
+            });
             await detail.getByRole('button', { name: '刷新详情', exact: true }).click();
           }
           await refreshReceipt(savedDiagnostic);
@@ -767,6 +826,15 @@ test(
           );
           await expect(detail).not.toContainText('此记录未区分');
           await expect(detail.getByText('查看专题预算详情', { exact: true })).toHaveCount(0);
+          await expect(detail.getByText(/当时任务预留：/)).toHaveCount(0);
+          await refreshReceipt(savedDiagnostic, 1_250_000);
+          await expect(
+            detail.getByText(/当时任务预留：\$1\.250000，估算金额高于此值/),
+          ).toBeVisible();
+          await expect(detail).toContainText('旧记录未保存具体估算金额');
+          await expect(detail.getByText(/(?:本次专题预估：|调用前预估 )\$1\.250000/)).toHaveCount(
+            0,
+          );
           for (const result of [
             { ...savedDiagnostic, insightBudget: snapshot },
             { providerDiagnostic: { code: 'insight_provider_failed' } },
@@ -775,6 +843,19 @@ test(
             await expect(detail).toContainText('此记录未区分');
             await expect(detail).not.toContainText('按模型输出容量估算的费用超过当时任务预留');
           }
+          Object.assign(
+            f.props.initial.runs.find((run) => run.id === historical.id),
+            {
+              reserved_microusd: 1_250_000,
+            },
+          );
+          await f.page.reload();
+          const legacyRow = f.page.getByRole('row').filter({
+            has: f.page.getByText('budget_exceeded', { exact: true }),
+          });
+          await expect(
+            legacyRow.getByText('调用前预估高于 $1.250000', { exact: true }),
+          ).toBeVisible();
           assert.deepEqual(f.posts, []);
           await f.close();
         },

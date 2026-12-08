@@ -86,3 +86,56 @@ test('topic budgets admit an explicitly measured zero estimate and require a com
     [],
   );
 });
+
+test('a topic budget refusal shows the shortfall against the limit that actually stopped the task', () => {
+  const overBoth = { ...snapshot, estimatedMicrousd: 5_000_001 };
+  assert.equal(
+    automationBudgetItems(overBoth, 'topic_insight', 'insight_batch_budget_exceeded').at(-1),
+    '超出单次上限：$0.000001',
+  );
+  assert.equal(
+    automationBudgetItems(snapshot, 'topic_insight', 'insight_daily_budget_exceeded').at(-1),
+    '当日余额缺口：$0.371000',
+  );
+  // A dated estimate may accompany unrelated errors after the paid request.
+  for (const [receipt, code] of [
+    [overBoth, 'insight_provider_timeout'],
+    [snapshot, 'budget_exceeded'],
+    [overBoth, 'insight_daily_budget_exceeded'],
+    [snapshot, 'insight_batch_budget_exceeded'],
+  ])
+    assert.doesNotMatch(automationBudgetItems(receipt, 'topic_insight', code).join(), /缺口|超出/);
+});
+
+test('the private topic estimate displays the recorded input, output capacity, rates and request fee', () => {
+  const calculation = {
+    inputTokens: 100_000,
+    outputTokens: 384_000,
+    inputPriceMicrousdPerMillion: 20_000,
+    outputPriceMicrousdPerMillion: 200_000,
+    requestFeeMicrousd: 1,
+  };
+  const receipt = { ...snapshot, estimatedMicrousd: 78_801, calculation };
+  assert.deepEqual(automationBudgetItems(receipt, 'topic_insight').slice(-3), [
+    '估算输入：100,000 tokens × $0.020000 / 百万 tokens',
+    '输出容量：384,000 tokens × $0.200000 / 百万 tokens',
+    '每次请求费用：$0.000001',
+  ]);
+  const totalOnly = automationBudgetItems({ ...receipt, calculation: null }, 'topic_insight');
+  for (const invalid of [{ ...calculation, outputTokens: 1 }, { inputTokens: 1 }, 'bad value'])
+    assert.deepEqual(
+      automationBudgetItems({ ...receipt, calculation: invalid }, 'topic_insight'),
+      totalOnly,
+    );
+  assert.equal(discoveryBudgetItems(receipt).length, 5);
+  const freeOutput = automationBudgetItems(
+    {
+      ...receipt,
+      estimatedMicrousd: 2_001,
+      calculation: { ...calculation, outputTokens: 0, outputPriceMicrousdPerMillion: 0 },
+    },
+    'topic_insight',
+  );
+  assert.ok(freeOutput.includes('输出费用：$0.000000（连接配置的输出单价为零）'));
+  assert.doesNotMatch(freeOutput.join(), /输出容量：0 tokens/);
+});
