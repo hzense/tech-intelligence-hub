@@ -343,7 +343,7 @@ async function claim(owner: string, id: string) {
     pool: automationPool,
     owner,
     id,
-    limits: automationLimits(pending.snapshot.kind),
+    limits: automationLimits(),
   });
   return run ? { id: run.id, kind: run.snapshot.kind, lease_token: run.lease_token, local } : null;
 }

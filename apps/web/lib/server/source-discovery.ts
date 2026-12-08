@@ -46,7 +46,7 @@ export async function discoverSources(owner: string, id: string): Promise<string
     missingTopics = unavailableDiscoveryTopics(selected, publishableTopics);
     if (missingTopics.length) throw new Error('discovery_topics_not_ready');
     const estimateMicrousd = discoveryEstimate(access);
-    const limits = automationLimits('source_collection');
+    const limits = automationLimits();
     const completion = await invokeSourceDiscovery({
       access,
       config,
@@ -74,8 +74,7 @@ export async function discoverSources(owner: string, id: string): Promise<string
       beforeCall: async (requestReceipt) => {
         try {
           // Reserve this model's estimate under the shared daily-budget lock,
-          // atomically with the one-way paid-call fence. A fixed insight reserve
-          // must not silently become a smaller collection budget.
+          // atomically with the one-way paid-call fence.
           budget = await store.beginSourceDiscovery({
             pool: automationPool,
             owner,

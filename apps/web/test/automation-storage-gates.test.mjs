@@ -36,7 +36,7 @@ async function fixture(path, mocks) {
 }
 const errorClass = `export class AutomationError extends Error {constructor(code='invalid_request'){super(code);this.code=code}}`;
 
-test('collection limits do not depend on the fixed insight reserve', async () => {
+test('collection and insight budgets use the batch and daily limits', async () => {
   const keys = ['BATCH_LIMIT', 'DAILY_LIMIT', 'RESERVE'].map(
     (key) => `HZENSE_AUTOMATION_${key}_MICROUSD`,
   );
@@ -50,21 +50,15 @@ test('collection limits do not depend on the fixed insight reserve', async () =>
     for (const value of [undefined, 'invalid', '1250000', '5000001']) {
       if (value === undefined) delete process.env[keys[2]];
       else process.env[keys[2]] = value;
-      assert.deepEqual(automationLimits('source_collection'), {
-        batch: 5000000,
-        daily: 10000000,
-        reserve: 0,
-      });
-      if (value === '1250000') assert.equal(automationLimits('topic_insight').reserve, 1250000);
-      else assert.throws(() => automationLimits('topic_insight'), /not_configured/);
+      assert.deepEqual(automationLimits(), { batch: 5000000, daily: 10000000 });
     }
     for (const value of ['0', '50000001', 'NaN']) {
       process.env[keys[0]] = value;
-      assert.throws(() => automationLimits('source_collection'), /not_configured/);
+      assert.throws(() => automationLimits(), /not_configured/);
     }
     process.env[keys[0]] = '5000000';
     process.env[keys[1]] = '4000000';
-    assert.throws(() => automationLimits('source_collection'), /not_configured/);
+    assert.throws(() => automationLimits(), /not_configured/);
   } finally {
     keys.forEach((key, index) => {
       if (saved[index] === undefined) delete process.env[key];
@@ -485,8 +479,8 @@ test('inactive configuration saves without execution budgets, while enable/trigg
     await mod.triggerAutomation('owner', {});
     assert.equal(f.starts, startsBeforeDynamic + 1);
     f.config = { ...config, kind: 'topic_insight', topicIds: ['topic-ai'] };
-    await assert.rejects(mod.triggerAutomation('owner', {}), /not_configured/);
-    assert.equal(f.starts, startsBeforeDynamic + 1);
+    await mod.triggerAutomation('owner', {});
+    assert.equal(f.starts, startsBeforeDynamic + 2);
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);

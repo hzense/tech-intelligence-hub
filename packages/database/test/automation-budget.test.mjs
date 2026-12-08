@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AutomationBudgetError,
   beginSourceDiscovery,
+  authorizeTopicInsightBudget,
   claimAutomationRun,
 } from '../src/automation-store.mjs';
 
@@ -57,13 +58,19 @@ describe('automation budget claim', () => {
     expect(queries.some((sql) => sql.includes('SELECT COALESCE(sum('))).toBe(false);
     expect(queries.some((sql) => sql.includes("phase='budget_exceeded'"))).toBe(false);
   });
-  it.each([
-    ['missing limits', undefined, 0, 'not_configured'],
-    ['daily limit exhausted', { batch: 100, daily: 100, reserve: 50 }, 75, 'budget_exceeded'],
-  ])('records %s as a final task result', async (_label, limits, used, errorCode) => {
-    const { id, queries, pool } = queuedRunHarness(used);
-    await expect(claimAutomationRun({ pool, owner, id, limits })).resolves.toBeNull();
-    expect(queries.some((sql) => sql.includes(`status='failed',phase='${errorCode}'`))).toBe(true);
+  it('defers report budget checks until its actual estimate is available', async () => {
+    const { id, queries, pool } = queuedRunHarness(100);
+    await expect(
+      claimAutomationRun({ pool, owner, id, limits: { batch: 100, daily: 100 } }),
+    ).resolves.toMatchObject({ status: 'running', reserved_microusd: 0 });
+    expect(queries.some((sql) => sql.includes('SELECT COALESCE(sum('))).toBe(false);
+  });
+  it('rejects missing report budget limits', async () => {
+    const { id, queries, pool } = queuedRunHarness(0);
+    await expect(claimAutomationRun({ pool, owner, id })).resolves.toBeNull();
+    expect(queries.some((sql) => sql.includes("status='failed',phase='not_configured'"))).toBe(
+      true,
+    );
     expect(queries).toContain('COMMIT');
     expect(queries.some((sql) => sql.includes("SET status='running'"))).toBe(false);
   });
@@ -102,6 +109,17 @@ function discoveryHarness({
     },
   };
 }
+
+it('can authorize a genuinely free report when the daily budget is exhausted', async () => {
+  const f = discoveryHarness({ used: 10000000 });
+  expect(await authorizeTopicInsightBudget({ ...f.input, estimateMicrousd: 0 })).toMatchObject({
+    estimatedMicrousd: 0,
+    dailyRemainingMicrousd: 0,
+  });
+  const update = f.calls.find(({ sql }) => sql.startsWith('UPDATE public.automation_runs'));
+  expect(update.sql).toContain("phase='generating_topic'");
+  expect(update.params[4]).toBe(0);
+});
 
 describe('dynamic discovery admission', () => {
   it('reserves the model estimate after the global and task locks using one UTC day', async () => {

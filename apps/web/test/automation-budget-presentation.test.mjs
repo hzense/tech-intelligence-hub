@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { discoveryBudgetItems } from '../lib/source-discovery-budget-presentation.ts';
+import { automationBudgetItems } from '../lib/automation-budget-presentation.ts';
+
+const discoveryBudgetItems = (value) => automationBudgetItems(value, 'source_collection');
 
 const snapshot = {
   version: 1,
@@ -69,4 +71,18 @@ test('budget rendering does not expose additional diagnostic fields or evaluate 
     },
   });
   assert.deepEqual(discoveryBudgetItems(receipt), []);
+});
+
+test('topic budgets admit an explicitly measured zero estimate and require a complete receipt', () => {
+  const zeroEstimate = { ...snapshot, estimatedMicrousd: 0 };
+  assert.deepEqual(automationBudgetItems(zeroEstimate, 'topic_insight'), [
+    '本次专题预估：$0.000000',
+    ...discoveryBudgetItems(snapshot).slice(1),
+  ]);
+  assert.deepEqual(automationBudgetItems(undefined, 'topic_insight'), []);
+  assert.deepEqual(automationBudgetItems({ ...zeroEstimate, version: 2 }, 'topic_insight'), []);
+  assert.deepEqual(
+    automationBudgetItems({ ...zeroEstimate, dailyUsedMicrousd: -1 }, 'topic_insight'),
+    [],
+  );
 });

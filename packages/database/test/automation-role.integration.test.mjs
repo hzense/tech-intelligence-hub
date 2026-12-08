@@ -14,6 +14,7 @@ import {
   enqueueAutomation,
   claimAutomationRun,
   beginSourceDiscovery,
+  authorizeTopicInsightBudget,
   beginTopicInsightExecution,
   freezeAutomationInputs,
   updateAutomationRun,
@@ -172,6 +173,25 @@ suite('automation role isolation and publication boundary', () => {
         ]);
       }
     }
+  }
+
+  async function prepareTopic(options) {
+    const run = await claimAutomationRun(options);
+    expect(run).toMatchObject({ status: 'running', reserved_microusd: 0 });
+    const attempt = { ...options, token: run.lease_token };
+    await freezeAutomationInputs({ ...attempt, snapshot: { inputs: [{ id: 'public-signal' }] } });
+    return attempt;
+  }
+
+  async function admitTopic(options) {
+    const attempt = await prepareTopic(options);
+    try {
+      await authorizeTopicInsightBudget({ ...attempt, estimateMicrousd: options.limits.reserve });
+    } catch (error) {
+      if (error instanceof AutomationBudgetError) return null;
+      throw error;
+    }
+    return readAutomationRun(attempt);
   }
 
   async function withTopicFixture(work) {
@@ -378,12 +398,17 @@ suite('automation role isolation and publication boundary', () => {
       const stored = (await readAutomationRun(attempt)).frozen_inputs.inputs;
       expect(stored).toEqual(inputs);
       expect(JSON.stringify(stored)).not.toBe(JSON.stringify(inputs));
+      const budget = await authorizeTopicInsightBudget({
+        ...attempt,
+        estimateMicrousd: 75000,
+        limits: { batch: 1000000, daily: 50000000 },
+      });
       const result = { kind: 'topic_insight', inputs, report: { title: 'JSONB roundtrip' } };
       const completed = await updateAutomationRun({
         ...attempt,
         phase: 'completed',
         status: 'completed',
-        result,
+        result: { ...result, insightBudget: budget },
         costMicrousd: 27000,
         costSource: 'provider',
       });
@@ -401,11 +426,45 @@ suite('automation role isolation and publication boundary', () => {
       expect((await visible()).rows).toEqual([]);
       await publishAutomationInsight({ ...attempt, confirm: true });
       expect((await visible()).rows).toEqual([{ id: attempt.id, result }]);
+      expect((await readAutomationRunDetail(attempt)).result).toEqual({
+        ...result,
+        insightBudget: budget,
+      });
+      await expect(readAutomationRunDetail({ ...attempt, owner: 'another-owner' })).rejects.toThrow(
+        'not_found',
+      );
       await publishAutomationInsight({ ...attempt, confirm: false });
       expect((await visible()).rows).toEqual([]);
     });
   });
 
+  it.each([
+    ['failed', 'insight_output_truncated'],
+    ['unknown', 'outcome_unknown'],
+  ])('keeps the approved budget in private detail after a %s report', async (status, errorCode) => {
+    await withTopicFixture(async (attempt) => {
+      await freezeAutomationInputs({ ...attempt, snapshot: { inputs: [{ id: 'public-signal' }] } });
+      const budget = await authorizeTopicInsightBudget({
+        ...attempt,
+        estimateMicrousd: 75000,
+        limits: { batch: 1000000, daily: 50000000 },
+      });
+      const result = { diagnostic: { errorCode } };
+      await updateAutomationRun({ ...attempt, phase: status, status, result, errorCode });
+      expect((await readAutomationRun(attempt)).result).toEqual(result);
+      expect((await readAutomationRunDetail(attempt)).result).toEqual({
+        ...result,
+        insightBudget: budget,
+      });
+      expect(
+        (
+          await readerRole.query('SELECT id FROM public.published_topic_insights WHERE id=$1', [
+            attempt.id,
+          ])
+        ).rows,
+      ).toEqual([]);
+    });
+  });
   it.each([
     ['id', { id: 'different-signal' }],
     ['version', { version: 4 }],
@@ -514,7 +573,7 @@ suite('automation role isolation and publication boundary', () => {
         )
       ).rows;
       const next = await queue();
-      const run = await claimAutomationRun({
+      const run = await admitTopic({
         pool,
         ...next,
         limits: { batch: 5000000, daily: 10000000, reserve: 5000000 },
@@ -524,7 +583,7 @@ suite('automation role isolation and publication boundary', () => {
       // not zero. The new running claim still consumes its complete reservation.
       const blocked = await queue();
       expect(
-        await claimAutomationRun({
+        await admitTopic({
           pool,
           ...blocked,
           limits: { batch: 4984749, daily: 10000000, reserve: 4984749 },
@@ -532,7 +591,8 @@ suite('automation role isolation and publication boundary', () => {
       ).toBeNull();
       expect(await readAutomationRun({ pool, ...blocked })).toMatchObject({
         status: 'failed',
-        phase: 'budget_exceeded',
+        phase: 'insight_failed',
+        error_code: 'insight_daily_budget_exceeded',
         reserved_microusd: 0,
       });
       expect(
@@ -605,7 +665,7 @@ suite('automation role isolation and publication boundary', () => {
         .rows[0];
       const next = await queue();
       expect(
-        await claimAutomationRun({
+        await admitTopic({
           pool,
           ...next,
           limits: { batch: 5000000, daily: 5015252, reserve: 5000000 },
@@ -613,7 +673,8 @@ suite('automation role isolation and publication boundary', () => {
       ).toBeNull();
       expect(await readAutomationRun({ pool, ...next })).toMatchObject({
         status: 'failed',
-        phase: 'budget_exceeded',
+        phase: 'insight_failed',
+        error_code: 'insight_daily_budget_exceeded',
         charged_microusd: 0,
         reserved_microusd: 0,
       });
@@ -629,7 +690,7 @@ suite('automation role isolation and publication boundary', () => {
         result: { discoveryCostSource: 'provider', discoveryCostMicrousd: 0 },
       });
       expect(
-        await claimAutomationRun({
+        await admitTopic({
           pool,
           ...(await queue()),
           limits: { batch: 5000000, daily: 5000000, reserve: 5000000 },
@@ -678,7 +739,7 @@ suite('automation role isolation and publication boundary', () => {
       expect(await claimAutomationRun({ pool, ...task, limits })).toBeNull();
       await expect(beginSourceDiscovery(attempt)).rejects.toThrow('stale_attempt');
       expect(await readAutomationRun({ pool, ...task })).toEqual(saved);
-      expect(await claimAutomationRun({ pool, ...(await queue()), limits })).toMatchObject({
+      expect(await admitTopic({ pool, ...(await queue()), limits })).toMatchObject({
         status: 'running',
         reserved_microusd: 5000000,
       });
@@ -725,10 +786,11 @@ suite('automation role isolation and publication boundary', () => {
         cost_source: source,
       });
       const next = await queue();
-      expect(await claimAutomationRun({ pool, ...next, limits })).toBeNull();
+      expect(await admitTopic({ pool, ...next, limits })).toBeNull();
       expect(await readAutomationRun({ pool, ...next })).toMatchObject({
         status: 'failed',
-        phase: 'budget_exceeded',
+        phase: 'insight_failed',
+        error_code: 'insight_daily_budget_exceeded',
         reserved_microusd: 0,
         charged_microusd: 0,
       });
@@ -745,14 +807,15 @@ suite('automation role isolation and publication boundary', () => {
         });
         const next = await queue();
         expect(
-          await claimAutomationRun({
+          await admitTopic({
             pool,
             ...next,
             limits: { batch: 5000000, daily: 10000000, reserve: 5000000 },
           }),
         ).toBeNull();
         expect(await readAutomationRun({ pool, ...next })).toMatchObject({
-          phase: 'budget_exceeded',
+          phase: 'insight_failed',
+          error_code: 'insight_daily_budget_exceeded',
         });
       });
     },
@@ -780,7 +843,7 @@ suite('automation role isolation and publication boundary', () => {
         ).toBe(true);
         const next = await queue();
         expect(
-          await claimAutomationRun({
+          await admitTopic({
             pool,
             ...next,
             limits: { batch: 5000000, daily: 5007903, reserve: 5000000 },
@@ -799,7 +862,7 @@ suite('automation role isolation and publication boundary', () => {
       }
     });
   });
-  it('serializes global claims after receipt settlement instead of overspending freed reservations', async () => {
+  it('serializes paid admissions after receipt settlement instead of overspending freed reservations', async () => {
     await withBudgetFixture(async ({ queue, record }) => {
       await record();
       const tasks = [await queue(), await queue()];
@@ -809,7 +872,7 @@ suite('automation role isolation and publication boundary', () => {
       try {
         const runs = await Promise.all(
           tasks.map((task, index) =>
-            claimAutomationRun({
+            admitTopic({
               pool: index === 0 ? pool : concurrentPool,
               ...task,
               limits: { batch: 5000000, daily: 10000000, reserve: 5000000 },
@@ -821,12 +884,73 @@ suite('automation role isolation and publication boundary', () => {
         const saved = [];
         for (const task of tasks) saved.push(await readAutomationRun({ pool, ...task }));
         expect(saved.map((run) => run.status).sort()).toEqual(['failed', 'running']);
-        expect(saved.find((run) => run.status === 'failed').phase).toBe('budget_exceeded');
+        expect(saved.find((run) => run.status === 'failed').error_code).toBe(
+          'insight_daily_budget_exceeded',
+        );
       } finally {
         await concurrentPool.end();
       }
     });
   });
+  it('reserves the report estimate once after freezing evidence and protects the paid phase', async () => {
+    await withBudgetFixture(async ({ queue }) => {
+      const limits = { batch: 50, daily: 100, reserve: 1 };
+      const task = await queue();
+      const run = await claimAutomationRun({ pool, ...task, limits });
+      const attempt = { pool, ...task, token: run.lease_token, limits, estimateMicrousd: 45 };
+      expect(run.reserved_microusd).toBe(0);
+      await expect(authorizeTopicInsightBudget(attempt)).rejects.toThrow('stale_attempt');
+      const snapshot = { inputs: [{ id: 'public-signal' }] };
+      await freezeAutomationInputs({ ...attempt, snapshot });
+      await owner.query('UPDATE public.automation_runs SET reserved_microusd=60 WHERE id=$1', [
+        task.id,
+      ]);
+      const budget = await authorizeTopicInsightBudget(attempt);
+      expect(budget).toMatchObject({ estimatedMicrousd: 45, dailyUsedMicrousd: 0 });
+      await expect(freezeAutomationInputs({ ...attempt, snapshot })).rejects.toThrow(
+        'stale_attempt',
+      );
+      await expect(authorizeTopicInsightBudget(attempt)).rejects.toThrow('stale_attempt');
+      expect(await readAutomationRun(attempt)).toMatchObject({
+        phase: 'generating_topic',
+        reserved_microusd: 45,
+        result: null,
+        frozen_inputs: { ...snapshot, insightBudget: budget },
+      });
+    });
+  });
+  it.each([
+    [6, 0, 'insight_batch_budget_exceeded'],
+    [3, 8, 'insight_daily_budget_exceeded'],
+  ])(
+    'persists a report refusal before any model charge (%s against %s used)',
+    async (estimateMicrousd, used, code) => {
+      await withBudgetFixture(async ({ queue, record }) => {
+        await record({ status: 'completed', charged: used });
+        const task = await queue();
+        const attempt = await prepareTopic({ pool, ...task, limits: { batch: 5, daily: 10 } });
+        await expect(
+          authorizeTopicInsightBudget({ ...attempt, estimateMicrousd }),
+        ).rejects.toMatchObject({
+          code,
+          budget: { estimatedMicrousd: estimateMicrousd, dailyRemainingMicrousd: 10 - used },
+        });
+        expect(await readAutomationRun(attempt)).toMatchObject({
+          phase: 'insight_failed',
+          status: 'failed',
+          error_code: code,
+          reserved_microusd: 0,
+          charged_microusd: 0,
+          cost_source: 'estimate',
+          lease_token: null,
+          result: { insightBudget: { estimatedMicrousd: estimateMicrousd } },
+        });
+        await expect(
+          authorizeTopicInsightBudget({ ...attempt, estimateMicrousd: 0 }),
+        ).rejects.toThrow('stale_attempt');
+      });
+    },
+  );
   it('admits discovery using its model estimate above the old fixed reservation', async () => {
     await withBudgetFixture(async ({ queue }) => {
       const task = await queue({ discovery: true });
@@ -1020,7 +1144,7 @@ suite('automation role isolation and publication boundary', () => {
       }
     });
   });
-  it('shares the same budget lock between insight claims and discovery admission', async () => {
+  it('shares the same budget lock between insight and discovery admission', async () => {
     await withBudgetFixture(async ({ queue }) => {
       const source = await queue({ discovery: true });
       const insight = await queue();
@@ -1036,7 +1160,7 @@ suite('automation role isolation and publication boundary', () => {
             estimateMicrousd: 3000000,
             limits,
           }),
-          claimAutomationRun({ pool: concurrentPool, ...insight, limits }),
+          admitTopic({ pool: concurrentPool, ...insight, limits }),
         ]);
         const admitted = result.filter((row) => row.status === 'fulfilled' && row.value !== null);
         expect(admitted).toHaveLength(1);
@@ -1546,8 +1670,13 @@ suite('automation role isolation and publication boundary', () => {
             consent: true,
           },
         });
-        // Run the real admission/budget query, rolling back only this synthetic
-        // probe's claim. No ledger rows belonging to another case are changed.
+        const probe = await prepareTopic({
+          pool,
+          owner: probeConfig.owner_id,
+          id: probeId,
+          limits: { batch: 1, daily: 50000000 },
+        });
+        // Run the real admission query but roll back the probe's reservation.
         const budgetUsage = async () => {
           let used;
           const probePool = {
@@ -1564,16 +1693,11 @@ suite('automation role isolation and publication boundary', () => {
               release() {},
             }),
           };
-          await claimAutomationRun({
-            pool: probePool,
-            owner: probeConfig.owner_id,
-            id: probeId,
-            limits: { batch: 1, daily: 50000000, reserve: 1 },
-          });
+          await authorizeTopicInsightBudget({ ...probe, pool: probePool, estimateMicrousd: 1 });
           expect(used).toBeTypeOf('number');
           expect(
             await readAutomationRun({ pool, owner: probeConfig.owner_id, id: probeId }),
-          ).toMatchObject({ status: 'queued', budget_day: null, reserved_microusd: 0 });
+          ).toMatchObject({ status: 'running', phase: 'analyzing', reserved_microusd: 0 });
           return used;
         };
         const originalBudget = await budgetUsage();

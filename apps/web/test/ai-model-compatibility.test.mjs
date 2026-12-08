@@ -104,111 +104,6 @@ test('known provider context and completion limits reject incompatible budgets',
   assert.deepEqual(options.reasoning, { exclude: true, enabled: false });
 });
 
-test('provider-default report budgets use the catalog capacity without requesting an output size', async () => {
-  const model = { id: 'report', supported_parameters: ['structured_outputs', 'response_format'] };
-  for (const [limits, expected] of [
-    [{ context_length: 128000, top_provider: { max_completion_tokens: 64000 } }, 128000],
-    [{ context_length: 32000, top_provider: { max_completion_tokens: 64000 } }, 32000],
-    [{ context_length: 32000, top_provider: { context_length: 0 } }, 32000],
-    [{ max_model_len: 32000, max_output_tokens: 16000 }, 16000],
-    [{ max_completion_tokens: 64000 }, 64000],
-  ]) {
-    let queries = 0;
-    const observed = [];
-    const options = await openRouterOptions(
-      url,
-      'report',
-      async () => {
-        queries++;
-        return Response.json({ data: [{ ...model, ...limits }] });
-      },
-      'structured',
-      {
-        inputTokens: 12000,
-        outputTokens: 'provider-default',
-        checkOutputBudget: (capacity) => observed.push(capacity),
-      },
-    );
-    assert.equal(queries, 1);
-    assert.deepEqual(observed, [expected]);
-    assert.deepEqual(options, {
-      provider: { require_parameters: true },
-      reasoning: { exclude: true },
-    });
-  }
-  await assert.rejects(
-    openRouterOptions(
-      url,
-      'report',
-      async () => Response.json({ data: [{ ...model, context_length: 100000 }] }),
-      'structured',
-      {
-        inputTokens: 2000,
-        outputTokens: 'provider-default',
-        checkOutputBudget() {
-          throw new Error('budget_exceeded');
-        },
-      },
-    ),
-    { message: 'budget_exceeded' },
-  );
-});
-
-test('report budgets refine a broad model window using all advertised endpoints', async () => {
-  const id = 'vendor/report-v1';
-  const invoke = async (window, endpoints, observed) => {
-    const calls = [];
-    try {
-      return await openRouterOptions(
-        url,
-        id,
-        async (target) => {
-          calls.push(target);
-          if (target === `${url}/models`)
-            return Response.json({
-              data: [{ id, context_length: window, supported_parameters: parameters }],
-            });
-          assert.equal(target, `${url}/models/${id}/endpoints`);
-          return Response.json({ data: { id, endpoints } });
-        },
-        'structured',
-        {
-          inputTokens: 2000,
-          outputTokens: 'provider-default',
-          checkOutputBudget(capacity) {
-            observed.push(capacity);
-            if (capacity > 65536) throw new Error('budget_exceeded');
-          },
-        },
-      );
-    } finally {
-      assert.equal(calls.length, 2);
-    }
-  };
-  const endpoints = [
-    { max_completion_tokens: 8192, context_length: 1_000_000 },
-    { max_completion_tokens: 65536, context_length: 32000 },
-    { max_completion_tokens: 64000 },
-  ];
-  for (const window of [null, 1_000_000]) {
-    const observed = [];
-    const options = await invoke(window, endpoints, observed);
-    assert.deepEqual(observed, window ? [window, 64000] : [64000]);
-    assert.deepEqual(options, {
-      provider: { require_parameters: true },
-      reasoning: { exclude: true },
-    });
-  }
-  for (const [window, entries, reason] of [
-    [1_000_000, [...endpoints, { max_completion_tokens: 100000 }], 'budget_exceeded'],
-    [1_000_000, [...endpoints, {}], 'budget_exceeded'],
-    [null, [...endpoints, {}], 'insight_model_capacity_unknown'],
-    [null, [], 'insight_model_capacity_unknown'],
-    [1_000_000, [{ ...endpoints[0], model_id: 'other/model' }], 'budget_exceeded'],
-  ])
-    await assert.rejects(invoke(window, entries, []), { message: reason });
-});
-
 test('other providers never receive OpenRouter metadata requests or options', async () => {
   assert.equal(
     await openRouterOptions(
@@ -248,4 +143,178 @@ test('portable schema removes provider-specific constraints without mutating bus
   visit(portable);
   assert.match(portable.properties.candidates.items.properties.summary.description, /500/);
   assert.equal(JSON.stringify(generationCandidateJsonSchema), before);
+});
+
+test('unlimited reports authorize one verified route quote and enforce its price on the wire', async () => {
+  const id = 'deepseek/deepseek-v4.1-flash';
+  const base = {
+    tag: 'alpha',
+    model_id: id,
+    context_length: 1_048_576,
+    max_completion_tokens: 393216,
+    supported_parameters: parameters,
+    pricing: {
+      prompt: '0.0000000498',
+      completion: '0.0000001992',
+      input_cache_read: '0.000000000996',
+    },
+  };
+  const calls = [];
+  const auth = [];
+  const endpoints = [
+    base,
+    { ...base, tag: 'alpha/region', pricing: { prompt: '-1', completion: '-1' } },
+    { ...base, tag: 'cheap', supported_parameters: ['max_tokens'] },
+    { ...base, tag: 'backup/fp8' },
+    { ...base, tag: 'baidu/fp8' },
+    { ...base, tag: 'premium', pricing: { prompt: '0.000003', completion: '0.00001' } },
+  ];
+  const invoke = async (rows, authorizeBudget) =>
+    openRouterOptions(
+      url,
+      id,
+      async (dest) => {
+        calls.push(dest);
+        if (dest.endsWith('/models'))
+          return Response.json({
+            data: [
+              {
+                id,
+                context_length: 1_048_576,
+                supported_parameters: parameters,
+                reasoning: { mandatory: false },
+              },
+            ],
+          });
+        assert.equal(dest, `${url}/models/${id}/endpoints`);
+        return Response.json({ data: { id, endpoints: rows } });
+      },
+      'structured',
+      { inputTokens: 9500, outputTokens: 'provider-default', authorizeBudget },
+    );
+  const options = await invoke(endpoints, async (...args) => {
+    auth.push(args);
+  });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(auth, [
+    [
+      393216,
+      { inputMicrousdPerMillion: 49_800, outputMicrousdPerMillion: 199_200, requestMicrousd: 0 },
+    ],
+  ]);
+  assert.deepEqual(options, {
+    provider: {
+      require_parameters: true,
+      only: ['backup/fp8', 'baidu/fp8'],
+      max_price: { prompt: 0.0498, completion: 0.1992, request: 0 },
+    },
+    reasoning: { exclude: true, enabled: false },
+  });
+  const parent = { ...base, tag: 'deepinfra/fp4', model_id: undefined, uptime_last_30m: null };
+  const tier = {
+    ...base,
+    tag: 'deepinfra/fp4/flex',
+    service_tier: 'flex',
+    max_completion_tokens: 500000,
+    pricing: {
+      prompt: '1e-7',
+      completion: '2e-7',
+      internal_reasoning: '3e-7',
+      input_audio_cache: '0.01',
+    },
+  };
+  const scoped = await invoke([parent, tier], async (capacity, price) => {
+    assert.equal(capacity, 500000);
+    assert.deepEqual(price, {
+      inputMicrousdPerMillion: 100000,
+      outputMicrousdPerMillion: 300000,
+      requestMicrousd: 0,
+    });
+  });
+  assert.deepEqual(scoped.provider, {
+    require_parameters: true,
+    only: ['deepinfra/fp4'],
+    max_price: { prompt: 0.1, completion: 0.3, request: 0 },
+  });
+  const denied = new Error('insight_daily_budget_exceeded');
+  let denials = 0;
+  await assert.rejects(
+    invoke(endpoints, async () => {
+      denials++;
+      throw denied;
+    }),
+    denied,
+  );
+  assert.equal(denials, 1);
+  for (const rows of [
+    [],
+    [{}, base],
+    [{ ...base, model_id: 'wrong' }],
+    [{ ...base, pricing: { prompt: '0' } }],
+    [{ ...base, pricing: { ...base.pricing, unrecognized_charge: '10' } }],
+    [{ ...base, pricing: { ...base.pricing, overrides: [{ completion: -1 }] } }],
+    [{ ...base, context_length: 1000 }],
+    [{ ...base, max_prompt_tokens: 1000 }],
+  ]) {
+    await assert.rejects(
+      invoke(rows, () => assert.fail('invalid quotes cannot reserve funds')),
+      { message: 'insight_model_pricing_unknown' },
+    );
+  }
+  const tiered = await invoke(
+    [
+      {
+        ...base,
+        pricing: {
+          prompt: '0.000001',
+          completion: '0.000002',
+          request: '0.0000021',
+          overrides: [
+            {
+              utc_start: 0,
+              utc_end: 600,
+              prompt: '0.000002',
+              input_cache_write_1h: '0.000003',
+              completion: '0.0000050000001',
+            },
+          ],
+        },
+      },
+    ],
+    async (capacity, rates) => {
+      assert.equal(capacity, 393216);
+      assert.deepEqual(rates, {
+        inputMicrousdPerMillion: 3_000_000,
+        outputMicrousdPerMillion: 5_000_001,
+        requestMicrousd: 3,
+      });
+    },
+  );
+  assert.deepEqual(tiered.provider.max_price, {
+    prompt: 3,
+    completion: 5.000001,
+    request: 0.000003,
+  });
+});
+
+test('other compatible gateways authorize the declared catalog capacity once with configured pricing', async () => {
+  const seen = [];
+  const options = await openRouterOptions(
+    'https://example.com/v1',
+    'some-model',
+    async () =>
+      Response.json({
+        data: [{ id: 'some-model', context_length: 128000, max_output_tokens: 32000 }],
+      }),
+    'structured',
+    {
+      inputTokens: 1500,
+      outputTokens: 'provider-default',
+      authorizeBudget: async (...args) => {
+        seen.push(args);
+      },
+    },
+  );
+  assert.equal(options, undefined);
+  assert.deepEqual(seen, [[32000]]);
 });

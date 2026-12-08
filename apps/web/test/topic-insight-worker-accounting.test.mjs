@@ -11,6 +11,7 @@ async function compile() {
     'node:fs/promises': `export async function readFile(){return JSON.stringify({owner:'owner',id:'run',env:{}})} export async function unlink(){}`,
     '../lib/server/automation-store-access': 'export const automationPool={};',
     '../../../packages/database/src/automation-store.mjs': `
+      export async function beginTopicInsightExecution(){const f=globalThis.${key};if(f.fenceError)throw Error(f.fenceError);}
       export async function readAutomationRun(){return {status:'running',snapshot:{kind:'topic_insight'},lease_token:'lease'}}
       export async function updateAutomationRun(args){const f=globalThis.${key};f.updates.push(args);if(args.status==='completed'&&f.commitError)throw Error(f.commitError);}`,
     '../lib/server/topic-insight-executor': `
@@ -99,6 +100,16 @@ test('cloud insight worker charges zero for explicit scope/evidence refusal and 
     assert.equal(f.updates[1].costMicrousd, 73);
     assert.deepEqual(f.updates[1].result.report, { title: 'report' });
     assert.equal(f.executions, 1);
+  }
+  const duplicate = await run({ fenceError: 'stale_attempt' });
+  assert.equal(duplicate.executions, 0);
+  assert.deepEqual(duplicate.updates, []);
+  for (const executionError of [
+    'stale_attempt',
+    'insight_batch_budget_exceeded',
+    'insight_daily_budget_exceeded',
+  ]) {
+    assert.deepEqual((await run({ executionError })).updates, []);
   }
   const unknown = await run({ executionError: 'database_unavailable' });
   assert.equal(unknown.updates[0].status, 'unknown');

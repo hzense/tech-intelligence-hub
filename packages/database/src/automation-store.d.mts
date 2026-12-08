@@ -13,7 +13,11 @@ export interface AutomationDiscoveryBudget {
 export class AutomationBudgetError extends AutomationError {
   budget: AutomationDiscoveryBudget;
   constructor(
-    code: 'discovery_batch_budget_exceeded' | 'discovery_daily_budget_exceeded',
+    code:
+      | 'discovery_batch_budget_exceeded'
+      | 'discovery_daily_budget_exceeded'
+      | 'insight_batch_budget_exceeded'
+      | 'insight_daily_budget_exceeded',
     budget: AutomationDiscoveryBudget,
   );
 }
@@ -56,7 +60,7 @@ export interface AutomationRun {
 export interface AutomationLimits {
   batch: number;
   daily: number;
-  reserve: number;
+  reserve?: number;
 }
 export type AutomationRunView = Pick<
   AutomationRun,
@@ -177,6 +181,14 @@ export function beginSourceDiscovery(input: {
   token: string;
   estimateMicrousd: number;
   requestReceipt?: { skillVersion: string; sites: string[] };
+  limits: Pick<AutomationLimits, 'batch' | 'daily'>;
+}): Promise<AutomationDiscoveryBudget>;
+export function authorizeTopicInsightBudget(input: {
+  pool: unknown;
+  owner: string;
+  id: string;
+  token: string;
+  estimateMicrousd: number;
   limits: Pick<AutomationLimits, 'batch' | 'daily'>;
 }): Promise<AutomationDiscoveryBudget>;
 export function beginTopicInsightExecution(input: {

@@ -174,10 +174,15 @@ describe('automation configuration deletion transaction contract', () => {
     expect(list.params).toEqual([owner]);
     await expect(readAutomationRunDetail({ pool, owner, id })).rejects.toThrow('not_found');
     const detail = calls.find(({ sql }) => sql.includes('FROM public.automation_runs WHERE id=$1'));
-    expect(detail.sql).toContain(',result FROM');
+    expect(detail.sql).toContain('ELSE result END AS result FROM');
+    expect(detail.sql).toContain(
+      "jsonb_build_object('insightBudget',frozen_inputs->'insightBudget')",
+    );
     expect(detail.sql).toContain('AND owner_id=$2');
     expect(detail.params).toEqual([id, owner]);
-    expect(detail.sql).not.toMatch(/frozen_inputs|lease_token|lease_until/);
+    expect(detail.sql.replaceAll("frozen_inputs->'insightBudget'", '')).not.toMatch(
+      /frozen_inputs|lease_token|lease_until/,
+    );
     expect(calls.some(({ sql }) => /^(UPDATE|INSERT|DELETE) /.test(sql))).toBe(false);
   });
 

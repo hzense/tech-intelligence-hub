@@ -69,6 +69,7 @@ export async function runLocalTopicInsightStep(owner: string, id: string, token:
     // Reconcile once, preserving the successful response and any known charge.
     const latest = await store.readAutomationRun({ pool: automationPool, owner, id });
     if (latest.status !== 'running' || latest.lease_token !== token) return latest.status;
+    if (!completion && error instanceof Error && error.message === 'stale_attempt') throw error;
     const provider = error instanceof TopicInsightProviderError ? error : null;
     const knownPreflight =
       !completion && error instanceof Error && preflightFailures.has(error.message);

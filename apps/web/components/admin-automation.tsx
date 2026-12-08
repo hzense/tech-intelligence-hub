@@ -24,7 +24,7 @@ import {
 import { readAutomationSourceFallbacks } from '../lib/automation-source-fallbacks';
 import { parseImportRecoveryBatchId } from '../lib/import-recovery';
 import { discoveryMissingTopicNames } from '../lib/source-discovery-topics';
-import { discoveryBudgetItems } from '../lib/source-discovery-budget-presentation';
+import { automationBudgetItems } from '../lib/automation-budget-presentation';
 import { discoveryRequestFailureMessage } from '../lib/source-discovery-request-failure';
 import controls from './admin-controls.module.css';
 import {
@@ -88,6 +88,8 @@ const errors: Record<string, string> = {
     '本次采集预估费用超过单次预算上限，已在调用 AI 前停止；请查看预算详情。',
   discovery_daily_budget_exceeded:
     '当日可用余额不足以预留本次采集费用，已在调用 AI 前停止；请查看预算详情。',
+  insight_batch_budget_exceeded: '本次专题报告预估费用超过单次预算上限，已在调用 AI 前停止。',
+  insight_daily_budget_exceeded: '当日可用余额不足以预留本次专题报告费用，已在调用 AI 前停止。',
   profile_not_ready: '所选模型配置未就绪。',
   source_url_invalid: '来源链接格式或地址不符合导入规则。',
   discovery_input_too_large: '本次检索范围或排除提示过长，未调用 AI；请缩小关键词范围后重试。',
@@ -116,13 +118,15 @@ const errors: Record<string, string> = {
   insight_input_too_large: '专题证据超出模型输入上限，未调用 AI；请减少所选专题后重试。',
   insight_model_capacity_unknown:
     '无法取得模型容量来核对单次预算，任务已在生成前停止。请选择提供容量信息的模型连接。使用其他兼容端点时，管理员也可按供应商规格登记该模型的输出容量。',
+  insight_model_pricing_unknown:
+    '无法核实支持结构化输出的模型端点报价，已在调用 AI 前停止。请检查所选模型的可用端点和价格。',
   invalid_insight_configuration: '专题分析配置无效。请核对模型连接、修订和手动登记的容量。',
   insight_cost_exceeds_ledger:
     '本次费用超出账本可记录的金额范围，账本暂时保留原预留金额。请核对供应商账单。',
   insight_provider_failed:
     '专题模型准备、调用或报告校验未完成；费用及依据以本行显示为准，请核对原任务，不要直接重试。',
   insight_output_truncated:
-    '专题报告输出被截断，未保存完整报告。请核对本次费用。再次生成时，可减少所选专题或选择支持更长输出的模型。',
+    '专题报告输出被截断，供应商已返回长度限制标记，未保存完整报告。请核对本次费用。再次生成时，可减少所选专题或选择支持更长输出的模型。',
   insight_structured_output_invalid:
     '专题模型返回的内容不符合报告结构要求；请核对原任务与费用，系统不会自动重试。',
   invalid_insight_citation:
@@ -191,7 +195,9 @@ function RunCost({
       [
         'insight_model_capacity_unknown',
         'invalid_insight_configuration',
-        'budget_exceeded',
+        'insight_batch_budget_exceeded',
+        'insight_daily_budget_exceeded',
+        'insight_model_pricing_unknown',
       ].includes(row.error_code ?? '')) ||
       (row.snapshot.kind === 'source_collection' &&
         row.phase === 'discovery_failed' &&
@@ -336,6 +342,28 @@ const insightFinishReasons = new Set([
   'error',
   'other',
 ]);
+function BudgetDetails({
+  snapshot,
+  kind,
+}: {
+  snapshot: unknown;
+  kind: 'source_collection' | 'topic_insight';
+}) {
+  const items = automationBudgetItems(snapshot, kind);
+  if (!items.length) return null;
+  return (
+    <details>
+      <summary>查看{kind === 'topic_insight' ? '专题' : '采集'}预算详情</summary>
+      <ul>
+        {items.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+      <p>金额取自任务检查时的 UTC 日预算快照，不代表当前余额。实际费用请核对供应商回执。</p>
+    </details>
+  );
+}
+
 function TopicResult({
   result,
   topics,
@@ -380,6 +408,7 @@ function TopicResult({
           {finishReason ? <p>供应商结束标记：{finishReason}</p> : null}
         </div>
       ) : null}
+      <BudgetDetails snapshot={result.insightBudget} kind="topic_insight" />
       {result.report && typeof result.report === 'object' ? (
         <TopicReport result={result} topics={topics} insightLeafTopicIds={insightLeafTopicIds} />
       ) : (
@@ -422,7 +451,6 @@ function SourceResult({
   const request = result.discoveryRequest as
     { skillVersion?: string; sites?: unknown[] } | undefined;
   const missingTopics = discoveryMissingTopicNames(result.discoveryMissingTopics);
-  const budget = discoveryBudgetItems(result.discoveryBudget);
   const requestFailure = discoveryRequestFailureMessage(result.discoveryRejection);
   const validation = discoveryValidationItems(discovery?.validation);
   const missingRejectionReasons =
@@ -445,16 +473,8 @@ function SourceResult({
   return (
     <div className={styles.report}>
       {!summaryOnly && requestFailure ? <p>{requestFailure}</p> : null}
-      {!summaryOnly && budget.length ? (
-        <details>
-          <summary>查看采集预算详情</summary>
-          <ul>
-            {budget.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-          <p>以上为检查时的 UTC 日预算快照；预估与占用不是供应商账单，也不代表当前余额。</p>
-        </details>
+      {!summaryOnly ? (
+        <BudgetDetails snapshot={result.discoveryBudget} kind="source_collection" />
       ) : null}
       {!summaryOnly && missingTopics.length ? (
         <p>尚未启用的领域：{missingTopics.join('、')}。本次未调用 AI，采集范围没有缩小。</p>
@@ -814,6 +834,20 @@ function AutomationRunRow({
       }
     }
   }
+  const diagnostic = detail?.result?.providerDiagnostic;
+  // The old executor's minimum-cost check ran outside the provider adapter.
+  // Only the adapter's own refusal confirms that the output capacity exceeded the reservation.
+  const legacyOutputBudgetFailure =
+    row.snapshot.kind === 'topic_insight' &&
+    row.error_code === 'budget_exceeded' &&
+    detail?.error_code === row.error_code &&
+    detail.status === row.status &&
+    detail.result &&
+    !Object.hasOwn(detail.result, 'insightBudget') &&
+    diagnostic !== null &&
+    typeof diagnostic === 'object' &&
+    'code' in diagnostic &&
+    diagnostic.code === 'budget_exceeded';
   const errorMessage = row.error_code
     ? ((row.error_code === 'provider_rejected'
         ? discoveryRequestFailureMessage(row.result?.discoveryRejection)
@@ -921,7 +955,13 @@ function AutomationRunRow({
               {row.snapshot.kind === 'source_collection' ? (
                 <p>任务快照：{publicationLabel(row.snapshot)}</p>
               ) : null}
-              {errorMessage ? <p>{errorMessage}</p> : null}
+              {legacyOutputBudgetFailure ? (
+                <p>
+                  按模型输出容量估算的费用超过当时任务预留，付费调用前停止。旧记录未保存具体估算金额。
+                </p>
+              ) : errorMessage ? (
+                <p>{errorMessage}</p>
+              ) : null}
               {row.snapshot.kind === 'topic_insight' &&
               row.status === 'completed' &&
               row.publication_status !== 'published' &&

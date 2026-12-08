@@ -65,7 +65,7 @@ export function automationExecutionReadiness(kind: AutomationConfig['kind']) {
   const checks = [
     check('storage', automationStorageConfigured),
     check('execution', automationConfigured),
-    check('budget', () => automationLimits(kind)),
+    check('budget', () => automationLimits()),
     ...(kind === 'source_collection'
       ? [check('import', importsConfigured), check('generation', generationConfigured)]
       : []),

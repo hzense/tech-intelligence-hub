@@ -3,19 +3,25 @@ import { aiStageAccess } from './admin-ai';
 import { assertTrackedInsightTopics } from './insight-topics';
 import { readAiBackendConfiguration } from '../admin-ai-core';
 import { readTaskPublicSignals } from './task-public-signals';
-import { insightInput, selectInsightSignals, type TopicInsightResult } from '../topic-insight-core';
-import { insightRules, invokeTopicInsight } from '../topic-insight-provider';
+import {
+  insightInput,
+  insightReportSchema,
+  selectInsightSignals,
+  type TopicInsightResult,
+} from '../topic-insight-core';
+import { insightSystemPrompt, invokeTopicInsight } from '../topic-insight-provider';
 import { estimateGenerationTokens } from '../../../../packages/ingestion/src/signal-generation-contract.mjs';
 import { generationCost } from '../signal-generation-core';
 import { readInsightModelCapacity } from '../topic-insight-capacity';
-import { freezeAutomationInputs } from './automation-store-access';
+import { authorizeTopicInsightBudget } from '../../../../packages/database/src/automation-store.mjs';
+import { automationLimits } from './automation-limits';
+import { automationPool, freezeAutomationInputs } from './automation-store-access';
 
 interface InsightRun {
   id: string;
   owner_id: string;
   created_at: string | Date;
   lease_token: string | null;
-  reserved_microusd: number;
   config_snapshot: { topicIds: string[]; profileId: string | null; profileRevision: number | null };
 }
 /** Invoked only by the claimed automation worker; no HTTP or page may invoke AI directly. */
@@ -60,22 +66,15 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
       sources: s.public_sources ?? [],
     })),
   });
-  const inputTokens =
-    estimateGenerationTokens(prompt) + estimateGenerationTokens(insightRules + stage.prompt) + 2048;
+  const framing = insightSystemPrompt(stage.prompt) + JSON.stringify(insightReportSchema);
+  const inputTokens = estimateGenerationTokens(prompt) + estimateGenerationTokens(framing) + 2048;
+  // Tokenizers differ by provider. Budget the serialized text by UTF-8 bytes
+  // plus message overhead; keep the normal token estimate for context selection.
+  const budgetInputTokens = Math.max(
+    inputTokens,
+    Buffer.byteLength(prompt) + Buffer.byteLength(framing) + 2048,
+  );
   if (inputTokens > 100000) throw new Error('insight_input_too_large');
-  // Every connection must cover the input and at least one output token.
-  // For a priced output the provider adapter must also verify a catalog
-  // capacity before submitting the request. Neither check caps generation.
-  function checkOutputBudget(outputTokens: number) {
-    if (
-      !Number.isSafeInteger(run.reserved_microusd) ||
-      run.reserved_microusd <= 0 ||
-      generationCost(inputTokens, outputTokens, access.connection.settings) > run.reserved_microusd
-    ) {
-      throw new Error('budget_exceeded');
-    }
-  }
-  checkOutputBudget(1);
   if (!access.apiKey) throw new Error('connection_unavailable');
   if (!run.lease_token) throw new Error('stale_attempt');
   const frozenInputs = input.signals.map(insightInput);
@@ -85,6 +84,11 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     windowEnd: input.windowEnd,
     topicIds: config.topicIds,
   });
+  const limits = automationLimits();
+  const token = run.lease_token;
+  let prices = access.connection.settings;
+  let requestFee = 0;
+  let reserved = 0;
   const generated = await invokeTopicInsight({
     connection: access.connection,
     stage,
@@ -92,7 +96,26 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     allowedHosts: readAiBackendConfiguration(process.env).allowedHosts,
     prompt,
     inputTokens,
-    checkOutputBudget,
+    async authorizeBudget(outputTokens, quote) {
+      if (quote) {
+        prices = {
+          ...prices,
+          input_price_microusd_per_million: quote.inputMicrousdPerMillion,
+          output_price_microusd_per_million: quote.outputMicrousdPerMillion,
+        };
+        requestFee = quote.requestMicrousd ?? 0;
+      }
+      const estimateMicrousd = generationCost(budgetInputTokens, outputTokens, prices) + requestFee;
+      const decision = await authorizeTopicInsightBudget({
+        pool: automationPool,
+        owner,
+        id: run.id,
+        token,
+        estimateMicrousd,
+        limits,
+      });
+      reserved = decision.estimatedMicrousd;
+    },
     ...(declaredMaxOutputTokens !== undefined ? { declaredMaxOutputTokens } : {}),
     inputIds: input.signals.map((s) => s.id),
   });
@@ -124,11 +147,8 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     if (generated.inputTokens != null && generated.outputTokens != null)
       return {
         result,
-        costMicrousd: generationCost(
-          generated.inputTokens,
-          generated.outputTokens,
-          access.connection.settings,
-        ),
+        costMicrousd:
+          generationCost(generated.inputTokens, generated.outputTokens, prices) + requestFee,
         costSource: 'estimate' as const,
       };
   } catch {
@@ -138,7 +158,7 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
   }
   return {
     result,
-    costMicrousd: run.reserved_microusd,
+    costMicrousd: reserved,
     costSource: 'reserve' as const,
   };
 }

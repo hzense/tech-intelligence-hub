@@ -1,5 +1,8 @@
 /** Render only a complete, internally consistent budget snapshot from task details. */
-export function discoveryBudgetItems(value: unknown): string[] {
+export function automationBudgetItems(
+  value: unknown,
+  kind: 'source_collection' | 'topic_insight',
+): string[] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
   const field = (key: string): unknown => Object.getOwnPropertyDescriptor(value, key)?.value;
   if (field('version') !== 1) return [];
@@ -26,7 +29,7 @@ export function discoveryBudgetItems(value: unknown): string[] {
     number,
   ];
   if (
-    estimated < 1 ||
+    (kind === 'source_collection' && estimated === 0) ||
     batch < 1 ||
     batch > daily ||
     daily > 50_000_000 ||
@@ -35,7 +38,7 @@ export function discoveryBudgetItems(value: unknown): string[] {
     return [];
   const money = (microusd: number) => `$${(microusd / 1_000_000).toFixed(6)}`;
   return [
-    `本次采集预估：${money(estimated)}`,
+    `本次${kind === 'topic_insight' ? '专题' : '采集'}预估：${money(estimated)}`,
     `单次预算上限：${money(batch)}`,
     `当日预算上限：${money(daily)}`,
     `当时已记账或占用：${money(used)}`,
