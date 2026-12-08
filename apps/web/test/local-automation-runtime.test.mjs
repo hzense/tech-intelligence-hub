@@ -354,6 +354,20 @@ test('cloud insight Sandbox admits the same tracked topics as the site in each s
     assert.deepEqual(trackedTopicIds(topics, await readTaskPublicSignals()), site);
     assert.equal(process.env.HZENSE_UNIFIED_SIGNAL_ENABLED, flag);
   }
+  const capacity = JSON.stringify([
+    {
+      connectionId: '33333333-3333-4333-8333-333333333333',
+      connectionRevision: 1,
+      modelId: 'vendor/model',
+      maxOutputTokens: 65536,
+    },
+  ]);
+  process.env = {
+    HZENSE_SIGNAL_READ_MODE: 'database',
+    HZENSE_INSIGHT_MODEL_CAPACITIES: capacity,
+  };
+  await startTopicInsightSandbox(owner, runId);
+  assert.equal(state.task.env.HZENSE_INSIGHT_MODEL_CAPACITIES, capacity);
 });
 
 test('local scheduling uses the complete isolation contract and an explicit opt-in', () => {

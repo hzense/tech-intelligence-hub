@@ -115,7 +115,8 @@ const errors: Record<string, string> = {
     '近 30 天内符合范围的公开信号不足 2 条，或部分所选专题缺少对应证据。本次检查未调用 AI。',
   insight_input_too_large: '专题证据超出模型输入上限，未调用 AI；请减少所选专题后重试。',
   insight_model_capacity_unknown:
-    '供应商未提供模型容量，按当前费率无法核对单次预算。任务已在生成前停止，请选择提供容量信息的模型连接。',
+    '无法取得模型容量来核对单次预算，任务已在生成前停止。请选择提供容量信息的模型连接。使用其他兼容端点时，管理员也可按供应商规格登记该模型的输出容量。',
+  invalid_insight_configuration: '专题分析配置无效。请核对模型连接、修订和手动登记的容量。',
   insight_cost_exceeds_ledger:
     '本次费用超出账本可记录的金额范围，账本暂时保留原预留金额。请核对供应商账单。',
   insight_provider_failed:
@@ -153,25 +154,45 @@ async function api<T>(body?: unknown, signal?: AbortSignal, id?: string): Promis
   return result;
 }
 const money = (microusd: number, precision = 4) => `$${(microusd / 1_000_000).toFixed(precision)}`;
-function reserveCostNote(row: RunView): string {
-  if (row.snapshot.kind === 'topic_insight') {
-    const receipt = row.result?.providerCostMicrousd;
+function reserveCostNote(row: RunView, detail: AutomationRunView | null): string {
+  if (row.snapshot.kind === 'topic_insight' && row.error_code === 'insight_cost_exceeds_ledger') {
+    const sameLedger =
+      detail?.id === row.id &&
+      detail.status === row.status &&
+      detail.phase === row.phase &&
+      detail.error_code === row.error_code &&
+      detail.cost_source === row.cost_source &&
+      detail.charged_microusd === row.charged_microusd;
+    const saved = sameLedger ? detail.result : null;
+    const receipt = row.result?.providerCostMicrousd ?? saved?.providerCostMicrousd;
     if (typeof receipt === 'number' && Number.isSafeInteger(receipt) && receipt >= 0)
       return `供应商回执金额 ${money(receipt, 6)}`;
-    const estimate = row.result?.estimatedCostMicrousd;
+    const estimate = row.result?.estimatedCostMicrousd ?? saved?.estimatedCostMicrousd;
     if (typeof estimate === 'number' && Number.isSafeInteger(estimate) && estimate >= 0)
       return `按用量估算 ${money(estimate, 6)}`;
-    if (row.error_code === 'insight_cost_exceeds_ledger') return '费用明细待核对';
+    return '费用明细待核对';
   }
   return '实际费用未知，尚无供应商费用回执';
 }
-function RunCost({ row, compact = false }: { row: RunView; compact?: boolean }) {
+function RunCost({
+  row,
+  compact = false,
+  detail = null,
+}: {
+  row: RunView;
+  compact?: boolean;
+  detail?: AutomationRunView | null;
+}) {
   const stoppedBeforeCall =
     row.status === 'failed' &&
     row.charged_microusd === 0 &&
     row.cost_source === 'estimate' &&
     ((row.snapshot.kind === 'topic_insight' &&
-      row.error_code === 'insight_model_capacity_unknown') ||
+      [
+        'insight_model_capacity_unknown',
+        'invalid_insight_configuration',
+        'budget_exceeded',
+      ].includes(row.error_code ?? '')) ||
       (row.snapshot.kind === 'source_collection' &&
         row.phase === 'discovery_failed' &&
         ['discovery_batch_budget_exceeded', 'discovery_daily_budget_exceeded'].includes(
@@ -194,7 +215,7 @@ function RunCost({ row, compact = false }: { row: RunView; compact?: boolean }) 
       ) : row.cost_source === 'reserve' ? (
         <>
           <small>预算暂占用</small>
-          {!compact ? <small>{reserveCostNote(row)}</small> : null}
+          {!compact ? <small>{reserveCostNote(row, detail)}</small> : null}
         </>
       ) : (
         <small>
@@ -894,7 +915,7 @@ function AutomationRunRow({
                   阶段：{row.phase}
                 </p>
                 <p>
-                  <RunCost row={detail ?? row} />
+                  <RunCost row={row} detail={detail} />
                 </p>
               </div>
               {row.snapshot.kind === 'source_collection' ? (

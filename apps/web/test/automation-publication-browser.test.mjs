@@ -675,6 +675,13 @@ test(
             await expect(detail).toContainText('超出账本可记录的金额范围');
             await expect(detail).not.toContainText('尚无供应商费用回执');
           }
+          // A list refresh can supersede an already expanded receipt.
+          f.props.initial.runs[0].charged_microusd = 2_500_000;
+          await f.page.getByRole('button', { name: '刷新列表', exact: true }).click();
+          const revised = f.page.getByRole('region', { name: '费用核对 0任务详情' });
+          await expect(revised).toContainText('$2.5000');
+          await expect(revised).toContainText('费用明细待核对');
+          await expect(revised).not.toContainText(stored[0].expected);
           const capacity = f.page.getByRole('row').filter({ hasText: '容量检查' });
           await expect(capacity).toContainText('调用前停止，未计费');
           await capacity.getByRole('button', { name: '查看失败详情' }).click();

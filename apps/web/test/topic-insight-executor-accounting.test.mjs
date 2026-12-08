@@ -30,7 +30,7 @@ async function compile({ realTopics = false } = {}) {
       export function selectInsightSignals(signals,ids,end){const f=globalThis.${key};f.selectionSignals=signals;return f.useRealSelection?f.selectInsightSignals(signals,ids,end):{signals:f.signals,windowStart:'2026-10-01',windowEnd:'2026-10-29'};}`,
     '../topic-insight-provider': `export {TopicInsightProviderError} from ${JSON.stringify(provider)};
       export const insightRules='synthetic rules';
-      export async function invokeTopicInsight(){const f=globalThis.${key};f.calls++;return f.generated;}`,
+      export async function invokeTopicInsight(input){const f=globalThis.${key};f.calls++;f.providerInput=input;return f.generated;}`,
     '../../../../packages/ingestion/src/signal-generation-contract.mjs':
       'export const estimateGenerationTokens=()=>100;',
     '../signal-generation-core': `export const generationCost=(...args)=>globalThis.${key}.generationCost(...args);`,
@@ -111,8 +111,13 @@ function fixture(generated) {
       { id: 'b', topics: ['topic-ai'] },
     ],
     access: {
-      profile: { stages: { analyze: { max_output_tokens: 512, prompt: '' } } },
+      profile: {
+        stages: { analyze: { model_id: 'vendor/model', max_output_tokens: 512, prompt: '' } },
+      },
       connection: {
+        id: '33333333-3333-4333-8333-333333333333',
+        revision: 1,
+        base_url: 'https://api.example.com/v1',
         settings: {
           input_price_microusd_per_million: 1000000,
           output_price_microusd_per_million: 2000000,
@@ -259,6 +264,48 @@ test('topic accounting keeps provider receipts and reserves every ambiguous post
   assert.deepEqual(overflow.run.result.report, overflow.generated.report);
 });
 
+test('executor forwards only a matching non-router capacity and rejects malformed declarations before AI', async (t) => {
+  const previousEnabled = process.env.HZENSE_AUTOMATION_ENABLED;
+  const previousCapacities = process.env.HZENSE_INSIGHT_MODEL_CAPACITIES;
+  process.env.HZENSE_AUTOMATION_ENABLED = '1';
+  t.after(() => {
+    if (previousEnabled === undefined) delete process.env.HZENSE_AUTOMATION_ENABLED;
+    else process.env.HZENSE_AUTOMATION_ENABLED = previousEnabled;
+    if (previousCapacities === undefined) delete process.env.HZENSE_INSIGHT_MODEL_CAPACITIES;
+    else process.env.HZENSE_INSIGHT_MODEL_CAPACITIES = previousCapacities;
+    delete globalThis[key];
+  });
+  const mod = await compile();
+  const declaration = {
+    connectionId: '33333333-3333-4333-8333-333333333333',
+    connectionRevision: 1,
+    modelId: 'vendor/model',
+    maxOutputTokens: 65536,
+  };
+  process.env.HZENSE_INSIGHT_MODEL_CAPACITIES = JSON.stringify([declaration]);
+  let f = fixture({});
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
+  assert.equal(f.providerInput.declaredMaxOutputTokens, 65536);
+  f = fixture({});
+  f.access.connection.revision = 2;
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
+  assert.equal(f.providerInput.declaredMaxOutputTokens, undefined);
+  f = fixture({});
+  f.access.profile.stages.analyze.model_id = 'vendor/other';
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
+  assert.equal(f.providerInput.declaredMaxOutputTokens, undefined);
+  process.env.HZENSE_INSIGHT_MODEL_CAPACITIES = '{';
+  f = fixture({});
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'failed');
+  assert.equal(f.calls, 0);
+  assert.equal(f.update.errorCode, 'invalid_insight_configuration');
+  assert.equal(f.run.charged_microusd, 0);
+  f = fixture({});
+  f.access.connection.base_url = 'https://openrouter.ai/api/v1';
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
+  assert.equal(f.providerInput.declaredMaxOutputTokens, undefined);
+});
+
 test('report requests leave completion length to the provider with existing analyze profiles', async () => {
   const { createInsightInvoker } = await compile();
   const report = {
@@ -276,6 +323,7 @@ test('report requests leave completion length to the provider with existing anal
   for (const host of ['openrouter.ai', 'api.example.com']) {
     const calls = [];
     let advertisedCapacity = 128000;
+    let forbidCatalog = false;
     let endpoints = [];
     const invoke = createInsightInvoker({
       resolve: async () => [{ address: '93.184.216.34', family: 4 }],
@@ -285,7 +333,8 @@ test('report requests leave completion length to the provider with existing anal
           assert.equal(url.href, 'https://openrouter.ai/v1/models/vendor/model/endpoints');
           return Response.json({ data: { id: 'vendor/model', endpoints } });
         }
-        if (method === 'GET')
+        if (method === 'GET') {
+          if (forbidCatalog) assert.fail('a matching server capacity must skip /models');
           return Response.json({
             data: [
               {
@@ -295,6 +344,7 @@ test('report requests leave completion length to the provider with existing anal
               },
             ],
           });
+        }
         const request = JSON.parse(body);
         assert.equal(Object.hasOwn(request, 'max_tokens'), false);
         assert.equal(Object.hasOwn(request, 'max_completion_tokens'), false);
@@ -341,6 +391,32 @@ test('report requests leave completion length to the provider with existing anal
     assert.deepEqual(calls, ['GET', 'POST']);
     assert.deepEqual(result.report, report);
     assert.equal(result.outputTokens, completionTokens);
+    if (host === 'api.example.com') {
+      calls.length = 0;
+      forbidCatalog = true;
+      const bounded = await invoke({
+        ...input,
+        declaredMaxOutputTokens: 65536,
+        checkOutputBudget(capacity) {
+          assert.equal(capacity, 65536);
+        },
+      });
+      assert.deepEqual(bounded.report, report);
+      assert.deepEqual(calls, ['POST']);
+      calls.length = 0;
+      await assert.rejects(
+        invoke({
+          ...input,
+          declaredMaxOutputTokens: 65536,
+          checkOutputBudget() {
+            throw new Error('budget_exceeded');
+          },
+        }),
+        (error) => error.requestSent === false && error.diagnostic.code === 'budget_exceeded',
+      );
+      assert.deepEqual(calls, []);
+      forbidCatalog = false;
+    }
     calls.length = 0;
     await assert.rejects(
       invoke({

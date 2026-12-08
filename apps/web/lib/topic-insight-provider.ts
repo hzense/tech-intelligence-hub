@@ -36,8 +36,10 @@ export interface InsightProviderInput {
   inputIds: string[];
   inputTokens: number;
   checkOutputBudget: (outputTokens: number) => void;
+  declaredMaxOutputTokens?: number;
 }
 const insightFailureCodes = [
+  'invalid_insight_configuration',
   'budget_exceeded',
   'insight_model_capacity_unknown',
   'insight_output_truncated',
@@ -139,19 +141,33 @@ export function createInsightInvoker(
           return response;
         },
       });
-      const options = await openRouterOptions(
-        input.connection.base_url,
-        input.stage.model_id,
-        transport,
-        'structured',
-        {
-          inputTokens: input.inputTokens,
-          outputTokens: 'provider-default',
-          ...(input.connection.settings.output_price_microusd_per_million > 0
-            ? { checkOutputBudget: input.checkOutputBudget }
-            : {}),
-        },
-      );
+      const manuallyBounded =
+        new URL(input.connection.base_url).hostname !== 'openrouter.ai' &&
+        input.connection.settings.output_price_microusd_per_million > 0 &&
+        input.declaredMaxOutputTokens !== undefined;
+      if (manuallyBounded) {
+        if (
+          !Number.isSafeInteger(input.declaredMaxOutputTokens) ||
+          input.declaredMaxOutputTokens! < 1
+        )
+          throw new Error('invalid_insight_configuration');
+        input.checkOutputBudget(input.declaredMaxOutputTokens!);
+      }
+      const options = manuallyBounded
+        ? undefined
+        : await openRouterOptions(
+            input.connection.base_url,
+            input.stage.model_id,
+            transport,
+            'structured',
+            {
+              inputTokens: input.inputTokens,
+              outputTokens: 'provider-default',
+              ...(input.connection.settings.output_price_microusd_per_million > 0
+                ? { checkOutputBudget: input.checkOutputBudget }
+                : {}),
+            },
+          );
       const result = await generateText({
         model: provider.chatModel(input.stage.model_id),
         output: Output.object({ schema: jsonSchema(insightReportSchema) }),
@@ -198,7 +214,9 @@ export function createInsightInvoker(
       if (
         !requestSent &&
         error instanceof Error &&
-        (error.message === 'budget_exceeded' || error.message === 'insight_model_capacity_unknown')
+        (error.message === 'budget_exceeded' ||
+          error.message === 'insight_model_capacity_unknown' ||
+          error.message === 'invalid_insight_configuration')
       )
         throw new TopicInsightProviderError(null, false, { code: error.message });
       // Parsing/validation may fail after a charged response. Keep its receipt

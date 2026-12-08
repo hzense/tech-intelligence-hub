@@ -39,6 +39,7 @@ async function main() {
         'insight_topic_not_tracked',
         'insight_insufficient_evidence',
         'budget_exceeded',
+        'invalid_insight_configuration',
       ].includes(code);
     const receipt = provider?.providerCostMicrousd ?? undefined;
     let costSource: 'reserve' | 'provider' | 'estimate' = 'reserve';

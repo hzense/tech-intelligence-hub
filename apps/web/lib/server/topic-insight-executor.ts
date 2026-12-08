@@ -7,6 +7,7 @@ import { insightInput, selectInsightSignals, type TopicInsightResult } from '../
 import { insightRules, invokeTopicInsight } from '../topic-insight-provider';
 import { estimateGenerationTokens } from '../../../../packages/ingestion/src/signal-generation-contract.mjs';
 import { generationCost } from '../signal-generation-core';
+import { readInsightModelCapacity } from '../topic-insight-capacity';
 import { freezeAutomationInputs } from './automation-store-access';
 
 interface InsightRun {
@@ -33,6 +34,16 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     throw new Error('insight_insufficient_evidence');
   const access = await aiStageAccess(config.profileId, config.profileRevision, 'analyze', true);
   const stage = access.profile.stages.analyze;
+  const declaredMaxOutputTokens =
+    new URL(access.connection.base_url).hostname !== 'openrouter.ai' &&
+    access.connection.settings.output_price_microusd_per_million > 0
+      ? readInsightModelCapacity(
+          process.env.HZENSE_INSIGHT_MODEL_CAPACITIES,
+          access.connection.id,
+          access.connection.revision,
+          stage.model_id,
+        )
+      : undefined;
   const prompt = JSON.stringify({
     windowStart: input.windowStart,
     windowEnd: input.windowEnd,
@@ -82,6 +93,7 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     prompt,
     inputTokens,
     checkOutputBudget,
+    ...(declaredMaxOutputTokens !== undefined ? { declaredMaxOutputTokens } : {}),
     inputIds: input.signals.map((s) => s.id),
   });
   const result: TopicInsightResult = {
