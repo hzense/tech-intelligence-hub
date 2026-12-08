@@ -1,3 +1,9 @@
+import {
+  quoteInsightRoutes,
+  smallestCapacity,
+  type InsightRoutePricing,
+} from './insight-route-pricing.ts';
+export type { InsightRoutePricing } from './insight-route-pricing.ts';
 import { AiProbeError, openRouterModelEndpointsPath } from './ai-provider-transport.ts';
 
 /** Provider-facing subset only. Business constraints remain in the local validator. */
@@ -38,53 +44,6 @@ export function portableJsonSchema(schema: Record<string, unknown>): Record<stri
   return result;
 }
 
-function smallestCapacity(...values: unknown[]): number | undefined {
-  const valid = values.filter(
-    (value): value is number =>
-      typeof value === 'number' && Number.isSafeInteger(value) && value > 0,
-  );
-  return valid.length ? Math.min(...valid) : undefined;
-}
-
-async function reportOutputBudget(
-  modelCapacity: number | undefined,
-  check: (tokens: number) => void,
-  endpointUrl: string | undefined,
-  modelId: string,
-  transport: typeof fetch,
-) {
-  if (modelCapacity !== undefined) {
-    try {
-      check(modelCapacity);
-      return;
-    } catch (error) {
-      if (!endpointUrl || !(error instanceof Error) || error.message !== 'budget_exceeded')
-        throw error;
-    }
-  }
-  // Only refine a missing or unaffordable model-wide bound. Include every
-  // route, since the paid request does not pin the provider or forbid fallback.
-  const unavailable =
-    modelCapacity === undefined ? 'insight_model_capacity_unknown' : 'budget_exceeded';
-  if (!endpointUrl) throw new Error(unavailable);
-  const response = await transport(endpointUrl);
-  const { data } = await response.json();
-  if (data?.id !== modelId || !Array.isArray(data.endpoints) || !data.endpoints.length)
-    throw new Error(unavailable);
-  let max = 0;
-  for (const endpoint of data.endpoints) {
-    if (endpoint?.model_id != null && endpoint.model_id !== modelId) throw new Error(unavailable);
-    const capacity = smallestCapacity(
-      endpoint?.max_completion_tokens,
-      endpoint?.context_length,
-      modelCapacity,
-    );
-    if (capacity === undefined) throw new Error(unavailable);
-    max = Math.max(max, capacity);
-  }
-  check(max);
-}
-
 /** Read-only capability discovery via the same bounded, DNS-pinned transport.
  * Never guess model families or silently downgrade JSON Schema to plain text.
  */
@@ -98,43 +57,37 @@ export async function openRouterOptions(
     | {
         inputTokens: number;
         outputTokens: 'provider-default';
-        checkOutputBudget?: (outputTokens: number) => void;
+        authorizeBudget: (outputTokens: number, pricing?: InsightRoutePricing) => Promise<void>;
       },
 ) {
   const isOpenRouter = new URL(baseUrl).hostname === 'openrouter.ai';
-  const checkCapacity =
-    budget?.outputTokens === 'provider-default' ? budget.checkOutputBudget : undefined;
-  if (!isOpenRouter && !checkCapacity) return undefined;
+  const authorize =
+    budget?.outputTokens === 'provider-default' ? budget.authorizeBudget : undefined;
+  if (!isOpenRouter && !authorize) return undefined;
   const response = await transport(`${baseUrl.replace(/\/$/, '')}/models`);
   const body = (await response.json()) as { data?: unknown };
   if (!Array.isArray(body?.data)) throw new AiProbeError('invalid_response');
   const model = body.data.find((entry) => entry?.id === modelId);
   if (!model) throw new AiProbeError('invalid_model');
-  if (checkCapacity) {
-    // Use model-wide limits: a router may send the request to a different
-    // endpoint from the one described by top_provider. Estimated input is
-    // deliberately not subtracted from the provider's context window.
-    const capacity = smallestCapacity(
-      model.context_length,
-      model.max_model_len,
-      model.max_output_tokens,
-      model.max_completion_tokens,
-    );
-    const endpointPath = isOpenRouter ? openRouterModelEndpointsPath(modelId) : undefined;
-    await reportOutputBudget(
-      capacity,
-      checkCapacity,
-      endpointPath ? `${baseUrl.replace(/\/$/, '')}${endpointPath}` : undefined,
-      modelId,
-      transport,
-    );
+  const capacity = smallestCapacity(
+    model.context_length,
+    model.max_model_len,
+    model.max_output_tokens,
+    model.max_completion_tokens,
+  );
+  if (authorize && !isOpenRouter) {
+    if (capacity === undefined) throw new Error('insight_model_capacity_unknown');
+    await authorize(capacity);
+    return undefined;
   }
   if (!isOpenRouter) return undefined;
   if (!Array.isArray(model.supported_parameters)) throw new AiProbeError('invalid_model');
   if (budget) {
     const topContext = model.top_provider?.context_length;
     const context =
-      Number.isSafeInteger(topContext) && topContext > 0 ? topContext : model.context_length;
+      !authorize && Number.isSafeInteger(topContext) && topContext > 0
+        ? topContext
+        : model.context_length;
     const output = model.top_provider?.max_completion_tokens;
     if (
       (Number.isSafeInteger(context) &&
@@ -159,6 +112,31 @@ export async function openRouterOptions(
       (!parameters.includes('tools') || !parameters.includes('tool_choice')))
   )
     throw new AiProbeError('capability_failed');
+  let provider: {
+    require_parameters: boolean;
+    only?: string[];
+    max_price?: Record<string, number>;
+  } = { require_parameters: true };
+  if (authorize && budget) {
+    const path = openRouterModelEndpointsPath(modelId);
+    if (!path) throw new Error('insight_model_pricing_unknown');
+    const endpointResponse = await transport(`${baseUrl.replace(/\/$/, '')}${path}`);
+    const { data } = await endpointResponse.json();
+    const requiredParameters = [
+      ...(requirements.includes('structured') ? ['structured_outputs', 'response_format'] : []),
+      ...(requirements.includes('tools') ? ['tools', 'tool_choice'] : []),
+      ...(model.reasoning && parameters.includes('reasoning') ? ['reasoning'] : []),
+    ];
+    const quote = quoteInsightRoutes(
+      data,
+      modelId,
+      capacity,
+      budget.inputTokens,
+      requiredParameters,
+    );
+    await authorize(quote.capacity, quote.pricing);
+    provider = { ...provider, ...quote.routing };
+  }
   const reasoning: Record<string, string | boolean | number> = { exclude: true };
   const info = model.reasoning;
   if (info && parameters.includes('reasoning')) {
@@ -166,16 +144,16 @@ export async function openRouterOptions(
     // Optional thinking must be disabled before considering effort levels.
     if (info.mandatory === false) {
       reasoning.enabled = false;
-      return { provider: { require_parameters: true }, reasoning };
+      return { provider, reasoning };
     }
     if (info.mandatory !== true && Array.isArray(efforts) && efforts.includes('none')) {
       reasoning.effort = 'none';
-      return { provider: { require_parameters: true }, reasoning };
+      return { provider, reasoning };
     }
     const effort = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].find(
       (level) => efforts === null || (Array.isArray(efforts) && efforts.includes(level)),
     );
     if (effort) reasoning.effort = effort;
   }
-  return { provider: { require_parameters: true }, reasoning };
+  return { provider, reasoning };
 }

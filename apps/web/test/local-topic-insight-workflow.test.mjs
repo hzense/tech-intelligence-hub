@@ -354,6 +354,7 @@ test('provider validation and SDK failures retain known charges without raw erro
     prompt: 'test',
     inputIds: ['signal'],
     inputTokens: 1,
+    authorizeBudget: async () => {},
   };
   for (const [patch, diagnostic] of [
     [{ sdkFailure: true }, { code: 'insight_provider_failed' }],

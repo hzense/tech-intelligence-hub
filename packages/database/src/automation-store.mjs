@@ -278,7 +278,7 @@ export async function readAutomationDashboard({ pool, owner, includeSchedule = f
            SELECT snapshot->>'kind' AS kind, count(*)::int AS "budgetSkippedToday"
            FROM public.automation_runs
            WHERE owner_id=$1 AND trigger='scheduled' AND status='failed'
-             AND error_code IN ('budget_exceeded','discovery_daily_budget_exceeded','discovery_batch_budget_exceeded')
+             AND error_code IN ('budget_exceeded','discovery_daily_budget_exceeded','discovery_batch_budget_exceeded','insight_daily_budget_exceeded','insight_batch_budget_exceeded')
              AND finished_at>=date_trunc('day',now(),'UTC') GROUP BY 1
          ) SELECT kind, coalesce(waiting,0) AS waiting, coalesce("oldestWaitSeconds",0) AS "oldestWaitSeconds",
              coalesce("budgetSkippedToday",0) AS "budgetSkippedToday"
@@ -348,7 +348,10 @@ export async function readAutomationRunDetail({ pool, owner, id }) {
   return transaction(pool, async (client) => {
     const row = (
       await client.query(
-        `SELECT ${publicRunColumns},result FROM public.automation_runs WHERE id=$1 AND owner_id=$2`,
+        `SELECT ${publicRunColumns}, CASE
+          WHEN snapshot->>'kind'='topic_insight' AND jsonb_typeof(frozen_inputs->'insightBudget')='object'
+          THEN COALESCE(result,'{}'::jsonb)||jsonb_build_object('insightBudget',frozen_inputs->'insightBudget')
+          ELSE result END AS result FROM public.automation_runs WHERE id=$1 AND owner_id=$2`,
         [id, owner],
       )
     ).rows[0];
@@ -624,7 +627,6 @@ export async function claimAutomationRun({ pool, owner, id, limits }) {
       );
       return null;
     }
-    let reserve = 0;
     const day = await budgetDay(client);
     if (run.trigger === 'scheduled' && run.slot !== automationSlot(run.snapshot.frequency, day)) {
       await client.query(
@@ -633,38 +635,20 @@ export async function claimAutomationRun({ pool, owner, id, limits }) {
       );
       return null;
     }
-    // Discovery's real estimate is known only after resolving the pinned model.
-    // Claiming a task must not reserve a fixed amount or reject against it.
-    if (run.snapshot.kind === 'topic_insight') {
-      if (
-        !limits ||
-        ['batch', 'daily', 'reserve'].some(
-          (key) => !Number.isSafeInteger(limits[key]) || limits[key] < 1 || limits[key] > 50000000,
-        ) ||
-        limits.batch > limits.daily ||
-        limits.reserve > limits.batch
-      ) {
-        await client.query(
-          "UPDATE public.automation_runs SET status='failed',phase='not_configured',error_code='not_configured',finished_at=clock_timestamp() WHERE id=$1 AND owner_id=$2 AND status='queued'",
-          [id, owner],
-        );
-        return null;
-      }
-      const usage = await budgetUsage(client, day);
-      if (usage + limits.reserve > limits.daily) {
-        await client.query(
-          "UPDATE public.automation_runs SET status='failed',phase='budget_exceeded',error_code='budget_exceeded',finished_at=clock_timestamp() WHERE id=$1 AND owner_id=$2 AND status='queued'",
-          [id, owner],
-        );
-        return null;
-      }
-      reserve = limits.reserve;
+    // Paid admission happens after the model and inputs are resolved. Merely
+    // starting preparation never consumes the shared daily budget.
+    if (run.snapshot.kind === 'topic_insight' && !validBudgetLimits(limits)) {
+      await client.query(
+        "UPDATE public.automation_runs SET status='failed',phase='not_configured',error_code='not_configured',finished_at=clock_timestamp() WHERE id=$1 AND owner_id=$2 AND status='queued'",
+        [id, owner],
+      );
+      return null;
     }
     return dto(
       (
         await client.query(
           `UPDATE public.automation_runs SET status='running',phase='preparing',lease_token=$2,lease_until=clock_timestamp()+interval '2 hours',started_at=clock_timestamp(),budget_day=$4::date,reserved_microusd=$3 WHERE id=$1 RETURNING ${runColumns}`,
-          [id, randomUUID(), reserve, day],
+          [id, randomUUID(), 0, day],
         )
       ).rows[0],
     );
@@ -694,9 +678,6 @@ export async function beginSourceDiscovery({
   limits,
   requestReceipt,
 }) {
-  owner = automationText(owner);
-  automationUuid(id);
-  automationUuid(token);
   if (
     requestReceipt !== undefined &&
     (!requestReceipt ||
@@ -710,20 +691,51 @@ export async function beginSourceDiscovery({
       ))
   )
     fail('invalid_request');
-  if (!Number.isSafeInteger(estimateMicrousd) || estimateMicrousd < 1) fail('invalid_request');
-  if (
-    !limits ||
-    ['batch', 'daily'].some(
-      (key) => !Number.isSafeInteger(limits[key]) || limits[key] < 1 || limits[key] > 50000000,
-    ) ||
-    limits.batch > limits.daily
-  )
-    fail('not_configured');
+  return reserveAutomationBudget(
+    { pool, owner, id, token, estimateMicrousd, limits },
+    'discovery',
+    requestReceipt,
+  );
+}
+
+function validBudgetLimits(limits) {
+  return (
+    limits &&
+    ['batch', 'daily'].every(
+      (key) => Number.isSafeInteger(limits[key]) && limits[key] >= 1 && limits[key] <= 50000000,
+    ) &&
+    limits.batch <= limits.daily
+  );
+}
+
+/** One paid request per frozen report attempt. Zero is valid for free models. */
+export async function authorizeTopicInsightBudget(input) {
+  return reserveAutomationBudget(input, 'insight');
+}
+
+async function reserveAutomationBudget(
+  { pool, owner, id, token, estimateMicrousd, limits },
+  kind,
+  requestReceipt,
+) {
+  owner = automationText(owner);
+  automationUuid(id);
+  automationUuid(token);
+  const insight = kind === 'insight';
+  if (!Number.isSafeInteger(estimateMicrousd) || estimateMicrousd < (insight ? 0 : 1))
+    fail('invalid_request');
+  if (!validBudgetLimits(limits)) fail('not_configured');
+  const phase = insight ? 'analyzing' : 'preparing';
+  const eligibility = insight
+    ? "snapshot->>'kind'='topic_insight' AND jsonb_typeof(frozen_inputs->'inputs')='array' AND frozen_inputs->'inputs'<>'[]'::jsonb"
+    : "snapshot->>'kind'='source_collection' AND jsonb_typeof(snapshot->'discovery')='object'";
+  // phase and eligibility are internal constants, independent of task data.
+  const active = `id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND phase='${phase}' AND lease_until>clock_timestamp()`;
   const outcome = await transaction(pool, async (client) => {
     await lock(client, 'budget-global');
     const row = (
       await client.query(
-        "SELECT id FROM public.automation_runs WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND phase='preparing' AND lease_until>clock_timestamp() AND snapshot->>'kind'='source_collection' AND jsonb_typeof(snapshot->'discovery')='object' AND charged_microusd=0 AND cost_source IS NULL FOR UPDATE",
+        `SELECT id FROM public.automation_runs WHERE ${active} AND ${eligibility} AND charged_microusd=0 AND cost_source IS NULL FOR UPDATE`,
         [id, owner, token],
       )
     ).rows[0];
@@ -744,32 +756,41 @@ export async function beginSourceDiscovery({
     };
     const errorCode =
       estimateMicrousd > limits.batch
-        ? 'discovery_batch_budget_exceeded'
+        ? `${kind}_batch_budget_exceeded`
         : estimateMicrousd > budget.dailyRemainingMicrousd
-          ? 'discovery_daily_budget_exceeded'
+          ? `${kind}_daily_budget_exceeded`
           : null;
     if (errorCode) {
       // Refusal and its zero-charge receipt are one transaction. A competing
       // worker cannot cross the paid fence between refusal and settlement.
       const rejected = (
         await client.query(
-          "UPDATE public.automation_runs SET status='failed',phase='discovery_failed',error_code=$4,charged_microusd=0,cost_source='estimate',result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('discoveryBudget',$5::jsonb),finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND phase='preparing' AND lease_until>clock_timestamp() RETURNING id",
+          `UPDATE public.automation_runs SET status='failed',phase='${kind}_failed',error_code=$4,charged_microusd=0,cost_source='estimate',${insight ? 'reserved_microusd=0,' : ''}result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('${kind}Budget',$5::jsonb),finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE ${active} RETURNING id`,
           [id, owner, token, errorCode, JSON.stringify(budget)],
         )
       ).rows[0];
       if (!rejected) fail('stale_attempt');
       return { budget, errorCode };
     }
+    // The published report view exposes result. Keep its approved budget in
+    // private frozen_inputs so replacing the result during settlement preserves it.
+    const saveReceipt = insight
+      ? 'frozen_inputs=frozen_inputs || $6::jsonb'
+      : "result=CASE WHEN $6::jsonb IS NULL THEN result ELSE COALESCE(result,'{}'::jsonb)||$6::jsonb END";
     const admitted = (
       await client.query(
-        "UPDATE public.automation_runs SET phase='discovering',budget_day=$4::date,reserved_microusd=$5,result=CASE WHEN $6::jsonb IS NULL THEN result ELSE COALESCE(result,'{}'::jsonb)||$6::jsonb END WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND phase='preparing' AND lease_until>clock_timestamp() RETURNING id",
+        `UPDATE public.automation_runs SET phase='${insight ? 'generating_topic' : 'discovering'}',budget_day=$4::date,reserved_microusd=$5,${saveReceipt} WHERE ${active} RETURNING id`,
         [
           id,
           owner,
           token,
           day,
           estimateMicrousd,
-          requestReceipt ? JSON.stringify({ discoveryRequest: requestReceipt }) : null,
+          insight
+            ? JSON.stringify({ insightBudget: budget })
+            : requestReceipt
+              ? JSON.stringify({ discoveryRequest: requestReceipt })
+              : null,
         ],
       )
     ).rows[0];
@@ -885,7 +906,7 @@ export async function updateAutomationRun({
       fail('inputs_mismatch');
     const row = (
       await client.query(
-        `UPDATE public.automation_runs SET phase=$4,result=$5::jsonb,status=$6,error_code=$7,charged_microusd=CASE WHEN $6='running' THEN charged_microusd ELSE COALESCE($8,reserved_microusd) END,cost_source=CASE WHEN $6='running' THEN cost_source ELSE COALESCE($9,'reserve') END,finished_at=CASE WHEN $6='running' THEN NULL ELSE clock_timestamp() END,lease_token=CASE WHEN $6='running' THEN lease_token ELSE NULL END,lease_until=CASE WHEN $6='running' THEN lease_until ELSE NULL END WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND lease_until>clock_timestamp() AND ($10::text IS NULL OR phase=$10) RETURNING ${runColumns}`,
+        `UPDATE public.automation_runs SET phase=$4,result=CASE WHEN $6='completed' AND snapshot->>'kind'='topic_insight' THEN $5::jsonb - 'insightBudget' ELSE $5::jsonb END,status=$6,error_code=$7,charged_microusd=CASE WHEN $6='running' THEN charged_microusd ELSE COALESCE($8,reserved_microusd) END,cost_source=CASE WHEN $6='running' THEN cost_source ELSE COALESCE($9,'reserve') END,finished_at=CASE WHEN $6='running' THEN NULL ELSE clock_timestamp() END,lease_token=CASE WHEN $6='running' THEN lease_token ELSE NULL END,lease_until=CASE WHEN $6='running' THEN lease_until ELSE NULL END WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND lease_until>clock_timestamp() AND ($10::text IS NULL OR phase=$10) RETURNING ${runColumns}`,
         [
           id,
           owner,
@@ -919,7 +940,7 @@ export async function freezeAutomationInputs({ pool, owner, id, token, snapshot 
   return transaction(pool, async (client) => {
     const row = (
       await client.query(
-        `UPDATE public.automation_runs SET frozen_inputs=$4::jsonb,phase='analyzing' WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND lease_until>clock_timestamp() AND snapshot->>'kind'='topic_insight' AND (frozen_inputs IS NULL OR frozen_inputs=$4::jsonb) RETURNING id`,
+        `UPDATE public.automation_runs SET frozen_inputs=$4::jsonb,phase='analyzing' WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND lease_until>clock_timestamp() AND snapshot->>'kind'='topic_insight' AND ((phase IN ('preparing','preparing_topic') AND frozen_inputs IS NULL) OR (phase='analyzing' AND frozen_inputs=$4::jsonb)) RETURNING id`,
         [id, owner, token, JSON.stringify(snapshot)],
       )
     ).rows[0];

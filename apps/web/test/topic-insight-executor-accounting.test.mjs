@@ -26,15 +26,24 @@ async function compile({ realTopics = false } = {}) {
     '../admin-ai-core':
       'export const readAiBackendConfiguration=()=>({allowedHosts:["example.com"]});',
     './task-public-signals': `export async function readTaskPublicSignals(){const f=globalThis.${key};f.signalReads++;return f.signals}`,
-    '../topic-insight-core': `export const insightInput=s=>({id:s.id});
+    '../topic-insight-core': `export const insightReportSchema={};export const insightInput=s=>({id:s.id});
       export function selectInsightSignals(signals,ids,end){const f=globalThis.${key};f.selectionSignals=signals;return f.useRealSelection?f.selectInsightSignals(signals,ids,end):{signals:f.signals,windowStart:'2026-10-01',windowEnd:'2026-10-29'};}`,
     '../topic-insight-provider': `export {TopicInsightProviderError} from ${JSON.stringify(provider)};
-      export const insightRules='synthetic rules';
-      export async function invokeTopicInsight(input){const f=globalThis.${key};f.calls++;f.providerInput=input;return f.generated;}`,
+      export const insightSystemPrompt=()=> 'synthetic rules';
+      export async function invokeTopicInsight(input){const f=globalThis.${key};f.providerInput=input;await input.authorizeBudget(128000,f.quote);f.calls++;return f.generated;}`,
     '../../../../packages/ingestion/src/signal-generation-contract.mjs':
       'export const estimateGenerationTokens=()=>100;',
     '../signal-generation-core': `export const generationCost=(...args)=>globalThis.${key}.generationCost(...args);`,
-    './automation-store-access': `export async function freezeAutomationInputs(_owner,_id,_token,snapshot){globalThis.${key}.run.frozen_inputs=snapshot;}`,
+    './automation-limits': 'export const automationLimits=()=>({batch:1000000,daily:2000000});',
+    '../../../../packages/database/src/automation-store.mjs': `export async function authorizeTopicInsightBudget({estimateMicrousd}) {
+      const f=globalThis.${key};
+      if (f.denyBudget) {
+        f.run.status='failed';f.run.phase='insight_failed';f.run.error_code='insight_batch_budget_exceeded';f.run.charged_microusd=0;f.run.lease_token=null;
+        throw Error(f.run.error_code);
+      }
+      f.run.reserved_microusd=estimateMicrousd;return {estimatedMicrousd:estimateMicrousd};
+    }`,
+    './automation-store-access': `export const automationPool={};export async function freezeAutomationInputs(_owner,_id,_token,snapshot){globalThis.${key}.run.frozen_inputs=snapshot;}`,
     '../lib/local-development':
       'export const isLocalRealAutomationEnabled=()=>true,isLocalAutomationSchedulerEnabled=()=>false;',
     '../lib/server/automation-store-access': 'export const automationPool={};',
@@ -204,7 +213,7 @@ test('topic accounting keeps provider receipts and reserves every ambiguous post
       const f = fixture({ providerCostMicrousd, ...usage });
       assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'unknown');
       assert.equal(f.calls, 1);
-      assert.equal(f.run.charged_microusd, 500000);
+      assert.equal(f.run.charged_microusd, f.run.reserved_microusd);
       assert.equal(f.run.cost_source, 'reserve');
       assert.equal(f.update.errorCode, 'outcome_unknown');
       assert.deepEqual(f.run.result.report, f.generated.report);
@@ -216,11 +225,23 @@ test('topic accounting keeps provider receipts and reserves every ambiguous post
   assert.equal(estimated.run.cost_source, 'estimate');
 
   const insufficient = fixture({});
-  insufficient.run.reserved_microusd = 100;
+  insufficient.denyBudget = true;
   assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'failed');
-  assert.equal(insufficient.update.errorCode, 'budget_exceeded');
+  assert.equal(insufficient.run.error_code, 'insight_batch_budget_exceeded');
+  assert.equal(insufficient.run.charged_microusd, 0);
   assert.equal(insufficient.calls, 0);
 
+  const priced = fixture({});
+  priced.run.reserved_microusd = 0;
+  priced.quote = {
+    inputMicrousdPerMillion: 200000,
+    outputMicrousdPerMillion: 500000,
+    requestMicrousd: 7,
+  };
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
+  assert.equal(priced.calls, 1);
+  assert.ok(priced.run.reserved_microusd > 0);
+  assert.equal(priced.run.charged_microusd, 10); // 10 input and 2 output tokens plus the request fee
   const long = fixture({ outputTokens: 14000 });
   assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
   assert.equal(long.run.charged_microusd, 28010);
@@ -259,7 +280,7 @@ test('topic accounting keeps provider receipts and reserves every ambiguous post
   });
   assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'unknown');
   assert.equal(overflow.calls, 1);
-  assert.equal(overflow.run.charged_microusd, 500000);
+  assert.equal(overflow.run.charged_microusd, overflow.run.reserved_microusd);
   assert.equal(overflow.run.cost_source, 'reserve');
   assert.deepEqual(overflow.run.result.report, overflow.generated.report);
 });
@@ -324,7 +345,16 @@ test('report requests leave completion length to the provider with existing anal
     const calls = [];
     let advertisedCapacity = 128000;
     let forbidCatalog = false;
-    let endpoints = [];
+    const endpoint = {
+      tag: 'vendor/fast',
+      provider_name: 'Vendor',
+      model_id: 'vendor/model',
+      context_length: 128000,
+      max_completion_tokens: 128000,
+      supported_parameters: ['structured_outputs', 'response_format'],
+      pricing: { prompt: '0.000001', completion: '0.000001', request: '0' },
+    };
+    let endpoints = [endpoint];
     const invoke = createInsightInvoker({
       resolve: async () => [{ address: '93.184.216.34', family: 4 }],
       request: async ({ url, method, body }) => {
@@ -349,6 +379,10 @@ test('report requests leave completion length to the provider with existing anal
         assert.equal(Object.hasOwn(request, 'max_tokens'), false);
         assert.equal(Object.hasOwn(request, 'max_completion_tokens'), false);
         assert.equal(request.response_format.type, 'json_schema');
+        if (host === 'openrouter.ai') {
+          assert.deepEqual(request.provider.only, ['vendor/fast']);
+          assert.deepEqual(request.provider.max_price, { prompt: 1, completion: 1, request: 0 });
+        }
         return Response.json({
           choices: [
             {
@@ -383,12 +417,12 @@ test('report requests leave completion length to the provider with existing anal
       prompt: '生成报告',
       inputIds: ['signal-a'],
       inputTokens: 1200,
-      checkOutputBudget(capacity) {
+      async authorizeBudget(capacity) {
         assert.equal(capacity, 128000);
       },
     };
     const result = await invoke(input);
-    assert.deepEqual(calls, ['GET', 'POST']);
+    assert.deepEqual(calls, host === 'openrouter.ai' ? ['GET', 'GET', 'POST'] : ['GET', 'POST']);
     assert.deepEqual(result.report, report);
     assert.equal(result.outputTokens, completionTokens);
     if (host === 'api.example.com') {
@@ -397,7 +431,7 @@ test('report requests leave completion length to the provider with existing anal
       const bounded = await invoke({
         ...input,
         declaredMaxOutputTokens: 65536,
-        checkOutputBudget(capacity) {
+        async authorizeBudget(capacity) {
           assert.equal(capacity, 65536);
         },
       });
@@ -408,11 +442,11 @@ test('report requests leave completion length to the provider with existing anal
         invoke({
           ...input,
           declaredMaxOutputTokens: 65536,
-          checkOutputBudget() {
+          async authorizeBudget() {
             throw new Error('budget_exceeded');
           },
         }),
-        (error) => error.requestSent === false && error.diagnostic.code === 'budget_exceeded',
+        (error) => error.message === 'budget_exceeded',
       );
       assert.deepEqual(calls, []);
       forbidCatalog = false;
@@ -421,20 +455,20 @@ test('report requests leave completion length to the provider with existing anal
     await assert.rejects(
       invoke({
         ...input,
-        checkOutputBudget() {
+        async authorizeBudget() {
           throw new Error('budget_exceeded');
         },
       }),
-      (error) => error.requestSent === false && error.diagnostic.code === 'budget_exceeded',
+      (error) => error.message === 'budget_exceeded',
     );
     assert.deepEqual(calls, host === 'openrouter.ai' ? ['GET', 'GET'] : ['GET']);
     calls.length = 0;
     if (host === 'openrouter.ai') {
-      endpoints = [{ context_length: 128000, max_completion_tokens: 16000 }];
+      endpoints = [{ ...endpoint, max_completion_tokens: 16000 }];
       const refined = await invoke({
         ...input,
-        checkOutputBudget(capacity) {
-          if (capacity > 16000) throw new Error('budget_exceeded');
+        async authorizeBudget(capacity) {
+          assert.ok(capacity >= 16000);
         },
       });
       assert.deepEqual(refined.report, report);
@@ -446,13 +480,25 @@ test('report requests leave completion length to the provider with existing anal
     await assert.rejects(
       invoke(input),
       (error) =>
-        error.requestSent === false && error.diagnostic.code === 'insight_model_capacity_unknown',
+        error.requestSent === false &&
+        ['insight_model_capacity_unknown', 'insight_model_pricing_unknown'].includes(
+          error.diagnostic.code,
+        ),
     );
     assert.deepEqual(calls, host === 'openrouter.ai' ? ['GET', 'GET'] : ['GET']);
     calls.length = 0;
     input.connection.settings.output_price_microusd_per_million = 0;
-    assert.deepEqual((await invoke(input)).report, report);
-    assert.deepEqual(calls, host === 'openrouter.ai' ? ['GET', 'POST'] : ['POST']);
+    if (host === 'openrouter.ai') {
+      await assert.rejects(invoke(input), (error) => error.requestSent === false);
+      assert.ok(!calls.includes('POST'));
+    } else {
+      assert.deepEqual(
+        (await invoke({ ...input, authorizeBudget: async (tokens) => assert.equal(tokens, 0) }))
+          .report,
+        report,
+      );
+      assert.deepEqual(calls, ['POST']);
+    }
   }
 });
 

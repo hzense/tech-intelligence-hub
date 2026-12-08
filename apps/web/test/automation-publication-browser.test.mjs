@@ -692,6 +692,93 @@ test(
           await f.close();
         },
       );
+      await t.test(
+        'topic budget details distinguish admission limits from legacy and pricing failures',
+        async () => {
+          const f = await setup({ kind: 'topic_insight', legacy: false });
+          const snapshot = {
+            version: 1,
+            estimatedMicrousd: 5_000_001,
+            batchLimitMicrousd: 5_000_000,
+            dailyLimitMicrousd: 10_000_000,
+            dailyUsedMicrousd: 8_500_000,
+            dailyRemainingMicrousd: 1_500_000,
+          };
+          const cases = [
+            ['insight_batch_budget_exceeded', '超过单次预算上限', snapshot],
+            [
+              'insight_daily_budget_exceeded',
+              '当日可用余额不足',
+              { ...snapshot, estimatedMicrousd: 1_500_001 },
+            ],
+            ['insight_model_pricing_unknown', '无法核实支持结构化输出的模型端点报价', null],
+            ['budget_exceeded', '此记录未区分', null],
+          ];
+          f.props.initial.runs = cases.map(([code, , budget]) => {
+            const row = {
+              id: code,
+              snapshot: { name: code, kind: 'topic_insight' },
+              status: 'failed',
+              phase: 'failed',
+              error_code: code,
+              publication_status: 'private',
+              created_at: '2026-12-07T00:00:00Z',
+              charged_microusd: 0,
+              cost_source: 'estimate',
+              result: null,
+            };
+            f.details.set(row.id, { ...row, result: budget ? { insightBudget: budget } : null });
+            return row;
+          });
+          await f.page.reload();
+          for (const [code, explanation, budget] of cases) {
+            const row = f.page
+              .getByRole('row')
+              .filter({ has: f.page.getByText(code, { exact: true }) });
+            if (code === 'budget_exceeded') await expect(row).not.toContainText('调用前停止');
+            else await expect(row).toContainText('调用前停止，未计费');
+            await row.getByRole('button', { name: '查看失败详情' }).click();
+            const detail = f.page.getByRole('region', { name: `${code}任务详情`, exact: true });
+            await expect(detail).toContainText(explanation);
+            const disclosure = detail.getByText('查看专题预算详情', { exact: true });
+            if (budget) {
+              await disclosure.click();
+              await expect(detail).toContainText(
+                `本次专题预估：$${(budget.estimatedMicrousd / 1_000_000).toFixed(6)}`,
+              );
+              await expect(detail).toContainText('当时可用余额：$1.500000');
+            } else {
+              await expect(disclosure).toHaveCount(0);
+            }
+          }
+          const historical = f.details.get('budget_exceeded');
+          const detail = f.page.getByRole('region', {
+            name: 'budget_exceeded任务详情',
+            exact: true,
+          });
+          const savedDiagnostic = { providerDiagnostic: { code: 'budget_exceeded' } };
+          async function refreshReceipt(result) {
+            f.details.set(historical.id, { ...historical, result });
+            await detail.getByRole('button', { name: '刷新详情', exact: true }).click();
+          }
+          await refreshReceipt(savedDiagnostic);
+          await expect(detail).toContainText(
+            '按模型输出容量估算的费用超过当时任务预留，付费调用前停止。旧记录未保存具体估算金额。',
+          );
+          await expect(detail).not.toContainText('此记录未区分');
+          await expect(detail.getByText('查看专题预算详情', { exact: true })).toHaveCount(0);
+          for (const result of [
+            { ...savedDiagnostic, insightBudget: snapshot },
+            { providerDiagnostic: { code: 'insight_provider_failed' } },
+          ]) {
+            await refreshReceipt(result);
+            await expect(detail).toContainText('此记录未区分');
+            await expect(detail).not.toContainText('按模型输出容量估算的费用超过当时任务预留');
+          }
+          assert.deepEqual(f.posts, []);
+          await f.close();
+        },
+      );
       for (const status of ['unknown', 'failed']) {
         await t.test(
           `${status} topic diagnostic-only details are readable without claiming a report`,

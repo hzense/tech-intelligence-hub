@@ -1,6 +1,9 @@
 import { readFile, unlink } from 'node:fs/promises';
 import { automationPool } from '../lib/server/automation-store-access';
-import { readAutomationRun } from '../../../packages/database/src/automation-store.mjs';
+import {
+  beginTopicInsightExecution,
+  readAutomationRun,
+} from '../../../packages/database/src/automation-store.mjs';
 import { executeTopicInsight } from '../lib/server/topic-insight-executor';
 import { TopicInsightProviderError } from '../lib/topic-insight-provider';
 import { settleTopicInsightRun } from '../lib/topic-insight-settlement';
@@ -12,6 +15,12 @@ async function main() {
   Object.assign(process.env, env);
   const run = await readAutomationRun({ pool: automationPool, owner, id });
   if (run.status !== 'running' || run.snapshot.kind !== 'topic_insight' || !run.lease_token) return;
+  try {
+    await beginTopicInsightExecution({ pool: automationPool, owner, id, token: run.lease_token });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'stale_attempt') return;
+    throw error;
+  }
   let completion: Awaited<ReturnType<typeof executeTopicInsight>> | undefined;
   try {
     completion = await executeTopicInsight(owner, run);
@@ -32,6 +41,13 @@ async function main() {
       error instanceof Error && /^[a-z][a-z0-9_]{0,79}$/.test(error.message)
         ? error.message
         : 'outcome_unknown';
+    if (
+      !completion &&
+      ['stale_attempt', 'insight_batch_budget_exceeded', 'insight_daily_budget_exceeded'].includes(
+        code,
+      )
+    )
+      return;
     const preflightRefusal =
       !completion &&
       [

@@ -104,7 +104,6 @@ export function buildLocalDevelopmentEnvironment(
     // Source discovery and topic insights share this ledger; generation has its own budget.
     HZENSE_AUTOMATION_BATCH_LIMIT_MICROUSD: '5000000',
     HZENSE_AUTOMATION_DAILY_LIMIT_MICROUSD: '10000000',
-    HZENSE_AUTOMATION_RESERVE_MICROUSD: '5000000',
     WORKFLOW_TARGET_WORLD: 'local',
     WORKFLOW_LOCAL_DATA_DIR: resolve(root, '.hzense-local', 'workflow'),
     WORKFLOW_LOCAL_BASE_URL: `http://127.0.0.1:${port}`,

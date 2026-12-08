@@ -94,7 +94,7 @@ test('development launcher discards all inherited service credentials and binds 
   assert.equal(env.HZENSE_LOCAL_AUTOMATION_SCHEDULER_ENABLED, '0');
   assert.equal(env.HZENSE_AUTOMATION_BATCH_LIMIT_MICROUSD, '5000000');
   assert.equal(env.HZENSE_AUTOMATION_DAILY_LIMIT_MICROUSD, '10000000');
-  assert.equal(env.HZENSE_AUTOMATION_RESERVE_MICROUSD, '5000000');
+  assert.equal(env.HZENSE_AUTOMATION_RESERVE_MICROUSD, undefined);
   assert.equal(env.HZENSE_TOPIC_INSIGHTS_ENABLED, '1');
   assert.equal(env.HZENSE_AI_ALLOWED_HOSTS, 'openrouter.ai,ai-gateway.vercel.sh');
   assert.equal(env.HZENSE_INSIGHT_MODEL_CAPACITIES, undefined);
@@ -183,7 +183,7 @@ test('real provider mode is opt-in via a validated local launch argument', () =>
   assert.equal(env.HZENSE_LOCAL_AUTOMATION_SCHEDULER_ENABLED, '1');
   assert.equal(env.HZENSE_AUTOMATION_BATCH_LIMIT_MICROUSD, '5000000');
   assert.equal(env.HZENSE_AUTOMATION_DAILY_LIMIT_MICROUSD, '10000000');
-  assert.equal(env.HZENSE_AUTOMATION_RESERVE_MICROUSD, '5000000');
+  assert.equal(env.HZENSE_AUTOMATION_RESERVE_MICROUSD, undefined);
   assert.equal(env.HZENSE_TOPIC_INSIGHTS_ENABLED, '1');
   assert.equal(env.CRON_SECRET, undefined);
   assert.equal(env.WORKFLOW_TARGET_WORLD, 'local');
