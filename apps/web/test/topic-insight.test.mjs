@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { projectEditorialEntityLinks } from '../lib/editorial-entity-links.ts';
 import {
   insightInput,
   selectInsightSignals,
@@ -101,6 +102,45 @@ test('an edited or withdrawn source invalidates an already published insight', (
     null,
   );
   assert.equal(currentInsight(result, [signals[0]]), null);
+});
+
+test('public report evidence survives name-only resource linking but still observes edits and withdrawals', () => {
+  const person = { id: 'person-0', name: 'Researcher', event_role: '作者' };
+  const organization = { id: 'organization-0', name: 'Research Lab', event_role: '研究单位' };
+  const original = signal('a', '2026-09-20', {
+    publication_basis: 'manual_confirmation',
+    public_people: [person],
+    public_organizations: [organization],
+  });
+  const other = signal('b', '2026-09-19');
+  const published = {
+    kind: 'topic_insight',
+    topicIds: ['topic-ai'],
+    windowStart: '2026-08-27T00:00:00Z',
+    windowEnd: '2026-09-26T00:00:00Z',
+    generatedAt: '2026-09-26T01:00:00Z',
+    inputs: [original, other].map(insightInput),
+    report: report(['a', 'b']),
+  };
+  const catalog = [
+    { id: 'person-researcher', type: 'person', name: person.name, status: 'active' },
+    { id: 'company-lab', type: 'company', name: organization.name, status: 'active' },
+  ];
+  const show = (rows) => projectEditorialEntityLinks(rows, catalog);
+  const displayed = show([original, other]);
+  assert.deepEqual(displayed[0].entities, ['person-researcher', 'company-lab']);
+  assert.deepEqual(insightInput(displayed[0]), published.inputs[0]);
+  assert.ok(currentInsight(published, displayed));
+  assert.ok(currentInsight(published, projectEditorialEntityLinks(displayed, [])));
+  for (const change of [
+    { public_organizations: [{ ...organization, event_role: '资助单位' }] },
+    { public_people: [] },
+    { publication_revision: 2 },
+    { public_version: 2 },
+  ]) {
+    assert.equal(currentInsight(published, show([{ ...original, ...change }, other])), null);
+  }
+  assert.equal(currentInsight(published, show([other])), null);
 });
 
 test('a report catalog hashes only cited evidence once per public snapshot', () => {

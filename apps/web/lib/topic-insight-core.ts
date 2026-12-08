@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { getPublishedParticipants } from './editorial-entity-links.ts';
 import { isEditorialSignal, type SignalEntry } from './public-signal-reader-core.ts';
 
 export interface InsightInput {
@@ -59,6 +60,7 @@ export interface TopicInsightResult {
   report: InsightReport;
 }
 export function insightInput(entry: SignalEntry): InsightInput {
+  const participants = getPublishedParticipants(entry);
   return {
     id: entry.id,
     version: entry.public_version ?? null,
@@ -72,8 +74,8 @@ export function insightInput(entry: SignalEntry): InsightInput {
           analysis: entry.analysis ?? '',
           occurred_at: entry.occurred_at,
           topics: entry.topics,
-          people: entry.public_people ?? [],
-          organizations: entry.public_organizations ?? [],
+          people: participants.public_people ?? [],
+          organizations: participants.public_organizations ?? [],
           sources: entry.public_sources ?? [],
         }),
       )

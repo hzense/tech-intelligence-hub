@@ -109,6 +109,8 @@ const errors: Record<string, string> = {
   provider_rejected: '供应商拒绝请求，请核对搜索权限、模型与账户额度。',
   timeout: '供应商响应超时，结果未知；请核对原任务和费用，不要直接重试。',
   insight_stale: '证据信号已改变或撤回，请重新生成报告。',
+  insight_publication_reader_unavailable:
+    '前台暂时无法读取公开报告。请检查 HZENSE_TOPIC_INSIGHTS_ENABLED 是否为 1，以及 HZENSE_INSIGHT_READER_DATABASE_URL 的连接和读取权限，恢复后再确认公开。',
   insight_topic_not_leaf:
     '专题范围包含父级或不可用方向。请重新选择当前可用的跟踪专题；旧配置可停用或删除，原报告不会自动改换专题。',
   insight_topic_not_tracked:
@@ -854,6 +856,7 @@ function AutomationRunRow({
     }
   }
   const diagnostic = detail?.result?.providerDiagnostic;
+  const firstTopic = Array.isArray(detail?.result?.topicIds) ? detail.result.topicIds[0] : null;
   // The old executor's minimum-cost check ran outside the provider adapter.
   // Only the adapter's own refusal confirms that the output capacity exceeded the reservation.
   const legacyOutputBudgetFailure =
@@ -930,7 +933,9 @@ function AutomationRunRow({
                     : row.status === 'failed'
                       ? '查看失败详情'
                       : row.status === 'completed' && row.result
-                        ? '阅读私有报告'
+                        ? row.publication_status === 'published'
+                          ? '查看报告详情'
+                          : '阅读私有报告'
                         : '任务详情'
                   : '查看采集详情'}
           </button>
@@ -1017,6 +1022,18 @@ function AutomationRunRow({
               {detail ? (
                 <>
                   <p>详情按需读取，不自动刷新，也不会调用 AI。</p>
+                  {row.snapshot.kind === 'topic_insight' &&
+                  row.publication_status === 'published' &&
+                  typeof firstTopic === 'string' &&
+                  /^[a-z0-9-]+$/.test(firstTopic) ? (
+                    <Link
+                      className={controls.button}
+                      href={`/topics/${firstTopic}/editions/${encodeURIComponent(row.id)}`}
+                      prefetch={false}
+                    >
+                      打开公开报告
+                    </Link>
+                  ) : null}
                   {detail.snapshot.kind === 'topic_insight' && !legacyOutputBudgetFailure ? (
                     <BudgetDetails
                       kind="topic_insight"

@@ -73,7 +73,10 @@ test('configuration connections retain role checks while execution and public re
   try {
     const mod = await fixture('../lib/server/automation-store-access.ts', {
       'server-only': '',
-      pg: `export default {Pool: class {on(){} async connect(){globalThis.__automationStorage.connections++;return {release(){}}}}};`,
+      pg: `export default {Pool: class {on(){} async connect(){const f=globalThis.__automationStorage;f.connections++;return {
+        async query(sql){f.lastSql=sql;if(f.queryError)throw Error('private database details')},
+        release(){f.releases=(f.releases??0)+1}
+      }}}};`,
       '../runtime-reader-core': `export function readRuntimeReaderConfig(env){if(new URL(env.HZENSE_RUNTIME_DATABASE_URL).protocol!=='postgresql:')throw Error('invalid')}`,
       '../local-development':
         'export const isLocalDevelopment=()=>globalThis.__automationStorage.local===true; export const isLocalRealAutomationEnabled=()=>globalThis.__automationStorage.localReal===true;',
@@ -94,7 +97,25 @@ test('configuration connections retain role checks while execution and public re
     assert.equal(globalThis.__automationStorage.acl, 1);
     await assert.rejects(mod.automationPool.connect(), /not_configured/);
     await assert.rejects(mod.insightReaderPool.connect(), /not_configured/);
+    await assert.rejects(mod.assertInsightPublicationReader(), {
+      code: 'insight_publication_reader_unavailable',
+    });
     assert.equal(globalThis.__automationStorage.connections, 1);
+    process.env.HZENSE_TOPIC_INSIGHTS_ENABLED = '1';
+    process.env.HZENSE_INSIGHT_READER_DATABASE_URL =
+      'postgresql://hzense_insight_reader:synthetic@example.invalid/test';
+    await mod.assertInsightPublicationReader();
+    assert.equal(
+      globalThis.__automationStorage.lastSql,
+      'SELECT id,result,published_at FROM public.published_topic_insights LIMIT 0',
+    );
+    const released = globalThis.__automationStorage.releases;
+    globalThis.__automationStorage.queryError = true;
+    await assert.rejects(mod.assertInsightPublicationReader(), {
+      code: 'insight_publication_reader_unavailable',
+    });
+    assert.equal(globalThis.__automationStorage.releases, released + 1);
+    globalThis.__automationStorage.queryError = false;
     globalThis.__automationStorage.deny = true;
     await assert.rejects(mod.automationConfigPool.connect(), /role_invalid/);
     globalThis.__automationStorage.deny = false;
@@ -175,6 +196,7 @@ test('inactive configuration saves without execution budgets, while enable/trigg
       export async function rejectAutomaticPublicationBeforeClaim(){globalThis.__automationService.publicationRefusals++;return true} export async function publishAutomationInsight(args){globalThis.__automationService.publications??=[];globalThis.__automationService.publications.push(args);return args}`,
       '../../../../packages/database/src/automation-contract.mjs': `${errorClass}; export const normalizeAutomationConfig=x=>x;`,
       './automation-store-access': `export const automationConfigPool={kind:'config'},automationPool={kind:'execution'};
+        export async function assertInsightPublicationReader(){if(globalThis.__automationService.readerUnavailable)throw Error('insight_publication_reader_unavailable')}
         export function automationStorageConfiguration(){if(!globalThis.__automationService.storage)throw Error('missing')}
         export function automationDatabaseConfiguration(){automationStorageConfiguration();const f=globalThis.__automationService;if((f.local&&!f.localReal)||!f.enabled)throw Error('off')}
         export async function freezeAutomationInputs(){}`,
@@ -377,6 +399,15 @@ test('inactive configuration saves without execution budgets, while enable/trigg
     f.local = false;
     f.localReal = false;
     delete process.env.HZENSE_LOCAL_DEVELOPMENT;
+    f.readerUnavailable = true;
+    const publicationsBefore = f.publications.length;
+    await assert.rejects(
+      mod.publishAutomationInsight('owner', 'run', true),
+      /insight_publication_reader_unavailable/,
+    );
+    assert.equal(f.publications.length, publicationsBefore);
+    await mod.publishAutomationInsight('owner', 'run', false);
+    assert.equal(f.publications.length, publicationsBefore + 1);
     const sourceRun = {
       id: 'source-run',
       snapshot: config,

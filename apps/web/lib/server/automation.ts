@@ -7,6 +7,7 @@ import {
   type AutomationConfig,
 } from '../../../../packages/database/src/automation-contract.mjs';
 import {
+  assertInsightPublicationReader,
   automationDatabaseConfiguration,
   automationStorageConfiguration,
   automationConfigPool,
@@ -369,15 +370,11 @@ export async function dispatchDueAutomations() {
 }
 export async function publishAutomationInsight(owner: string, id: string, confirm: boolean) {
   const local = process.env.HZENSE_LOCAL_DEVELOPMENT === '1';
-  if (local) {
-    if (!isLocalDevelopment()) throw new store.AutomationError('execution_disabled');
-    // Publishing/withdrawing an existing result is an editorial operation. It
-    // does not enable paid work, including when reviewing in local mock mode.
-    automationDatabaseConfiguration(true);
-  }
+  if (local && !isLocalDevelopment()) throw new store.AutomationError('execution_disabled');
   const pool = local ? automationConfigPool : automationPool;
   if (confirm) {
     const run = await store.readAutomationRun({ pool, owner, id });
+    await assertInsightPublicationReader();
     const signals = await readTaskPublicSignals();
     await assertTrackedInsightTopics(
       Array.isArray(run.result?.topicIds) ? run.result.topicIds : [],

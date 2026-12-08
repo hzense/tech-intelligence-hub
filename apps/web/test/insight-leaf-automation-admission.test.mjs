@@ -50,6 +50,7 @@ async function compile() {
       export async function rejectAutomaticPublicationBeforeClaim(){throw Error('unexpected automatic publication')}
       export async function publishAutomationInsight(args){globalThis.${key}.publications.push(args);return args}`,
     './automation-store-access': `export const automationConfigPool={kind:'config'},automationPool={kind:'execution'};
+      export async function assertInsightPublicationReader(){}
       export function automationStorageConfiguration(){} export function automationDatabaseConfiguration(){} export async function freezeAutomationInputs(){}`,
     './insight-topics': `import {AutomationError} from ${JSON.stringify(contract)};
       export async function assertTrackedInsightTopics(ids,signals){const f=globalThis.${key};f.topicReads++;f.scopeSignals=signals;

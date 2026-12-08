@@ -106,6 +106,7 @@ async function compile() {
     './ai-response-cost.ts': `export async function readApiCostMicrousd(){return globalThis.${key}.providerCost}`,
     './ai-model-compatibility.ts': 'export async function openRouterOptions(){return undefined}',
     './public-signal-reader-core.ts': 'export const isEditorialSignal=()=>false;',
+    './editorial-entity-links.ts': 'export const getPublishedParticipants=(signal)=>signal;',
   };
   const output = await build({
     stdin: {

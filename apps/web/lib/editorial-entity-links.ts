@@ -15,6 +15,14 @@ export type EditorialEntityCatalogEntry = {
 
 const normalized = (name: string) => name.normalize('NFKC').trim().toLocaleLowerCase('en-US');
 type EntityKind = 'person' | 'organization';
+type Participants = Pick<SignalRelations, 'public_people' | 'public_organizations'>;
+// Resource links are resolved at display time. Keep the published participants
+// for the lifetime of that projection so evidence can use the original revision.
+const publishedParticipants = new WeakMap<SignalRelations, Participants>();
+
+export function getPublishedParticipants(signal: SignalRelations): Participants {
+  return publishedParticipants.get(signal) ?? signal;
+}
 
 /** Link existing identities only. Publication of a name does not create an entity. */
 export function projectEditorialEntityLinks<T extends SignalRelations>(
@@ -86,7 +94,7 @@ export function projectEditorialEntityLinks<T extends SignalRelations>(
       });
     const people = resolve(signal.public_people ?? [], 'person');
     const organizations = resolve(signal.public_organizations ?? [], 'organization');
-    return {
+    const projected = {
       ...signal,
       entities: [
         ...new Set(
@@ -98,5 +106,7 @@ export function projectEditorialEntityLinks<T extends SignalRelations>(
       public_people: people,
       public_organizations: organizations,
     };
+    publishedParticipants.set(projected, getPublishedParticipants(signal));
+    return projected;
   });
 }
