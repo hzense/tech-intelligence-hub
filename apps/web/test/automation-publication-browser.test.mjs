@@ -476,10 +476,15 @@ test(
           f.page.once('dialog', (dialog) => dialog.accept());
           await f.page.getByRole('button', { name: '确认公开', exact: true }).click();
           await expect(f.page.getByText('专题洞察已确认公开。', { exact: true })).toBeVisible();
+          await expect(f.page.getByRole('link', { name: '打开公开报告' })).toHaveAttribute(
+            'href',
+            '/topics/ai/editions/topic-history',
+          );
           await expect(f.page.getByRole('button', { name: '撤回', exact: true })).toBeEnabled();
           f.page.once('dialog', (dialog) => dialog.accept());
           await f.page.getByRole('button', { name: '撤回', exact: true }).click();
           await expect(f.page.getByText('专题洞察已撤回。', { exact: true })).toBeVisible();
+          await expect(f.page.getByRole('link', { name: '打开公开报告' })).toHaveCount(0);
           assert.deepEqual(
             f.posts.map(({ action, confirm }) => ({ action, confirm })),
             [

@@ -306,6 +306,15 @@ OpenRouter 服务端搜索工具仍为 Beta，协议或模型支持可能变化�
 
 不在文档、日志或 PR 中记录密码、完整连接串、原件或私有候选正文。
 
+### 单独启用已公开专题的读取
+
+当生产已有 `hzense_automation_admin`、仅缺 `hzense_insight_reader` 时，使用以下两份脚本。两次连接的数据库和身份不同：
+
+1. 在 Neon 的生产 `main` 分支，连接 `neondb`，以 `neondb_owner` 执行 [创建专题读取角色](../db/roles/create_insight_reader.sql)。脚本只创建一个连接上限为 2 的无密码角色。若角色已存在，应核对其身份与权限。
+2. 在同一分支切换至 `hzense`，以数据库 owner 执行 [授予专题读取权限](../db/roles/configure_insight_reader.sql)。脚本核对角色、0026 迁移及视图的公开过滤条件后，授予数据库 CONNECT、public schema USAGE，以及 `published_topic_insights` 的 `id`、`result`、`published_at` 三列 SELECT。
+3. 私下设置该角色的密码。在 Vercel 项目的 **Production** 环境，以 Sensitive 类型保存 `HZENSE_INSIGHT_READER_DATABASE_URL`。使用该角色的 Neon **pooled** 连接，主机须含 `-pooler`，并与 `HZENSE_RUNTIME_EXPECTED_HOST` 一致。显式填写与 `HZENSE_RUNTIME_EXPECTED_PORT` 一致的端口（通常为 `5432`），数据库名与 `HZENSE_RUNTIME_EXPECTED_NAME` 一致。查询参数使用 `sslmode=verify-full&channel_binding=prefer`，密码中的特殊字符须 URL 编码。
+4. 在同一环境设置 `HZENSE_TOPIC_INSIGHTS_ENABLED=1` 并重新部署。打开 `/topics` 核对已公开报告及其详情链接。这个开关只控制专题读取。已确认公开且引用仍有效的报告会随读取恢复而展示，无需再次生成。
+
 ## 采集规则与同事件报道
 
 在自动采集任务详情中展开「查看本次检索规则与提示站点」，可核对实际发送的采集 Skill 正文 SHA-256 以及在请求字节限制内保留的站点。空列表表示本次直接开放搜索。历史任务在功能上线前没有这些回执。预算拒绝发生在发起搜索之前。

@@ -110,6 +110,17 @@ test('leaf and per-topic evidence refusal codes are exposed without raw errors',
     }
   }
 });
+test('an unavailable public insight reader is exposed as a safe service error', async () => {
+  const handler = createAutomationHandler({
+    ...deps(),
+    publish: async () => {
+      throw new AutomationError('insight_publication_reader_unavailable');
+    },
+  });
+  const response = await handler(request('POST', { action: 'publish', id: 'run', confirm: true }));
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: 'insight_publication_reader_unavailable' });
+});
 test('automatic publication unavailable is an explicit safe conflict while inactive settings remain savable', async () => {
   const handler = createAutomationHandler({
     ...deps(),

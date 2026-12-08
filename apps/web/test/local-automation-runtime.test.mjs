@@ -442,6 +442,7 @@ test('local due collection dispatches only newly queued runs and keeps disabled 
       export async function publishAutomationInsight(args){globalThis.${fixtureKey}.publications.push(args);return args}`,
     '../../../../packages/database/src/automation-contract.mjs': `${errorClass}; export const normalizeAutomationConfig=x=>x;`,
     './automation-store-access': `export const automationConfigPool={kind:'config'},automationPool={kind:'execution'};
+      export async function assertInsightPublicationReader(){if(process.env.HZENSE_TOPIC_INSIGHTS_ENABLED!=='1')throw Error('insight_publication_reader_unavailable')}
       export function automationStorageConfiguration(){}
       export function automationDatabaseConfiguration(reader){if(reader&&process.env.HZENSE_TOPIC_INSIGHTS_ENABLED!=='1')throw Error('not_configured')}
       export async function freezeAutomationInputs(){}`,
@@ -551,10 +552,14 @@ test('local due collection dispatches only newly queued runs and keeps disabled 
   await assert.rejects(service.publishAutomationInsight(owner, runId, true), /insight_stale/);
   assert.equal(state.publications.length, 2);
   process.env.HZENSE_TOPIC_INSIGHTS_ENABLED = '0';
-  await assert.rejects(service.publishAutomationInsight(owner, runId, false), /not_configured/);
+  await assert.rejects(
+    service.publishAutomationInsight(owner, runId, true),
+    /insight_publication_reader_unavailable/,
+  );
+  await service.publishAutomationInsight(owner, runId, false);
   process.env = { ...realEnvironment, VERCEL: '1' };
   await assert.rejects(service.publishAutomationInsight(owner, runId, false), /execution_disabled/);
-  assert.equal(state.publications.length, 2);
+  assert.equal(state.publications.length, 3);
   process.env = realEnvironment;
   delete process.env.HZENSE_LOCAL_DEVELOPMENT;
   delete process.env.HZENSE_LOCAL_AUTOMATION_SCHEDULER_ENABLED;

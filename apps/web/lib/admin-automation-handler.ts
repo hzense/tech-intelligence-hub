@@ -33,6 +33,7 @@ const exposed = new Set([
   'config_in_use',
   'config_deletion_unavailable',
   'insight_stale',
+  'insight_publication_reader_unavailable',
   'insight_topic_not_leaf',
   'insight_topic_not_tracked',
   'insight_insufficient_evidence',
@@ -131,7 +132,12 @@ export function createAutomationHandler(deps: Dependencies) {
           ? 400
           : safe === 'not_found'
             ? 404
-            : safe === 'not_configured' || safe === 'unavailable' || safe === 'database_unavailable'
+            : [
+                  'not_configured',
+                  'unavailable',
+                  'database_unavailable',
+                  'insight_publication_reader_unavailable',
+                ].includes(safe)
               ? 503
               : 409,
       );

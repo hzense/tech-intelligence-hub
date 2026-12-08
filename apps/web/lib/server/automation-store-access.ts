@@ -87,6 +87,19 @@ export const automationPool = {
   },
 };
 export const insightReaderPool = makePool(true);
+export async function assertInsightPublicationReader() {
+  let client: pg.PoolClient | undefined;
+  try {
+    client = await insightReaderPool.connect();
+    await client.query(
+      'SELECT id,result,published_at FROM public.published_topic_insights LIMIT 0',
+    );
+  } catch {
+    throw new AutomationError('insight_publication_reader_unavailable');
+  } finally {
+    client?.release();
+  }
+}
 export async function freezeAutomationInputs(
   owner: string,
   id: string,
