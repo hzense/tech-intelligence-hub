@@ -157,7 +157,11 @@ export function AdminAiProfiles({
         model_id: selections[key].model_id,
         prompt: String(data.get(`${key}.prompt`)),
         temperature: aiProfileDefaultTemperature,
-        max_output_tokens: Number(data.get(`${key}.tokens`)),
+        // Existing profile revisions require this field even when reports use provider defaults.
+        max_output_tokens:
+          key === 'analyze'
+            ? (editing?.stages.analyze.max_output_tokens ?? aiProfileDefaultOutputTokens.analyze)
+            : Number(data.get(`${key}.tokens`)),
         require_tools: data.get(`${key}.tools`) === 'on',
       };
     }
@@ -483,23 +487,27 @@ export function AdminAiProfiles({
                         defaultValue={editing?.stages[key].prompt ?? aiProfileDefaultPrompts[key]}
                       />
                     </label>
-                    <div className={styles.fields}>
-                      <label>
-                        输出 token 上限
-                        <input
-                          name={`${key}.tokens`}
-                          type="number"
-                          required
-                          min="128"
-                          max={key === 'extract' ? 50000 : 8192}
-                          step="1"
-                          defaultValue={
-                            editing?.stages[key].max_output_tokens ??
-                            aiProfileDefaultOutputTokens[key]
-                          }
-                        />
-                      </label>
-                    </div>
+                    {key === 'analyze' ? (
+                      <p className={styles.muted}>专题报告的输出长度由模型供应商决定。</p>
+                    ) : (
+                      <div className={styles.fields}>
+                        <label>
+                          输出 token 上限
+                          <input
+                            name={`${key}.tokens`}
+                            type="number"
+                            required
+                            min="128"
+                            max={key === 'extract' ? 50000 : 8192}
+                            step="1"
+                            defaultValue={
+                              editing?.stages[key].max_output_tokens ??
+                              aiProfileDefaultOutputTokens[key]
+                            }
+                          />
+                        </label>
+                      </div>
+                    )}
                     <label className={styles.checkbox}>
                       <input
                         name={`${key}.tools`}

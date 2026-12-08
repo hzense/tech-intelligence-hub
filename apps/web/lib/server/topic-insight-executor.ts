@@ -4,13 +4,10 @@ import { assertTrackedInsightTopics } from './insight-topics';
 import { readAiBackendConfiguration } from '../admin-ai-core';
 import { readTaskPublicSignals } from './task-public-signals';
 import { insightInput, selectInsightSignals, type TopicInsightResult } from '../topic-insight-core';
-import {
-  insightRules,
-  invokeTopicInsight,
-  TopicInsightProviderError,
-} from '../topic-insight-provider';
+import { insightRules, invokeTopicInsight } from '../topic-insight-provider';
 import { estimateGenerationTokens } from '../../../../packages/ingestion/src/signal-generation-contract.mjs';
 import { generationCost } from '../signal-generation-core';
+import { readInsightModelCapacity } from '../topic-insight-capacity';
 import { freezeAutomationInputs } from './automation-store-access';
 
 interface InsightRun {
@@ -37,6 +34,16 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     throw new Error('insight_insufficient_evidence');
   const access = await aiStageAccess(config.profileId, config.profileRevision, 'analyze', true);
   const stage = access.profile.stages.analyze;
+  const declaredMaxOutputTokens =
+    new URL(access.connection.base_url).hostname !== 'openrouter.ai' &&
+    access.connection.settings.output_price_microusd_per_million > 0
+      ? readInsightModelCapacity(
+          process.env.HZENSE_INSIGHT_MODEL_CAPACITIES,
+          access.connection.id,
+          access.connection.revision,
+          stage.model_id,
+        )
+      : undefined;
   const prompt = JSON.stringify({
     windowStart: input.windowStart,
     windowEnd: input.windowEnd,
@@ -56,13 +63,19 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
   const inputTokens =
     estimateGenerationTokens(prompt) + estimateGenerationTokens(insightRules + stage.prompt) + 2048;
   if (inputTokens > 100000) throw new Error('insight_input_too_large');
-  const estimate = generationCost(
-    inputTokens,
-    Math.min(stage.max_output_tokens, 8192),
-    access.connection.settings,
-  );
-  if (!Number.isSafeInteger(run.reserved_microusd) || estimate > run.reserved_microusd)
-    throw new Error('budget_exceeded');
+  // Every connection must cover the input and at least one output token.
+  // For a priced output the provider adapter must also verify a catalog
+  // capacity before submitting the request. Neither check caps generation.
+  function checkOutputBudget(outputTokens: number) {
+    if (
+      !Number.isSafeInteger(run.reserved_microusd) ||
+      run.reserved_microusd <= 0 ||
+      generationCost(inputTokens, outputTokens, access.connection.settings) > run.reserved_microusd
+    ) {
+      throw new Error('budget_exceeded');
+    }
+  }
+  checkOutputBudget(1);
   if (!access.apiKey) throw new Error('connection_unavailable');
   if (!run.lease_token) throw new Error('stale_attempt');
   const frozenInputs = input.signals.map(insightInput);
@@ -79,6 +92,8 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     allowedHosts: readAiBackendConfiguration(process.env).allowedHosts,
     prompt,
     inputTokens,
+    checkOutputBudget,
+    ...(declaredMaxOutputTokens !== undefined ? { declaredMaxOutputTokens } : {}),
     inputIds: input.signals.map((s) => s.id),
   });
   const result: TopicInsightResult = {
@@ -98,7 +113,6 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
       costMicrousd: generated.providerCostMicrousd!,
       costSource: 'provider' as const,
     };
-  let measured = estimate;
   try {
     if (
       [generated.inputTokens, generated.outputTokens].some(
@@ -107,22 +121,24 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
       )
     )
       throw new Error('invalid_usage');
-    // Providers that omit usage retain the existing conservative preflight
-    // estimate. Explicitly invalid telemetry is a different, unknown outcome.
     if (generated.inputTokens != null && generated.outputTokens != null)
-      measured = generationCost(
-        generated.inputTokens,
-        generated.outputTokens,
-        access.connection.settings,
-      );
+      return {
+        result,
+        costMicrousd: generationCost(
+          generated.inputTokens,
+          generated.outputTokens,
+          access.connection.settings,
+        ),
+        costSource: 'estimate' as const,
+      };
   } catch {
-    // This is after the paid call. Never let an estimator's error code be
-    // mistaken for a zero-cost preflight failure by the automation worker.
-    throw new TopicInsightProviderError(null, true);
+    // The report validated; the ledger still needs reconciliation. Keep the report
+    // even if the usage or estimate cannot be represented.
+    return { result, costMicrousd: undefined, costSource: 'reserve' as const };
   }
   return {
     result,
-    costMicrousd: measured,
-    costSource: 'estimate' as const,
+    costMicrousd: run.reserved_microusd,
+    costSource: 'reserve' as const,
   };
 }

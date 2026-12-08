@@ -65,6 +65,8 @@ test('development launcher discards all inherited service credentials and binds 
       HZENSE_LOCAL_LOGIN_TOKEN_FILE: '/stale/login.token',
       HZENSE_LOCAL_LOGIN_EXPIRES_AT: '123456',
       HZENSE_AI_ALLOWED_HOSTS: 'untrusted.invalid',
+      HZENSE_INSIGHT_MODEL_CAPACITIES:
+        '[{"connectionId":"33333333-3333-4333-8333-333333333333","connectionRevision":1,"modelId":"vendor/model","maxOutputTokens":65536}]',
       HZENSE_LOCAL_AI_MODE: 'real',
       HZENSE_AUTOMATION_ENABLED: '1',
       HZENSE_LOCAL_AUTOMATION_SCHEDULER_ENABLED: '1',
@@ -95,6 +97,7 @@ test('development launcher discards all inherited service credentials and binds 
   assert.equal(env.HZENSE_AUTOMATION_RESERVE_MICROUSD, '5000000');
   assert.equal(env.HZENSE_TOPIC_INSIGHTS_ENABLED, '1');
   assert.equal(env.HZENSE_AI_ALLOWED_HOSTS, 'openrouter.ai,ai-gateway.vercel.sh');
+  assert.equal(env.HZENSE_INSIGHT_MODEL_CAPACITIES, undefined);
   assert.equal(env.HZENSE_AUTOMATION_DISPATCH_TOKEN, undefined);
   assert.equal(env.CRON_SECRET, undefined);
   const automationTarget = new URL(env.HZENSE_AUTOMATION_DATABASE_URL);
@@ -122,6 +125,31 @@ test('development launcher discards all inherited service credentials and binds 
   ])
     assert.equal(env[key], undefined);
   assert.doesNotMatch(JSON.stringify(env), /stale-secret|stale-token|stale\/login/);
+});
+
+test('real local AI mode passes only validated optional insight capacity declarations', () => {
+  const capacity = JSON.stringify([
+    {
+      connectionId: '33333333-3333-4333-8333-333333333333',
+      connectionRevision: 1,
+      modelId: 'vendor/model',
+      maxOutputTokens: 65536,
+    },
+  ]);
+  const env = buildLocalDevelopmentEnvironment(
+    { HZENSE_INSIGHT_MODEL_CAPACITIES: capacity },
+    credentials(),
+    { ...launch, aiMode: 'real' },
+  );
+  assert.equal(env.HZENSE_INSIGHT_MODEL_CAPACITIES, capacity);
+  assert.throws(
+    () =>
+      buildLocalDevelopmentEnvironment({ HZENSE_INSIGHT_MODEL_CAPACITIES: '{' }, credentials(), {
+        ...launch,
+        aiMode: 'real',
+      }),
+    /专题模型容量配置格式无效/,
+  );
 });
 
 test('real provider mode is opt-in via a validated local launch argument', () => {

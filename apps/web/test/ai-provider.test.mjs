@@ -198,6 +198,58 @@ test('SDK fetch cannot move credentials to another endpoint, origin, query or re
   await assert.rejects(() => redirects(`${baseUrl}/models`), { code: 'redirect_blocked' });
 });
 
+test('only report transport can read the pinned model endpoint catalog', async () => {
+  const router = 'https://openrouter.ai/api/v1';
+  const model = 'vendor/report-1.0:free';
+  let resolutions = 0;
+  const create = (domain, purpose, selected = model) =>
+    createPinnedAiFetch(
+      {
+        ...config(),
+        baseUrl: domain,
+        allowedHosts: [new URL(domain).hostname],
+        requestPurpose: purpose,
+        topicInsightModelId: selected,
+      },
+      {
+        resolve: () => {
+          resolutions++;
+          return resolve();
+        },
+        request: async () => Response.json({ data: {} }),
+      },
+    );
+  const report = create(router, 'topic-insight');
+  const target = `${router}/models/${model}/endpoints`;
+  for (const [client, path, init] of [
+    [create(router, 'probe'), target],
+    [create(router, 'signal-generation'), target],
+    [create(router, 'candidate-enrichment'), target],
+    [create(baseUrl, 'topic-insight'), `${baseUrl}/models/${model}/endpoints`],
+    [report, `${target}?token=foo`],
+    [report, `${target}#fragment`],
+    [report, `${router}/models/not-this/model/endpoints`],
+    [report, `${router}/models/else/../${model}/endpoints`],
+    [report, `${router}/models/vendor%2freport-1.0:free/endpoints`],
+    [report, target, { method: 'POST' }],
+    [report, target, { method: 'GET', body: 'content' }],
+    [create(router, 'topic-insight', '../keys'), `${router}/models/../keys/endpoints`],
+    [
+      create(router, 'topic-insight', `vendor/${apiKey}`),
+      `${router}/models/vendor/${apiKey}/endpoints`,
+    ],
+  ])
+    await assert.rejects(client(path, init), { code: 'blocked_target' });
+  assert.equal(resolutions, 0);
+  assert.equal((await report(target)).status, 200);
+  const alias = '~vendor/report-latest';
+  assert.equal(
+    (await create(router, 'topic-insight', alias)(`${router}/models/${alias}/endpoints`)).status,
+    200,
+  );
+  assert.equal(resolutions, 2);
+});
+
 test('injected HTTP failures retain only sanitized status and discard provider error bodies', async () => {
   for (const status of [400, 401, 402, 403, 404, 405, 408, 413, 415, 422, 429, 500, 502, 503]) {
     let calls = 0;

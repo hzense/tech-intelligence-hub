@@ -579,7 +579,7 @@ test(
         'topic provider diagnostics explain failures without claiming zero cost',
         async () => {
           const diagnostics = [
-            ['insight_output_truncated', '专题报告达到输出长度上限'],
+            ['insight_output_truncated', '专题报告输出被截断'],
             ['insight_structured_output_invalid', '不符合报告结构要求'],
             ['invalid_insight_citation', '信号引用未通过校验'],
             ['invalid_insight', '专题报告内容未通过校验'],
@@ -618,9 +618,76 @@ test(
             ).toContainText(explanation);
           }
           const truncated = f.page.getByRole('region', { name: '专题诊断 1任务详情', exact: true });
-          await expect(truncated).toContainText('“分析”的输出上限调整为 8192');
-          await expect(truncated).toContainText('保存并选择新修订');
-          await expect(truncated).toContainText('系统不会自动重试');
+          await expect(truncated).toContainText('未保存完整报告');
+          await expect(truncated).toContainText('选择支持更长输出的模型');
+          assert.deepEqual(f.posts, []);
+          await f.close();
+        },
+      );
+      await t.test(
+        'topic fees distinguish a held reservation, a receipt, an estimate and a preflight refusal',
+        async () => {
+          const f = await setup({ kind: 'topic_insight', legacy: false });
+          const stored = [
+            {
+              result: { providerCostMicrousd: 50_000_001, estimatedCostMicrousd: 60_000_000 },
+              expected: '供应商回执金额 $50.000001',
+            },
+            { result: { estimatedCostMicrousd: 62_765_432 }, expected: '按用量估算 $62.765432' },
+          ];
+          f.props.initial.runs = stored.map(({ result }, index) => {
+            const row = {
+              id: `topic-ledger-${index}`,
+              snapshot: { name: `费用核对 ${index}`, kind: 'topic_insight' },
+              status: 'unknown',
+              phase: 'outcome_unknown',
+              publication_status: 'private',
+              error_code: 'insight_cost_exceeds_ledger',
+              created_at: '2026-12-08T00:00:00Z',
+              charged_microusd: 1_250_000,
+              cost_source: 'reserve',
+              result: {},
+            };
+            f.details.set(row.id, { ...row, result });
+            return row;
+          });
+          const refusal = {
+            ...f.props.initial.runs[0],
+            id: 'topic-capacity',
+            snapshot: { name: '容量检查', kind: 'topic_insight' },
+            status: 'failed',
+            phase: 'failed',
+            error_code: 'insight_model_capacity_unknown',
+            charged_microusd: 0,
+            cost_source: 'estimate',
+            result: null,
+          };
+          f.props.initial.runs.push(refusal);
+          await f.page.reload();
+          for (const [index, { expected }] of stored.entries()) {
+            const name = `费用核对 ${index}`;
+            const row = f.page.getByRole('row').filter({ hasText: name });
+            await expect(row).toContainText('$1.2500');
+            await expect(row).toContainText('预算暂占用');
+            await row.getByRole('button', { name: '查看待核对结果' }).click();
+            const detail = f.page.getByRole('region', { name: `${name}任务详情` });
+            await expect(detail).toContainText(expected);
+            await expect(detail).toContainText('超出账本可记录的金额范围');
+            await expect(detail).not.toContainText('尚无供应商费用回执');
+          }
+          // A list refresh can supersede an already expanded receipt.
+          f.props.initial.runs[0].charged_microusd = 2_500_000;
+          await f.page.getByRole('button', { name: '刷新列表', exact: true }).click();
+          const revised = f.page.getByRole('region', { name: '费用核对 0任务详情' });
+          await expect(revised).toContainText('$2.5000');
+          await expect(revised).toContainText('费用明细待核对');
+          await expect(revised).not.toContainText(stored[0].expected);
+          const capacity = f.page.getByRole('row').filter({ hasText: '容量检查' });
+          await expect(capacity).toContainText('调用前停止，未计费');
+          await capacity.getByRole('button', { name: '查看失败详情' }).click();
+          await expect(f.page.getByRole('region', { name: '容量检查任务详情' })).toContainText(
+            '请选择提供容量信息的模型连接',
+          );
           assert.deepEqual(f.posts, []);
           await f.close();
         },

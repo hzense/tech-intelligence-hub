@@ -37,6 +37,7 @@ async function compile() {
     '../lib/local-development': '../lib/local-development.ts',
     './local-topic-insight': '../workflows/local-topic-insight.ts',
     '../lib/topic-insight-provider': '../lib/topic-insight-provider.ts',
+    '../lib/topic-insight-settlement': '../lib/topic-insight-settlement.ts',
     './topic-insight-core.ts': '../lib/topic-insight-core.ts',
   };
   const unexpected = 'throw Error("unexpected non-local effect")';
@@ -277,6 +278,7 @@ test('local topic workflow has one fenced paid step, preserves receipts and neve
     [Error('ai_not_configured'), 'failed', 0, 'estimate'],
     [Error('invalid_configuration'), 'failed', 0, 'estimate'],
     [new mod.TopicInsightProviderError(19, true), 'failed', 19, 'provider'],
+    [new mod.TopicInsightProviderError(50_000_001, true), 'unknown', 10000, 'reserve'],
     [new mod.TopicInsightProviderError(null, true), 'unknown', 10000, 'reserve'],
     [new mod.TopicInsightProviderError(null, false), 'failed', 0, 'estimate'],
     [Error('private error with credential'), 'unknown', 10000, 'reserve'],
@@ -290,6 +292,10 @@ test('local topic workflow has one fenced paid step, preserves receipts and neve
     if (error instanceof mod.TopicInsightProviderError)
       assert.deepEqual(f.run.result.providerDiagnostic, error.diagnostic);
     if (source === 'provider') assert.equal(f.run.result.providerCostMicrousd, cost);
+    if (error.providerCostMicrousd === 50_000_001) {
+      assert.equal(f.updates.at(-1).errorCode, 'insight_cost_exceeds_ledger');
+      assert.equal(f.run.result.providerCostMicrousd, 50_000_001);
+    }
     assert.equal(JSON.stringify(f.updates).includes('credential'), false);
     assert.equal(await mod.automationWorkflow(owner, id), 'already_started_or_finished');
     assert.equal(
@@ -334,6 +340,7 @@ test('provider validation and SDK failures retain known charges without raw erro
       revision: 1,
       protocol: 'openai-compatible',
       base_url: 'https://provider.invalid/v1',
+      settings: { output_price_microusd_per_million: 0 },
     },
     stage: {
       connection_id: 'connection',

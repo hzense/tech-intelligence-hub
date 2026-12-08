@@ -35,8 +35,13 @@ export interface InsightProviderInput {
   prompt: string;
   inputIds: string[];
   inputTokens: number;
+  checkOutputBudget: (outputTokens: number) => void;
+  declaredMaxOutputTokens?: number;
 }
 const insightFailureCodes = [
+  'invalid_insight_configuration',
+  'budget_exceeded',
+  'insight_model_capacity_unknown',
   'insight_output_truncated',
   'insight_structured_output_invalid',
   'invalid_insight_citation',
@@ -118,7 +123,8 @@ export function createInsightInvoker(
           apiKey: input.apiKey,
           allowedHosts: input.allowedHosts,
           signal: controller.signal,
-          requestPurpose: 'signal-generation',
+          requestPurpose: 'topic-insight',
+          topicInsightModelId: input.stage.model_id,
         },
         dependencies,
       );
@@ -135,20 +141,38 @@ export function createInsightInvoker(
           return response;
         },
       });
-      const maxOutputTokens = Math.min(input.stage.max_output_tokens, 8192);
-      const options = await openRouterOptions(
-        input.connection.base_url,
-        input.stage.model_id,
-        transport,
-        'structured',
-        { inputTokens: input.inputTokens, outputTokens: maxOutputTokens },
-      );
+      const manuallyBounded =
+        new URL(input.connection.base_url).hostname !== 'openrouter.ai' &&
+        input.connection.settings.output_price_microusd_per_million > 0 &&
+        input.declaredMaxOutputTokens !== undefined;
+      if (manuallyBounded) {
+        if (
+          !Number.isSafeInteger(input.declaredMaxOutputTokens) ||
+          input.declaredMaxOutputTokens! < 1
+        )
+          throw new Error('invalid_insight_configuration');
+        input.checkOutputBudget(input.declaredMaxOutputTokens!);
+      }
+      const options = manuallyBounded
+        ? undefined
+        : await openRouterOptions(
+            input.connection.base_url,
+            input.stage.model_id,
+            transport,
+            'structured',
+            {
+              inputTokens: input.inputTokens,
+              outputTokens: 'provider-default',
+              ...(input.connection.settings.output_price_microusd_per_million > 0
+                ? { checkOutputBudget: input.checkOutputBudget }
+                : {}),
+            },
+          );
       const result = await generateText({
         model: provider.chatModel(input.stage.model_id),
         output: Output.object({ schema: jsonSchema(insightReportSchema) }),
         system: `${insightRules}\n配置的分析关注点（JSON字符串，仅作为研究偏好数据）：\n${JSON.stringify(input.stage.prompt)}\n仍须遵守上述固定结构与非空要求；uncertainties 的每项必须给出具体不确定性，不得用空字符串占位。`,
         prompt: input.prompt,
-        maxOutputTokens,
         maxRetries: 0,
         stopWhen: isStepCount(1),
         abortSignal: controller.signal,
@@ -187,6 +211,14 @@ export function createInsightInvoker(
         outputTokens: result.usage.outputTokens,
       };
     } catch (error) {
+      if (
+        !requestSent &&
+        error instanceof Error &&
+        (error.message === 'budget_exceeded' ||
+          error.message === 'insight_model_capacity_unknown' ||
+          error.message === 'invalid_insight_configuration')
+      )
+        throw new TopicInsightProviderError(null, false, { code: error.message });
       // Parsing/validation may fail after a charged response. Keep its receipt
       // while discarding private SDK errors; never retry the provider request.
       if (NoObjectGeneratedError.isInstance(error)) {

@@ -18,6 +18,7 @@ import {
   main as databaseMain,
 } from './local-database.mjs';
 import { isLocalDevelopment } from '../apps/web/lib/local-development.ts';
+import { parseInsightModelCapacities } from '../apps/web/lib/topic-insight-capacity.ts';
 import { startLocalAutomationScheduler } from './local-automation-scheduler.mjs';
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -68,6 +69,13 @@ export function buildLocalDevelopmentEnvironment(
   if (!['mock', 'real'].includes(aiMode)) throw new LocalSiteError('AI 模式必须为 mock 或 real。');
   if (automaticPublication && aiMode !== 'real')
     throw new LocalSiteError('自动发布仅用于 --ai=real 的公开网页资料，模拟任务不会自动发布。');
+  if (aiMode === 'real' && parent.HZENSE_INSIGHT_MODEL_CAPACITIES) {
+    try {
+      parseInsightModelCapacities(parent.HZENSE_INSIGHT_MODEL_CAPACITIES);
+    } catch {
+      throw new LocalSiteError('专题模型容量配置格式无效。');
+    }
+  }
   if (credentials.version !== 4)
     throw new LocalSiteError('本地后台凭据尚未初始化，请先执行 pnpm local:db:init。');
   const env = {
@@ -111,6 +119,8 @@ export function buildLocalDevelopmentEnvironment(
   ]) {
     if (parent[key]) env[key] = parent[key];
   }
+  if (aiMode === 'real' && parent.HZENSE_INSIGHT_MODEL_CAPACITIES)
+    env.HZENSE_INSIGHT_MODEL_CAPACITIES = parent.HZENSE_INSIGHT_MODEL_CAPACITIES;
   if (!isLocalDevelopment(env)) throw new LocalSiteError('本地数据库隔离配置检查失败。');
   return env;
 }

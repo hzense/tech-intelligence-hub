@@ -104,6 +104,111 @@ test('known provider context and completion limits reject incompatible budgets',
   assert.deepEqual(options.reasoning, { exclude: true, enabled: false });
 });
 
+test('provider-default report budgets use the catalog capacity without requesting an output size', async () => {
+  const model = { id: 'report', supported_parameters: ['structured_outputs', 'response_format'] };
+  for (const [limits, expected] of [
+    [{ context_length: 128000, top_provider: { max_completion_tokens: 64000 } }, 128000],
+    [{ context_length: 32000, top_provider: { max_completion_tokens: 64000 } }, 32000],
+    [{ context_length: 32000, top_provider: { context_length: 0 } }, 32000],
+    [{ max_model_len: 32000, max_output_tokens: 16000 }, 16000],
+    [{ max_completion_tokens: 64000 }, 64000],
+  ]) {
+    let queries = 0;
+    const observed = [];
+    const options = await openRouterOptions(
+      url,
+      'report',
+      async () => {
+        queries++;
+        return Response.json({ data: [{ ...model, ...limits }] });
+      },
+      'structured',
+      {
+        inputTokens: 12000,
+        outputTokens: 'provider-default',
+        checkOutputBudget: (capacity) => observed.push(capacity),
+      },
+    );
+    assert.equal(queries, 1);
+    assert.deepEqual(observed, [expected]);
+    assert.deepEqual(options, {
+      provider: { require_parameters: true },
+      reasoning: { exclude: true },
+    });
+  }
+  await assert.rejects(
+    openRouterOptions(
+      url,
+      'report',
+      async () => Response.json({ data: [{ ...model, context_length: 100000 }] }),
+      'structured',
+      {
+        inputTokens: 2000,
+        outputTokens: 'provider-default',
+        checkOutputBudget() {
+          throw new Error('budget_exceeded');
+        },
+      },
+    ),
+    { message: 'budget_exceeded' },
+  );
+});
+
+test('report budgets refine a broad model window using all advertised endpoints', async () => {
+  const id = 'vendor/report-v1';
+  const invoke = async (window, endpoints, observed) => {
+    const calls = [];
+    try {
+      return await openRouterOptions(
+        url,
+        id,
+        async (target) => {
+          calls.push(target);
+          if (target === `${url}/models`)
+            return Response.json({
+              data: [{ id, context_length: window, supported_parameters: parameters }],
+            });
+          assert.equal(target, `${url}/models/${id}/endpoints`);
+          return Response.json({ data: { id, endpoints } });
+        },
+        'structured',
+        {
+          inputTokens: 2000,
+          outputTokens: 'provider-default',
+          checkOutputBudget(capacity) {
+            observed.push(capacity);
+            if (capacity > 65536) throw new Error('budget_exceeded');
+          },
+        },
+      );
+    } finally {
+      assert.equal(calls.length, 2);
+    }
+  };
+  const endpoints = [
+    { max_completion_tokens: 8192, context_length: 1_000_000 },
+    { max_completion_tokens: 65536, context_length: 32000 },
+    { max_completion_tokens: 64000 },
+  ];
+  for (const window of [null, 1_000_000]) {
+    const observed = [];
+    const options = await invoke(window, endpoints, observed);
+    assert.deepEqual(observed, window ? [window, 64000] : [64000]);
+    assert.deepEqual(options, {
+      provider: { require_parameters: true },
+      reasoning: { exclude: true },
+    });
+  }
+  for (const [window, entries, reason] of [
+    [1_000_000, [...endpoints, { max_completion_tokens: 100000 }], 'budget_exceeded'],
+    [1_000_000, [...endpoints, {}], 'budget_exceeded'],
+    [null, [...endpoints, {}], 'insight_model_capacity_unknown'],
+    [null, [], 'insight_model_capacity_unknown'],
+    [1_000_000, [{ ...endpoints[0], model_id: 'other/model' }], 'budget_exceeded'],
+  ])
+    await assert.rejects(invoke(window, entries, []), { message: reason });
+});
+
 test('other providers never receive OpenRouter metadata requests or options', async () => {
   assert.equal(
     await openRouterOptions(
