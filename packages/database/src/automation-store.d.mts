@@ -1,4 +1,5 @@
 import type { AutomationConfig } from './automation-contract.mjs';
+import type { InsightBudgetCalculation } from './automation-budget-calculation.mjs';
 import { AutomationError } from './automation-contract.mjs';
 export { AutomationError } from './automation-contract.mjs';
 export const settledUnknownDiscoverySql: string;
@@ -9,6 +10,7 @@ export interface AutomationDiscoveryBudget {
   dailyLimitMicrousd: number;
   dailyUsedMicrousd: number;
   dailyRemainingMicrousd: number;
+  calculation?: InsightBudgetCalculation;
 }
 export class AutomationBudgetError extends AutomationError {
   budget: AutomationDiscoveryBudget;
@@ -74,7 +76,11 @@ export type AutomationRunView = Pick<
   | 'charged_microusd'
   | 'cost_source'
   | 'publication_status'
-> & { snapshot: Pick<AutomationConfig, 'name' | 'kind' | 'publicationMode'> };
+> & {
+  snapshot: Pick<AutomationConfig, 'name' | 'kind' | 'publicationMode'>;
+  insight_estimated_microusd?: number | null;
+  reserved_microusd?: number | null;
+};
 export interface SaveAutomationRequest {
   id: string;
   expectedRevision: number;
@@ -189,6 +195,7 @@ export function authorizeTopicInsightBudget(input: {
   id: string;
   token: string;
   estimateMicrousd: number;
+  calculation?: InsightBudgetCalculation;
   limits: Pick<AutomationLimits, 'batch' | 'daily'>;
 }): Promise<AutomationDiscoveryBudget>;
 export function beginTopicInsightExecution(input: {

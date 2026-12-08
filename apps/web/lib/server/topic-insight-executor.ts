@@ -112,6 +112,13 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
         id: run.id,
         token,
         estimateMicrousd,
+        calculation: {
+          inputTokens: budgetInputTokens,
+          outputTokens,
+          inputPriceMicrousdPerMillion: prices.input_price_microusd_per_million,
+          outputPriceMicrousdPerMillion: prices.output_price_microusd_per_million,
+          requestFeeMicrousd: requestFee,
+        },
         limits,
       });
       reserved = decision.estimatedMicrousd;

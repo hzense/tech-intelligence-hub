@@ -401,6 +401,13 @@ suite('automation role isolation and publication boundary', () => {
       const budget = await authorizeTopicInsightBudget({
         ...attempt,
         estimateMicrousd: 75000,
+        calculation: {
+          inputTokens: 2000,
+          outputTokens: 72000,
+          inputPriceMicrousdPerMillion: 1000000,
+          outputPriceMicrousdPerMillion: 1000000,
+          requestFeeMicrousd: 1000,
+        },
         limits: { batch: 1000000, daily: 50000000 },
       });
       const result = { kind: 'topic_insight', inputs, report: { title: 'JSONB roundtrip' } };
@@ -929,8 +936,15 @@ suite('automation role isolation and publication boundary', () => {
         await record({ status: 'completed', charged: used });
         const task = await queue();
         const attempt = await prepareTopic({ pool, ...task, limits: { batch: 5, daily: 10 } });
+        const calculation = {
+          inputTokens: 2,
+          outputTokens: estimateMicrousd - 2,
+          inputPriceMicrousdPerMillion: 1000000,
+          outputPriceMicrousdPerMillion: 1000000,
+          requestFeeMicrousd: 0,
+        };
         await expect(
-          authorizeTopicInsightBudget({ ...attempt, estimateMicrousd }),
+          authorizeTopicInsightBudget({ ...attempt, estimateMicrousd, calculation }),
         ).rejects.toMatchObject({
           code,
           budget: { estimatedMicrousd: estimateMicrousd, dailyRemainingMicrousd: 10 - used },
@@ -943,7 +957,7 @@ suite('automation role isolation and publication boundary', () => {
           charged_microusd: 0,
           cost_source: 'estimate',
           lease_token: null,
-          result: { insightBudget: { estimatedMicrousd: estimateMicrousd } },
+          result: { insightBudget: { estimatedMicrousd: estimateMicrousd, calculation } },
         });
         await expect(
           authorizeTopicInsightBudget({ ...attempt, estimateMicrousd: 0 }),
@@ -951,6 +965,39 @@ suite('automation role isolation and publication boundary', () => {
       });
     },
   );
+  it('lists only the saved numeric pre-call estimate on failed reports and distinguishes a legacy reservation', async () => {
+    await withBudgetFixture(async ({ queue }) => {
+      const task = await queue();
+      const summary = async () =>
+        (await readAutomationDashboard({ pool, owner: task.owner })).runs.find(
+          (run) => run.id === task.id,
+        );
+      await owner.query(
+        `UPDATE public.automation_runs SET status='failed',error_code='budget_exceeded',
+          result='{"providerDiagnostic":{"code":"budget_exceeded"}}',reserved_microusd=1250000 WHERE id=$1`,
+        [task.id],
+      );
+      expect(await summary()).toMatchObject({
+        insight_estimated_microusd: null,
+        reserved_microusd: 1250000,
+      });
+      expect((await readAutomationRunDetail({ pool, ...task })).reserved_microusd).toBe(1250000);
+      for (const [result, frozen, expected] of [
+        [{ insightBudget: { version: 1, estimatedMicrousd: 5000001 } }, null, 5000001],
+        [{}, { insightBudget: { version: 1, estimatedMicrousd: 0 } }, 0],
+        [{}, { insightBudget: { version: 1, estimatedMicrousd: { private: 'input' } } }, null],
+      ]) {
+        await owner.query(
+          'UPDATE public.automation_runs SET result=$2::jsonb,frozen_inputs=$3::jsonb WHERE id=$1',
+          [task.id, JSON.stringify(result), frozen && JSON.stringify(frozen)],
+        );
+        const row = await summary();
+        expect(row.insight_estimated_microusd).toBe(expected);
+        expect(row.result).not.toHaveProperty('insightBudget');
+        expect(row).not.toHaveProperty('frozen_inputs');
+      }
+    });
+  });
   it('admits discovery using its model estimate above the old fixed reservation', async () => {
     await withBudgetFixture(async ({ queue }) => {
       const task = await queue({ discovery: true });

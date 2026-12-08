@@ -121,6 +121,42 @@ it('can authorize a genuinely free report when the daily budget is exhausted', a
   expect(update.params[4]).toBe(0);
 });
 
+it('records the exact token bounds, rates and request fee with a refused report', async () => {
+  const f = discoveryHarness({ used: 10000000 });
+  const calculation = {
+    inputTokens: 3,
+    outputTokens: 128000,
+    inputPriceMicrousdPerMillion: 200000,
+    outputPriceMicrousdPerMillion: 500000,
+    requestFeeMicrousd: 7,
+  };
+  const attempt = { ...f.input, estimateMicrousd: 64008, calculation };
+  await expect(authorizeTopicInsightBudget(attempt)).rejects.toMatchObject({
+    code: 'insight_daily_budget_exceeded',
+    budget: { estimatedMicrousd: 64008, calculation },
+  });
+  const update = f.calls.find(({ sql }) => sql.startsWith('UPDATE public.automation_runs'));
+  expect(JSON.parse(update.params[4]).calculation).toEqual(calculation);
+
+  const invalid = discoveryHarness();
+  for (const bad of [
+    { ...calculation, requestFeeMicrousd: 0 },
+    { ...calculation, inputTokens: -1 },
+    { ...calculation, unexpected: 'untrusted' },
+    {
+      ...calculation,
+      get inputTokens() {
+        throw new Error('must not read accessors');
+      },
+    },
+  ]) {
+    await expect(
+      authorizeTopicInsightBudget({ ...attempt, pool: invalid.pool, calculation: bad }),
+    ).rejects.toThrow('invalid_request');
+  }
+  expect(invalid.pool.connect).not.toHaveBeenCalled();
+});
+
 describe('dynamic discovery admission', () => {
   it('reserves the model estimate after the global and task locks using one UTC day', async () => {
     const f = discoveryHarness({ used: 2500000 });

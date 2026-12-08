@@ -35,8 +35,9 @@ async function compile({ realTopics = false } = {}) {
       'export const estimateGenerationTokens=()=>100;',
     '../signal-generation-core': `export const generationCost=(...args)=>globalThis.${key}.generationCost(...args);`,
     './automation-limits': 'export const automationLimits=()=>({batch:1000000,daily:2000000});',
-    '../../../../packages/database/src/automation-store.mjs': `export async function authorizeTopicInsightBudget({estimateMicrousd}) {
+    '../../../../packages/database/src/automation-store.mjs': `export async function authorizeTopicInsightBudget({estimateMicrousd,calculation}) {
       const f=globalThis.${key};
+      f.budgetReceipt={estimateMicrousd,calculation};
       if (f.denyBudget) {
         f.run.status='failed';f.run.phase='insight_failed';f.run.error_code='insight_batch_budget_exceeded';f.run.charged_microusd=0;f.run.lease_token=null;
         throw Error(f.run.error_code);
@@ -230,6 +231,16 @@ test('topic accounting keeps provider receipts and reserves every ambiguous post
   assert.equal(insufficient.run.error_code, 'insight_batch_budget_exceeded');
   assert.equal(insufficient.run.charged_microusd, 0);
   assert.equal(insufficient.calls, 0);
+  const { calculation } = insufficient.budgetReceipt;
+  assert.ok(calculation.inputTokens > insufficient.providerInput.inputTokens);
+  assert.deepEqual(calculation, {
+    inputTokens: calculation.inputTokens,
+    outputTokens: 128000,
+    inputPriceMicrousdPerMillion: 1000000,
+    outputPriceMicrousdPerMillion: 2000000,
+    requestFeeMicrousd: 0,
+  });
+  assert.equal(insufficient.budgetReceipt.estimateMicrousd, calculation.inputTokens + 256000);
 
   const priced = fixture({});
   priced.run.reserved_microusd = 0;
@@ -241,6 +252,14 @@ test('topic accounting keeps provider receipts and reserves every ambiguous post
   assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
   assert.equal(priced.calls, 1);
   assert.ok(priced.run.reserved_microusd > 0);
+  assert.deepEqual(priced.budgetReceipt.calculation, {
+    inputTokens: calculation.inputTokens,
+    outputTokens: 128000,
+    inputPriceMicrousdPerMillion: 200000,
+    outputPriceMicrousdPerMillion: 500000,
+    requestFeeMicrousd: 7,
+  });
+  assert.equal(priced.run.reserved_microusd, Math.ceil(calculation.inputTokens / 5) + 64000 + 7);
   assert.equal(priced.run.charged_microusd, 10); // 10 input and 2 output tokens plus the request fee
   const long = fixture({ outputTokens: 14000 });
   assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
