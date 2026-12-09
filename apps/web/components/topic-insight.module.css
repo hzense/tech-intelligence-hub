@@ -115,13 +115,6 @@
   grid-column: 1;
 }
 
-.sectionHeading span {
-  color: var(--brand);
-  font-size: 0.72rem;
-  font-weight: 900;
-  letter-spacing: 0.13em;
-}
-
 .sectionHeading h2 {
   margin: 0.8rem 0 1.6rem;
   font-size: clamp(1.8rem, 3.4vw, 3rem);
@@ -152,7 +145,7 @@
   letter-spacing: 0.08em;
 }
 
-.sectionEvidence ul,
+.sectionEvidence ol,
 .uncertainties ul {
   margin: 0.7rem 0 0;
   padding-left: 1.2rem;
@@ -208,4 +201,280 @@
     grid-row: auto;
     margin-top: 1rem;
   }
+}
+
+.conclusions {
+  margin-bottom: 2.5rem;
+}
+
+.conclusions h2,
+.coverageCaption h2 {
+  margin: 0;
+  font-size: clamp(1.3rem, 2.4vw, 1.8rem);
+  letter-spacing: -0.035em;
+}
+
+.finding {
+  padding: clamp(1rem, 3vw, 2rem);
+  margin: 1rem 0 0;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--brand);
+  border-radius: 0 0 14px 14px;
+  background: var(--surface);
+}
+
+.finding h3 {
+  max-width: 46em;
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(1.15rem, 2vw, 1.55rem);
+  line-height: 1.55;
+}
+
+.findingGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2rem;
+  margin-top: 1.3rem;
+}
+
+.facts {
+  align-self: start;
+  position: relative;
+  padding: 1rem;
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+
+.facts::after {
+  content: '';
+  position: absolute;
+  left: 100%;
+  top: 1.65rem;
+  width: 2rem;
+  border-top: 1px solid var(--brand);
+}
+
+.facts h4,
+.interpretation dt {
+  margin: 0;
+  color: var(--brand);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.facts ol {
+  margin: 0;
+  padding-left: 1.15rem;
+}
+
+.facts li {
+  margin-top: 0.9rem;
+}
+
+.facts blockquote {
+  margin: 0 0 0.25rem;
+  line-height: 1.7;
+  white-space: pre-line;
+}
+
+.facts a,
+.jump,
+.coverageSources a,
+.inlineCitation {
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.facts a,
+.jump {
+  font-size: 0.86rem;
+}
+
+.jump {
+  display: inline-block;
+  margin-top: 0.65rem;
+}
+
+.interpretation {
+  margin: 1.15rem 0 0;
+  padding: 0 0 0 1rem;
+  border-left: 1px solid var(--brand);
+}
+
+.interpretation dt {
+  position: relative;
+}
+
+.interpretation dt::before {
+  content: '';
+  position: absolute;
+  left: calc(-1rem - 4px);
+  top: 0.45rem;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+.interpretation dd {
+  margin: 0.25rem 0 1rem;
+  line-height: 1.65;
+}
+
+.interpretation dd:last-child {
+  margin-bottom: 0;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin: 1.25rem 0 0.7rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.sampleKey,
+.citedKey {
+  width: 0.85rem;
+  height: 0.55rem;
+  border-radius: 2px;
+}
+
+.sampleKey,
+.sampleBar {
+  background: color-mix(in srgb, var(--brand) 24%, var(--surface));
+}
+
+.citedKey,
+.citedBar {
+  background: var(--brand);
+}
+
+.coverageRow {
+  border-top: 1px solid var(--line);
+}
+
+.coverageRow summary {
+  display: grid;
+  grid-template-columns: auto minmax(5em, 0.8fr) minmax(2rem, 2fr) auto;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.65rem 0;
+  font-size: 0.88rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.coverageRow summary::-webkit-details-marker {
+  display: none;
+}
+
+.coverageRow summary::before {
+  content: '';
+  width: 0.42rem;
+  height: 0.42rem;
+  border-right: 1.5px solid var(--brand);
+  border-bottom: 1.5px solid var(--brand);
+  transform: rotate(-45deg);
+}
+
+.coverageRow[open] summary::before {
+  transform: rotate(45deg);
+}
+
+.coverageTrack {
+  position: relative;
+  height: 0.7rem;
+}
+
+.coverageTrack i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 0 2px 2px 0;
+}
+
+.coverageCount {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.coverageSources {
+  padding-left: 2em;
+  line-height: 1.65;
+  font-size: 0.9rem;
+}
+
+.report :where(a, summary):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+}
+
+@media (max-width: 760px) {
+  .findingGrid {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .facts::after {
+    top: 100%;
+    left: 1rem;
+    width: 0;
+    height: 1.25rem;
+    border-left: 1px solid var(--brand);
+  }
+
+  .interpretation {
+    margin-left: 1rem;
+  }
+
+  .coverageRow summary {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .coverageTrack {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+}
+
+.argumentSection {
+  padding: 2rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.facts h3 {
+  margin: 0;
+  color: var(--brand);
+  font-size: 0.85rem;
+}
+
+.facts p {
+  margin: 0.6rem 0 0;
+  line-height: 1.8;
+  white-space: pre-line;
+}
+
+.interpretation > div + div {
+  margin-top: 1rem;
+}
+
+.argumentRefs {
+  margin-top: 1rem;
+  font-size: 0.86rem;
+  line-height: 1.7;
+}
+
+.argumentRefs summary {
+  color: var(--brand);
+  cursor: pointer;
 }

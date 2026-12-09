@@ -98,7 +98,7 @@ async function compile() {
         await f.providerFetch('https://provider.invalid/v1/chat/completions',{method:'POST'});
         if(f.noObject)throw new NoObjectGeneratedError(f);
         if(f.sdkFailure)throw Error('private SDK response includes synthetic-key');
-        const report={title:'report',summary:'summary',sections:[{heading:'Evidence',body:'The cited evidence remains uncertain.',signalIds:[f.invalidCitation?'invented':'signal']}],uncertainties:f.invalidReport?['']:['Coverage has not been independently verified.']};
+        const report={title:'report',summary:'summary',conclusions:[{claim:'The trial is a pilot.',evidence:[{signalId:'signal',fact:f.invalidExcerpt?'Trials in every site.':'One site trial.'}],implication:'Replication is needed.',limitation:'One site.',watchFor:'Look for independent rollout.'}],sections:[{heading:'Evidence',body:'The cited evidence remains uncertain.',signalIds:[f.invalidCitation?'invented':'signal']}],uncertainties:f.invalidReport?['']:['Coverage has not been independently verified.']};
         return {finishReason:f.finishReason??'stop',toolCalls:f.toolCalls??[],output:f.output??report,response:{id:f.generationId},usage:{inputTokens:1,outputTokens:2}};
       }`,
     '@ai-sdk/openai-compatible': `export function createOpenAICompatible(options){globalThis.${key}.providerFetch=options.fetch;return {chatModel:()=>({})}}`,
@@ -353,7 +353,7 @@ test('provider validation and SDK failures retain known charges without raw erro
     apiKey: 'synthetic-key',
     allowedHosts: ['provider.invalid'],
     prompt: 'test',
-    inputIds: ['signal'],
+    inputSignals: [{ id: 'signal', title: 'Pilot', summary: 'One site trial.' }],
     inputTokens: 1,
     authorizeBudget: async () => {},
   };
@@ -374,6 +374,15 @@ test('provider validation and SDK failures retain known charges without raw erro
         code: 'invalid_insight_citation',
         finishReason: 'stop',
         field: 'sections.signalIds',
+        reason: 'invalid_citation',
+      },
+    ],
+    [
+      { invalidExcerpt: true },
+      {
+        code: 'invalid_insight_citation',
+        finishReason: 'stop',
+        field: 'conclusions.evidence.fact',
         reason: 'invalid_citation',
       },
     ],

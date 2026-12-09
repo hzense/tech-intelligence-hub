@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="核对具身智能、半导体供应链、推理基础设施、AI 安全性及运行时安全的证据，区分现场测量、产品能力与待验证效果。"
+    />
+    <title>
+      机器人已有现场性能数据，算力供给、数据边界与安全效果仍需分别验收｜HZense 专题洞察审阅样稿
+    </title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #172d35;
+        --muted: #4a6369;
+        --teal: #07695e;
+        --light: #e7f2ef;
+        --rust: #94502e;
+        --rule: #bdd0ca;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f7f8f3;
+        color: var(--ink);
+        font:
+          1.03rem/1.82 'Source Sans 3',
+          'PingFang SC',
+          'Microsoft YaHei',
+          sans-serif;
+        overflow-wrap: break-word;
+      }
+      main {
+        max-width: 59rem;
+        padding: 2rem clamp(1.05rem, 5vw, 4.4rem) 4rem;
+        margin: auto;
+      }
+      header {
+        border-top: 5px solid var(--teal);
+        padding-top: 1rem;
+      }
+      .mast {
+        display: flex;
+        justify-content: space-between;
+        gap: 0.6rem 1rem;
+        flex-wrap: wrap;
+        align-items: baseline;
+        color: var(--muted);
+        font-size: 0.88rem;
+      }
+      .mast strong {
+        color: var(--teal);
+        font-size: 1.16rem;
+      }
+      h1,
+      h2,
+      h3 {
+        line-height: 1.36;
+        text-wrap: pretty;
+      }
+      h1 {
+        margin: 1.45rem 0 1rem;
+        font:
+          650 clamp(2.15rem, 4.5vw, 3.8rem)/1.2 'Source Han Serif SC',
+          'Songti SC',
+          'STSong',
+          serif;
+      }
+      h2 {
+        font-size: clamp(1.32rem, 3vw, 1.88rem);
+        margin: 2.45rem 0 0.75rem;
+      }
+      h3 {
+        font-size: 1.06rem;
+        margin: 1rem 0 0.35rem;
+      }
+      p {
+        margin: 0.55rem 0;
+      }
+      a {
+        color: #075e57;
+        text-decoration-thickness: 1px;
+        text-underline-offset: 0.19em;
+      }
+      a:hover,
+      a:focus-visible {
+        color: #8a4625;
+      }
+      a:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 3px;
+      }
+      .lead {
+        font-size: 1.17rem;
+        margin: 1.1rem 0 0.8rem;
+      }
+      .scope,
+      figcaption,
+      .sources,
+      footer {
+        font-size: 0.91rem;
+        color: var(--muted);
+      }
+      .scope {
+        border-bottom: 1px solid var(--rule);
+        padding-bottom: 1.2rem;
+      }
+      .proof {
+        font-size: 0.84em;
+        white-space: nowrap;
+      }
+      figure {
+        margin: 1.2rem 0 1rem;
+        background: white;
+        border: 1px solid var(--rule);
+        border-radius: 0.65rem;
+        padding: clamp(1rem, 3vw, 1.6rem);
+      }
+      figcaption {
+        margin-top: 0.9rem;
+      }
+      .column-title {
+        margin: 0 0 0.75rem;
+        font-size: 1.13rem;
+      }
+      .bars {
+        max-width: 39rem;
+      }
+      .measure {
+        display: grid;
+        grid-template-columns: minmax(4.5rem, 5.5rem) minmax(0, 1fr) 4.5rem;
+        gap: 0.65rem;
+        margin: 0.7rem 0;
+        align-items: center;
+      }
+      .measure strong {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      .track {
+        height: 1rem;
+        background: #e7eeeb;
+        border-left: 1px solid var(--ink);
+      }
+      .bar {
+        display: block;
+        height: 100%;
+      }
+      .cpu {
+        width: 100%;
+        background: #71878b;
+      }
+      .npu {
+        width: 5.88235%;
+        background: var(--teal);
+      }
+      .axis {
+        display: flex;
+        justify-content: space-between;
+        margin: 0 5.15rem 0 6.15rem;
+        color: var(--muted);
+        font-size: 0.78rem;
+      }
+      .milestones {
+        padding: 0;
+        margin: 0;
+        list-style: none;
+      }
+      .milestones li {
+        display: grid;
+        grid-template-columns: 7rem 1fr;
+        gap: 1rem;
+        position: relative;
+        margin: 0;
+        padding: 0.2rem 0 0.9rem;
+      }
+      .milestones li:last-child {
+        padding-bottom: 0;
+      }
+      .period {
+        color: var(--rust);
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
+      }
+      .milestones li div {
+        border-left: 2px solid #cba891;
+        padding-left: 1rem;
+      }
+      .milestones strong {
+        display: block;
+      }
+      .milestones small {
+        color: var(--muted);
+        display: block;
+        font-size: 0.9rem;
+      }
+      aside {
+        padding: 0.7rem 1.05rem;
+        background: var(--light);
+        border-left: 0.22rem solid var(--teal);
+        margin: 1rem 0;
+      }
+      aside h3 {
+        margin-top: 0.2rem;
+      }
+      .sources {
+        padding-left: 1.4rem;
+      }
+      .sources li {
+        padding: 0.4rem 0;
+      }
+      .sources li::marker {
+        color: var(--ink);
+        font-weight: 700;
+      }
+      .links {
+        display: inline-flex;
+        gap: 0 0.8rem;
+        flex-wrap: wrap;
+      }
+      footer {
+        border-top: 1px solid var(--rule);
+        padding-top: 1rem;
+        margin-top: 2rem;
+      }
+      @media (max-width: 33rem) {
+        .measure {
+          grid-template-columns: 4.5rem minmax(0, 1fr) 4.1rem;
+          gap: 0.4rem;
+        }
+        .axis {
+          margin: 0 4.5rem 0 4.9rem;
+        }
+        .milestones li {
+          grid-template-columns: 1fr;
+          gap: 0.1rem;
+        }
+      }
+      @media print {
+        main {
+          padding: 0;
+          max-width: none;
+        }
+        body {
+          background: white;
+        }
+        figure,
+        aside,
+        li {
+          break-inside: avoid;
+        }
+        .bar {
+          border-bottom: 0.9rem solid currentColor;
+        }
+        .cpu {
+          color: #71878b;
+        }
+        .npu {
+          color: var(--teal);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="mast">
+          <strong>HZense · 专题洞察</strong><span>审阅样稿 · 2026 年 12 月 9 日</span>
+        </div>
+        <h1>机器人已有现场性能数据，算力供给、数据边界与安全效果仍需分别验收</h1>
+        <p class="lead">
+          电厂巡检机器人在同一读表任务上的处理时间已从 1.7 秒缩短至约 0.1
+          秒。这个结果值得复测；要扩大采购，还要看客户验收与持续使用。半导体企业公布的是未来产能目标，AWS
+          已推出企业机房内的托管推理；前者要查实际出货，后者要审计数据流向。机器人动作是否安全、企业运行时策略能否生效，也分别需要真机记录和处置日志。<a
+            class="proof"
+            href="#s1"
+            >[1]</a
+          >
+          <a class="proof" href="#s5">[5]</a> <a class="proof" href="#s7">[7]</a>
+          <a class="proof" href="#s8">[8]</a> <a class="proof" href="#s9">[9]</a>
+        </p>
+        <p class="scope">
+          观察窗口为 2026 年 11 月 8 日至 12 月 8 日（UTC）。从<a
+            href="https://hzense.com/topics/topic-semiconductor-supply-chain/editions/57f342d8-6880-4b5e-bedf-f708f1db77ee"
+            >原报告的 36 条输入</a
+          >中选择可回溯的案例，覆盖具身智能、半导体供应链、推理基础设施、AI 安全性和 AI
+          运行时安全五个专题。全文关注产品与业务验收条件；单个案例仅支持其已披露范围内的判断。
+        </p>
+      </header>
+      <section>
+        <h2>电厂数据支持重复试点，整机收益还需另测</h2>
+        <p>
+          DEEPX 报告，Huriot Robotics 在巡检机器人上集成了 DX-M1
+          神经网络处理器，并用运行中电厂采集的图像验证读表。它报告了 CPU
+          基线、任务范围和延迟，也给出现场图像读数成功率
+          99.67%。这些信息足以设计一次可对照的复测。<a class="proof" href="#s1">[1]</a>
+        </p>
+        <figure aria-labelledby="latency-title">
+          <h3 id="latency-title" class="column-title">
+            同一项数字仪表识别任务，用时从 1.7 秒降至约 0.1 秒
+          </h3>
+          <div class="bars">
+            <div class="measure">
+              <span>CPU</span><span class="track" aria-hidden="true"><i class="bar cpu"></i></span
+              ><strong>1.7 秒</strong>
+            </div>
+            <div class="measure">
+              <span>DX-M1</span><span class="track" aria-hidden="true"><i class="bar npu"></i></span
+              ><strong>约 0.1 秒</strong>
+            </div>
+            <div class="axis" aria-hidden="true"><span>0 秒</span><span>1.7 秒</span></div>
+          </div>
+          <figcaption>
+            图 1 · 两阶段数字仪表识别延迟，条长使用同一零起点。数字由 DEEPX 在 12 月 1
+            日披露，终点为约数。99.67%
+            衡量图像读数成功率，整条巡检路线的用时、人工复核率与能耗在该材料中均未量化。<a
+              href="#s1"
+              >来源 1</a
+            >
+          </figcaption>
+        </figure>
+        <p>
+          <strong>如何检验。</strong>在第二座电厂固定相机、仪表种类和任务样本，同步记录旧系统与
+          DX-M1
+          的端到端延迟、读错率及需人工复核的次数。若芯片处理仍变快而人工复核不减，下一轮投入应优先改善取景、识别或工作流程；若整条路线用时也下降，才有依据扩大部署。
+        </p>
+      </section>
+      <section>
+        <h2>交付、训练、量产分属不同阶段，应分别验收</h2>
+        <p>
+          优必选向媒体确认与永达签署协议，计划年内交付 400 台 U1
+          Pro，面向汽车零售门店的体验、推广与服务。小鹏公布的则是 IRON
+          在自家门店训练和对外发布的时间表。前者给出了客户与数量，后者给出了试用场景和行动日期。追踪报道时，应对照各自的承诺收集证据。<a
+            class="proof"
+            href="#s2"
+            >[2]</a
+          >
+          <a class="proof" href="#s3">[3]</a>
+        </p>
+        <figure aria-labelledby="milestone-title">
+          <h3 id="milestone-title" class="column-title">
+            按各方披露的目标，最早可核对的是门店交付
+          </h3>
+          <ol class="milestones">
+            <li>
+              <span class="period">2026 年底</span>
+              <div>
+                <strong>优必选／永达 · 计划交付 400 台</strong
+                ><small>看买方累计验收数、实际投放门店及用途。<a href="#s2">来源 2</a></small>
+              </div>
+            </li>
+            <li>
+              <span class="period">2027 上半年</span>
+              <div>
+                <strong>小鹏 · 一季度门店训练，二季度目标公开发布</strong
+                ><small
+                  >看门店训练是否开始，再单独核对产品是否如期发布。<a href="#s3">来源 3</a></small
+                >
+              </div>
+            </li>
+            <li>
+              <span class="period">2027 年内</span>
+              <div>
+                <strong>Resonac · 目标启动 RR-X 封装绝缘膜量产</strong
+                ><small
+                  >看开始量产日期、批次出货或客户验证；公司未给出具体季度。<a href="#s4"
+                    >来源 4</a
+                  ></small
+                >
+              </div>
+            </li>
+            <li>
+              <span class="period">2029 年中</span>
+              <div>
+                <strong>矽品 · 先进封装产能拟增至三倍</strong
+                ><small>看双方界定的产品范围、基期与实际可用产能。<a href="#s5">来源 5</a></small>
+              </div>
+            </li>
+          </ol>
+          <figcaption>
+            图 2 ·
+            时间标签为各方披露的计划或目标，按期复核，节点间距不表示时长。不同项目之间没有可由这些资料证明的供货关系。
+          </figcaption>
+        </figure>
+        <p>
+          <strong>替代解释。</strong>零售门店可以为了展示、导流而购买机器人。即使按期交付 400
+          台，若报告只有发货量，仍无法评价机器人替代了多少重复服务、持续运行多久。买方按门店披露的使用时数、人工接管率及复购记录，会比发布会次数更能改变对商业成熟度的判断。<a
+            class="proof"
+            href="#s2"
+            >[2]</a
+          >
+        </p>
+      </section>
+      <section>
+        <h2>两项封装公告都能解释未来投入，当前供给仍缺产出数据</h2>
+        <p>
+          Resonac 已完成 RR-X 材料开发，并公布内部可靠性测试。其目标是 2027 年启动批量生产。矽品与
+          NVIDIA 公布多年扩产协议，矽品给出到 2029 年中产能增至三倍的目标，NVIDIA
+          对应披露面向其平台的合约产能扩张。前者推进了一种材料的可用性，后者安排封装产线，两份公告都未给出当期新增合格出货量。<a
+            class="proof"
+            href="#s4"
+            >[4]</a
+          >
+          <a class="proof" href="#s5">[5]</a>
+        </p>
+        <p>
+          <strong>对资源决策的含义。</strong
+          >在评估近期交期时，仍应采用已经验证的交付周期；在评估中长期供给时，把两项公告列为待跟踪项目。若厂商公布稳定出货与合格率、客户同步确认交期缩短，再上调可用供给假设。产能建设提前、良率爬坡落后或需求同步上涨，都会使原来的时间推算失准。
+        </p>
+      </section>
+      <section>
+        <h2>推理可以留在客户机房，托管权限仍需单独审计</h2>
+        <p>
+          AWS 在 12 月 2 日宣布，客户可以通过 Bedrock 在部署于自有数据中心的 AI Factories 上运行
+          Claude 推理。设备与服务仍由 AWS
+          托管，型号可用性因地区而异。对需要数据驻留的团队，采购评估由此多了一个选择：可把推理地点与由谁运维拆开决定。<a
+            class="proof"
+            href="#s7"
+            >[7]</a
+          >
+        </p>
+        <p>
+          <strong>何时采信。</strong>AWS 披露了 Nitro
+          对运营人员访问的限制。若项目要求提示词、输出和日志均留在本地，验收仍需逐项核对这些数据的存储地点、谁能访问、异常时如何审计。若其中一类流向尚未说明，应只记录已经证实的推理地点，对整体数据驻留保留判断。
+        </p>
+      </section>
+      <section>
+        <h2>AI 安全需要两次验收，分别看实际动作和策略执行</h2>
+        <h3>AI 安全性看系统实际做了什么</h3>
+        <p>
+          ExecGap
+          研究团队在仿真与真机实验中观察到，模型预测的动作与机器人能执行的动作可能出现偏差。因而只检查模型给出的指令，会漏掉控制与硬件执行带来的问题。部署评估应同时记录预测动作、实际完成情况及人工接管；如果同一任务在不同本体上有不同结果，应分别报告。研究提供了受控实验，并未测量生产现场的事故频率。<a
+            class="proof"
+            href="#s8"
+            >[8]</a
+          >
+        </p>
+        <h3>AI 运行时安全看告警触发后发生了什么</h3>
+        <p>
+          Palo Alto Networks 公布的集成可把 AI
+          运行时告警与终端、身份等活动关联，帮助调查。HiddenLayer
+          的公告则明确区分了现有的智能体能力发现和策略测试，以及后续才支持的能力允许／禁止强制执行。采购方应在自己的代表性工作流上分别核对告警记录、处置动作及合法业务的误阻率。只有检测记录时，证据支持“可发现”；要支持“可拦截”，还需实际处置日志。<a
+            class="proof"
+            href="#s9"
+            >[9]</a
+          >
+          <a class="proof" href="#s10">[10]</a>
+        </p>
+      </section>
+      <aside aria-labelledby="independence">
+        <h3 id="independence">如何计算证据的独立性</h3>
+        <p>
+          小鹏的 VLA 3.0 和 IRON 来自 11 月 25 日同一篇公告，WorldGPT 来自 11 月 24
+          日另一篇公告。三条信号覆盖两个原文页面，发布方都是小鹏。这能说明该公司的产品布局，独立客户是否复现，仍需另找材料。<a
+            class="proof"
+            href="#s3"
+            >[3]</a
+          >
+          <a class="proof" href="#s6">[6]</a>
+        </p>
+      </aside>
+      <section>
+        <h2>来源与核对口径</h2>
+        <p class="scope">
+          以下日期为原文发布日期。企业公告可确认公司披露了什么；厂商自测的性能、未来计划与行业推断在上文分别注明。
+        </p>
+        <ol class="sources">
+          <li id="s1">
+            <strong>DEEPX，2026-12-01。</strong>厂商现场验证报告。<span class="links"
+              ><a href="https://newsroom.deepx.ai/news/dx-m1-powers-patrol-robot">DEEPX 原文</a
+              ><a href="https://hzense.com/signals/editorial-978e8a2fde0afb1bd33c076a8a32cdfb"
+                >巡检机器人信号</a
+              ></span
+            >
+          </li>
+          <li id="s2">
+            <strong>澎湃新闻，2026-11-11。</strong
+            >记者直接向优必选核实，证据为卖方口径；未取得买方验收单。<span class="links"
+              ><a href="https://www.thepaper.cn/newsDetail_forward_34455328">原始采访报道</a
+              ><a href="https://hzense.com/signals/editorial-68d5ead153d68ce32c26236106209908"
+                >采购协议信号</a
+              ></span
+            >
+          </li>
+          <li id="s3">
+            <strong>小鹏，2026-11-25。</strong>VLA 3.0 与 IRON 合并发布。<span class="links"
+              ><a href="https://www.xpeng.com/news/01a212b0d830a1e838d68a02a2110174">小鹏公告</a
+              ><a href="https://hzense.com/signals/editorial-249931f81cfc4980e5b1b0b56bc14899"
+                >VLA 3.0 信号</a
+              ><a href="https://hzense.com/signals/editorial-7de56216c2e3a31b275f3471a549fffd"
+                >IRON 信号</a
+              ></span
+            >
+          </li>
+          <li id="s4">
+            <strong>Resonac，2026-11-25。</strong>企业披露材料研发、内部测试与量产目标。<span
+              class="links"
+              ><a href="https://www.resonac.com/news/2026/11/25/4125.html">Resonac 公告</a
+              ><a href="https://hzense.com/signals/editorial-9d9beb1de554d61f09c731fe9e9c0fc5"
+                >RR-X 信号</a
+              ></span
+            >
+          </li>
+          <li id="s5">
+            <strong>NVIDIA（2026-11-17）与矽品（2026-11-18）。</strong
+            >协议双方披露，本站引用的行业报道发表于 11 月 20 日。<span class="links"
+              ><a href="https://www.spilglobal.com/NewsDetail/63c1aba5d14bac8c">矽品公告</a
+              ><a
+                href="https://nvidianews.nvidia.com/news/nvidia-expands-commitments-with-supply-chain-partners-to-support-ai-infrastructure-buildout"
+                >NVIDIA 公告</a
+              ><a href="https://hzense.com/signals/editorial-0b218c38d26e3e82e78c3c29a282e572"
+                >封装扩产信号</a
+              ></span
+            >
+          </li>
+          <li id="s6">
+            <strong>小鹏，2026-11-24。</strong>WorldGPT 单独公告。<span class="links"
+              ><a href="https://www.xpeng.com/news/01a20bcf44b3a1e838d68a02a2110153">小鹏公告</a
+              ><a href="https://hzense.com/signals/editorial-f1a98f2eb79b773aca0d108c21ca7a16"
+                >WorldGPT 信号</a
+              ></span
+            >
+          </li>
+          <li id="s7">
+            <strong>AWS，2026-12-02。</strong>产品方说明推理位置、托管方式与隔离机制。<span
+              class="links"
+              ><a
+                href="https://aws.amazon.com/about-aws/whats-new/2026/12/ai-factories-frontiermodels-on-premises/"
+                >AWS 公告</a
+              ><a href="https://hzense.com/signals/editorial-048983ce471e36a5028c6f180bb48b19"
+                >本地推理信号</a
+              ></span
+            >
+          </li>
+          <li id="s8">
+            <strong>ExecGap 作者，2026-11-18。</strong
+            >作者提交的研究论文摘要，包含仿真和真机实验范围。<span class="links"
+              ><a href="https://arxiv.org/abs/2611.23714">研究摘要</a
+              ><a href="https://hzense.com/signals/editorial-638b546f6bbec86b72aa06975af2c93c"
+                >动作与执行偏差信号</a
+              ></span
+            >
+          </li>
+          <li id="s9">
+            <strong>Palo Alto Networks，2026-11-13。</strong>厂商描述 Cortex XSIAM 与 Prisma AIRS
+            的告警关联功能。<span class="links"
+              ><a
+                href="https://www.paloaltonetworks.com/blog/security-operations/protecting-enterprise-ai-with-cortex-xsiam/"
+                >厂商说明</a
+              ><a href="https://hzense.com/signals/editorial-d9b3c370227b59c8062796f99e6e6011"
+                >运行时检测信号</a
+              ></span
+            >
+          </li>
+          <li id="s10">
+            <strong>HiddenLayer，2026-11-30。</strong
+            >厂商分别披露已提供的能力发现、策略测试和计划中的强制执行。<span class="links"
+              ><a
+                href="https://www.hiddenlayer.com/news/hiddenlayer-expands-ai-security-governance-enterprise-agents"
+                >HiddenLayer 公告</a
+              ><a href="https://hzense.com/signals/editorial-d6a14ff16f558dd519b8525ffb16eca4"
+                >智能体治理信号</a
+              ></span
+            >
+          </li>
+        </ol>
+      </section>
+      <footer>
+        本地审阅样稿，尚待编辑确认。<a
+          href="https://hzense.com/topics/topic-semiconductor-supply-chain/editions/57f342d8-6880-4b5e-bedf-f708f1db77ee"
+          >查看已公开的原报告</a
+        >
+      </footer>
+    </main>
+  </body>
+</html>

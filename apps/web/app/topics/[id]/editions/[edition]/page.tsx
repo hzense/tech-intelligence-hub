@@ -63,7 +63,7 @@ export default async function InsightEdition({ params }: Props) {
             <span>{row.result.inputs.length} 条证据信号</span>
           </div>
         </header>
-        <TopicInsightReport result={row.result} signals={signals} />
+        <TopicInsightReport result={row.result} signals={signals} topicTitles={topicTitleMap} />
       </main>
     </SiteShell>
   );

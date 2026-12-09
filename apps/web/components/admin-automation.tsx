@@ -13,6 +13,8 @@ import styles from './admin-automation.module.css';
 import tables from './admin-task-table.module.css';
 import { TaskListToolbar, TaskSortHeader, useTaskList } from './admin-task-list';
 import { TopicInsightTags } from './topic-insight-tags';
+import { InsightConclusions } from './insight-conclusions';
+import type { InsightReport } from '../lib/topic-insight-core';
 import {
   discoveryDiagnosticItems,
   discoveryValidationItems,
@@ -259,6 +261,29 @@ function RunCost({
 const time = (date: string | Date | null) => (date ? new Date(date).toLocaleString('zh-CN') : '—');
 const utcTime = (date: string | Date) =>
   `${new Date(date).toLocaleString('zh-CN', { timeZone: 'UTC', hour12: false })} UTC`;
+// Private task details can contain older or incomplete JSON before publication validation.
+function canPreviewConclusions(report: object): boolean {
+  if (!('conclusions' in report)) return true;
+  const rows = report.conclusions;
+  return (
+    Array.isArray(rows) &&
+    rows.length > 0 &&
+    rows.every(
+      (item) =>
+        item &&
+        ['claim', 'implication', 'limitation', 'watchFor'].every(
+          (key) => typeof item[key] === 'string',
+        ) &&
+        Array.isArray(item.evidence) &&
+        item.evidence.length > 0 &&
+        item.evidence.every(
+          (citation: Record<string, unknown> | null) =>
+            citation && typeof citation.signalId === 'string' && typeof citation.fact === 'string',
+        ),
+    )
+  );
+}
+
 function TopicReport({
   result,
   topics,
@@ -268,14 +293,7 @@ function TopicReport({
   topics: Topic[];
   insightLeafTopicIds?: string[] | undefined;
 }) {
-  const report = result.report as
-    | {
-        title?: string;
-        summary?: string;
-        sections?: { heading: string; body: string; signalIds: string[] }[];
-        uncertainties?: string[];
-      }
-    | undefined;
+  const report = result.report as Partial<InsightReport> | undefined;
   if (!report) return <p>报告结构不可用，请勿确认公开。</p>;
   const topicNames = new Map(topics.map((topic) => [topic.id, topic.name]));
   const topicIds = Array.isArray(result.topicIds)
@@ -293,6 +311,9 @@ function TopicReport({
         linked
       />
       <p>{report.summary}</p>
+      {canPreviewConclusions(report) && report.conclusions && (
+        <InsightConclusions conclusions={report.conclusions} />
+      )}
       {report.sections?.map((section, index) => (
         <section key={index}>
           <h4>{section.heading}</h4>
@@ -334,6 +355,15 @@ const insightDiagnosticFields: Record<string, string> = {
   report: '整份报告',
   title: '标题',
   summary: '摘要',
+  conclusions: '核心结论列表',
+  'conclusions.item': '核心结论条目',
+  'conclusions.claim': '判断',
+  'conclusions.evidence': '结论依据',
+  'conclusions.evidence.signalId': '结论引用的信号',
+  'conclusions.evidence.fact': '信号原文摘录',
+  'conclusions.implication': '判断的依据与影响',
+  'conclusions.limitation': '反面解释与适用边界',
+  'conclusions.watchFor': '后续验证条件',
   sections: '报告章节',
   'sections.item': '章节条目',
   'sections.heading': '章节标题',
@@ -345,6 +375,7 @@ const insightDiagnosticFields: Record<string, string> = {
 const insightDiagnosticReasons: Record<string, string> = {
   wrong_type: '字段类型不符合要求',
   empty: '内容为空',
+  placeholder: '内容为占位语，需填写具体判断或证据',
   too_long: '内容超过长度上限',
   invalid_count: '条目数量不符合要求',
   invalid_fields: '包含缺失或多余字段',
@@ -1137,6 +1168,8 @@ export function AdminAutomation({
       Array.isArray(detail.result.report)
     )
       return '报告尚未完成或结构不可用，不能确认公开。';
+    if (!canPreviewConclusions(detail.result.report))
+      return '核心结论或引用的结构异常，请核对这份报告。';
     if (!validInsightTopicIds(detail.result.topicIds))
       return '报告专题未达当前跟踪条件，或归属未确认，暂不能确认公开；原报告及其真实归属保留。';
     return null;
