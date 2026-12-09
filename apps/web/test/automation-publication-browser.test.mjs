@@ -438,6 +438,15 @@ test(
                 report: {
                   title: '既有真实报告',
                   summary: '此前已生成的专题报告',
+                  conclusions: [
+                    {
+                      claim: '试点已启动，规模化仍待验收。',
+                      evidence: [{ signalId: 'signal-one', fact: '首个试点已启动。' }],
+                      implication: '采购方可以开始评估接入成本。',
+                      limitation: '目前只有厂商披露试点进度。',
+                      watchFor: '核对客户是否公布验收结果。',
+                    },
+                  ],
                   sections: [
                     {
                       heading: '证据',
@@ -461,6 +470,13 @@ test(
           await f.page.getByRole('button', { name: '阅读私有报告', exact: true }).click();
           await expect(
             f.page.getByRole('heading', { name: '既有真实报告', exact: true }),
+          ).toBeVisible();
+          await expect(
+            f.page.getByText('试点已启动，规模化仍待验收。', { exact: true }),
+          ).toBeVisible();
+          await expect(f.page.getByText('首个试点已启动。', { exact: false })).toBeVisible();
+          await expect(
+            f.page.getByText('核对客户是否公布验收结果。', { exact: true }),
           ).toBeVisible();
           const topicLabels = f.page.getByLabel(/^所属专题：/);
           await expect(
@@ -492,6 +508,41 @@ test(
               { action: 'publish', confirm: false },
             ],
           );
+          await f.close();
+        },
+      );
+      await t.test(
+        'incomplete conclusion data keeps private task details readable and blocks publication',
+        async () => {
+          const f = await setup({ kind: 'topic_insight' });
+          const run = {
+            id: 'damaged-report',
+            snapshot: { name: '待核对报告', kind: 'topic_insight' },
+            status: 'completed',
+            phase: 'ready_for_review',
+            publication_status: 'private',
+            created_at: '2026-10-29T00:00:00Z',
+            charged_microusd: 0,
+            result: {
+              topicIds: ['ai'],
+              report: {
+                title: '旧资料待核对',
+                summary: '仍可阅读摘要。',
+                conclusions: [null],
+                sections: [],
+                uncertainties: [],
+              },
+            },
+          };
+          f.props.initial.runs = [run];
+          await f.page.reload();
+          await f.page.getByRole('button', { name: '阅读私有报告' }).click();
+          await expect(f.page.getByRole('heading', { name: '旧资料待核对' })).toBeVisible();
+          await expect(
+            f.page.getByText('核心结论或引用的结构异常，请核对这份报告。'),
+          ).toBeVisible();
+          await expect(f.page.getByRole('button', { name: '确认公开' })).toBeDisabled();
+          assert.deepEqual(f.posts, []);
           await f.close();
         },
       );

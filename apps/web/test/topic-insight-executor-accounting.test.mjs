@@ -351,6 +351,15 @@ test('report requests leave completion length to the provider with existing anal
   const report = {
     title: '专题研判',
     summary: '综合近期公开证据。',
+    conclusions: [
+      {
+        claim: '试点的工程可行性已有展示。',
+        evidence: [{ signalId: 'signal-a', fact: '受控环境完成联调。' }],
+        implication: '具备在真实环境中验证的基础。',
+        limitation: '只覆盖实验室场景。',
+        watchFor: '实地长期运行能否达到实验条件下的稳定性。',
+      },
+    ],
     sections: Array.from({ length: 6 }, (_, index) => ({
       heading: `证据 ${index + 1}`,
       body: '近期公开信号覆盖不同技术方向，仍需独立验证。'.repeat(140),
@@ -398,6 +407,7 @@ test('report requests leave completion length to the provider with existing anal
         assert.equal(Object.hasOwn(request, 'max_tokens'), false);
         assert.equal(Object.hasOwn(request, 'max_completion_tokens'), false);
         assert.equal(request.response_format.type, 'json_schema');
+        assert.ok(request.response_format.json_schema.schema.required.includes('conclusions'));
         if (host === 'openrouter.ai') {
           assert.deepEqual(request.provider.only, ['vendor/fast']);
           assert.deepEqual(request.provider.max_price, { prompt: 1, completion: 1, request: 0 });
@@ -434,7 +444,7 @@ test('report requests leave completion length to the provider with existing anal
       allowedHosts: [host],
       apiKey: 'fixture-only',
       prompt: '生成报告',
-      inputIds: ['signal-a'],
+      inputSignals: [{ id: 'signal-a', title: '阶段评估', summary: '受控环境完成联调。' }],
       inputTokens: 1200,
       async authorizeBudget(capacity) {
         assert.equal(capacity, 128000);

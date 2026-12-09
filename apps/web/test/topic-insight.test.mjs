@@ -8,6 +8,7 @@ import {
   currentInsight,
   createCurrentInsightValidator,
   InsightReportValidationError,
+  insightReportSchema,
 } from '../lib/topic-insight-core.ts';
 
 const signal = (id, day, overrides = {}) => ({
@@ -30,6 +31,21 @@ const report = (ids) => ({
   sections: [{ heading: '证据与变化', body: '依据所列信号，仍有不确定性。', signalIds: ids }],
   uncertainties: ['样本范围和来源覆盖尚未核验。'],
 });
+const evidenceSignals = [
+  signal('a', '2026-09-20', { summary: '实验室已部署两套样机，\n目前仍在试点阶段。' }),
+  signal('b', '2026-09-19', { summary: '采购方尚未公布批量订单。' }),
+];
+const conclusion = {
+  claim: '部署已进入试点，规模采购仍待验证。',
+  evidence: [
+    { signalId: 'a', fact: '已部署两套样机， 目前仍在试点阶段。' },
+    { signalId: 'b', fact: '采购方尚未公布批量订单。' },
+  ],
+  implication: '采购方仍要验证现场表现，尚不能从样机部署推断批量需求。',
+  limitation: '公开订单可能滞后于签约。',
+  watchFor: '若采购方披露批量订单和验收数量，将上调对商业部署的判断。',
+};
+const newReport = (ids) => ({ ...report(ids), conclusions: [conclusion] });
 test('only current published signals in the 30-day event window become analysis inputs', () => {
   const result = selectInsightSignals(
     [
@@ -50,18 +66,22 @@ test('only current published signals in the 30-day event window become analysis 
 });
 test('report rejects invented citations and exposed reasoning', () => {
   assert.throws(
-    () => validateInsightReport(report(['invented']), ['a', 'b']),
+    () => validateInsightReport(newReport(['invented']), evidenceSignals),
     /invalid_insight_citation/,
   );
   assert.throws(
-    () => validateInsightReport({ ...report(['a']), summary: '<think>hidden</think>' }, ['a']),
+    () =>
+      validateInsightReport(
+        { ...newReport(['a']), summary: '<think>hidden</think>' },
+        evidenceSignals,
+      ),
     /invalid_insight/,
   );
 });
 test('empty uncertainty remains rejected with fixed field diagnostics and no report content', () => {
   for (const value of ['', ' ', '\n\t']) {
     assert.throws(
-      () => validateInsightReport({ ...report(['a']), uncertainties: [value] }, ['a']),
+      () => validateInsightReport({ ...newReport(['a']), uncertainties: [value] }, evidenceSignals),
       (error) => {
         assert.ok(error instanceof InsightReportValidationError);
         assert.equal(error.message, 'invalid_insight');
@@ -76,14 +96,67 @@ test('empty uncertainty remains rejected with fixed field diagnostics and no rep
     () =>
       validateInsightReport(
         {
-          ...report(['a']),
+          ...newReport(['a']),
           sections: [{ heading: '标'.repeat(101), body: '正文', signalIds: ['a'] }],
         },
-        ['a'],
+        evidenceSignals,
       ),
     { message: 'invalid_insight', field: 'sections.heading', reason: 'too_long' },
   );
-  assert.doesNotThrow(() => validateInsightReport(report(['a']), ['a']));
+  assert.doesNotThrow(() => validateInsightReport(newReport(['a']), evidenceSignals));
+});
+test('new conclusions bind each excerpt to the cited signal and require a testable judgment', () => {
+  const generated = newReport(['a', 'b']);
+  const validate = (conclusions) =>
+    validateInsightReport({ ...generated, conclusions }, evidenceSignals);
+  assert.deepEqual(validate([conclusion]), generated);
+  assert.ok(insightReportSchema.required.includes('conclusions'));
+  assert.throws(() => validateInsightReport(report(['a']), evidenceSignals), {
+    field: 'conclusions',
+  });
+  assert.throws(() => validate([]), { field: 'conclusions', reason: 'invalid_count' });
+  for (const field of ['claim', 'implication', 'limitation', 'watchFor']) {
+    assert.throws(() => validate([{ ...conclusion, [field]: ' ' }]), {
+      field: 'conclusions.' + field,
+      reason: 'empty',
+    });
+  }
+  for (const watchFor of ['继续观察。', 'T.B.D.', '—']) {
+    assert.throws(() => validate([{ ...conclusion, watchFor }]), {
+      field: 'conclusions.watchFor',
+      reason: 'placeholder',
+    });
+  }
+  assert.throws(() => validate([{ ...conclusion, evidence: [] }]), {
+    field: 'conclusions.evidence',
+  });
+  const [first, second] = conclusion.evidence;
+  for (const evidence of [
+    [{ ...first, signalId: 'invented' }],
+    [first, first],
+    [{ ...first, fact: second.fact }],
+    [{ ...first, fact: '实验室已部署两百套样机。' }],
+  ]) {
+    assert.throws(() => validate([{ ...conclusion, evidence }]), {
+      message: 'invalid_insight_citation',
+    });
+  }
+  const stored = {
+    kind: 'topic_insight',
+    topicIds: ['topic-ai'],
+    windowStart: '2026-08-27T00:00:00Z',
+    windowEnd: '2026-09-26T00:00:00Z',
+    generatedAt: '2026-09-26T01:00:00Z',
+    inputs: evidenceSignals.map(insightInput),
+    report: generated,
+  };
+  assert.deepEqual(currentInsight(stored, evidenceSignals)?.report, generated);
+  assert.equal(
+    currentInsight({ ...stored, report: { ...generated, conclusions: [] } }, evidenceSignals),
+    null,
+  );
+  const legacy = report(['a', 'b']);
+  assert.deepEqual(currentInsight({ ...stored, report: legacy }, evidenceSignals)?.report, legacy);
 });
 test('an edited or withdrawn source invalidates an already published insight', () => {
   const signals = [signal('a', '2026-09-20'), signal('b', '2026-09-19')];

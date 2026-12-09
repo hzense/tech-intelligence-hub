@@ -124,7 +124,7 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
       reserved = decision.estimatedMicrousd;
     },
     ...(declaredMaxOutputTokens !== undefined ? { declaredMaxOutputTokens } : {}),
-    inputIds: input.signals.map((s) => s.id),
+    inputSignals: input.signals,
   });
   const result: TopicInsightResult = {
     kind: 'topic_insight',

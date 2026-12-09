@@ -8,9 +8,18 @@ export interface InsightInput {
   revision: number | null;
   digest: string;
 }
+export interface InsightConclusion {
+  claim: string;
+  evidence: { signalId: string; fact: string }[];
+  implication: string;
+  limitation: string;
+  watchFor: string;
+}
 export interface InsightReport {
   title: string;
   summary: string;
+  /** Reports published before the conclusions contract retain their original text. */
+  conclusions?: InsightConclusion[];
   sections: { heading: string; body: string; signalIds: string[] }[];
   uncertainties: string[];
 }
@@ -18,6 +27,15 @@ export const insightReportFields = [
   'report',
   'title',
   'summary',
+  'conclusions',
+  'conclusions.item',
+  'conclusions.claim',
+  'conclusions.evidence',
+  'conclusions.evidence.signalId',
+  'conclusions.evidence.fact',
+  'conclusions.implication',
+  'conclusions.limitation',
+  'conclusions.watchFor',
   'sections',
   'sections.item',
   'sections.heading',
@@ -35,6 +53,7 @@ export const insightReportFailureReasons = [
   'reasoning_markup',
   'control_character',
   'invalid_citation',
+  'placeholder',
 ] as const;
 export class InsightReportValidationError extends Error {
   readonly field: (typeof insightReportFields)[number];
@@ -114,10 +133,48 @@ const stringSchema = { type: 'string' as const };
 export const insightReportSchema = {
   type: 'object' as const,
   additionalProperties: false,
-  required: ['title', 'summary', 'sections', 'uncertainties'],
+  required: ['title', 'summary', 'conclusions', 'sections', 'uncertainties'],
   properties: {
     title: stringSchema,
     summary: stringSchema,
+    conclusions: {
+      type: 'array' as const,
+      description: '1至4条可检验的结论，按重要性排序。',
+      items: {
+        type: 'object' as const,
+        additionalProperties: false,
+        required: ['claim', 'evidence', 'implication', 'limitation', 'watchFor'],
+        properties: {
+          claim: { ...stringSchema, description: '直接回答专题中什么发生了变化，最多280字。' },
+          evidence: {
+            type: 'array' as const,
+            description: '1至8条证据，每条来自不同的输入信号。',
+            items: {
+              type: 'object' as const,
+              additionalProperties: false,
+              required: ['signalId', 'fact'],
+              properties: {
+                signalId: { ...stringSchema, description: '对应输入信号的完整 id。' },
+                fact: {
+                  ...stringSchema,
+                  description:
+                    '逐字摘录该信号标题或摘要的一段连续原文，最多320字，保留数字、标点及限定词。',
+                },
+              },
+            },
+          },
+          implication: {
+            ...stringSchema,
+            description: '解释证据如何支持结论、影响谁以及原因，最多1000字。',
+          },
+          limitation: { ...stringSchema, description: '最有力的其他解释或证据边界，最多800字。' },
+          watchFor: {
+            ...stringSchema,
+            description: '可观察的验证指标或事件，以及何种结果会削弱或推翻判断，最多800字。',
+          },
+        },
+      },
+    },
     sections: {
       type: 'array' as const,
       items: {
@@ -167,10 +224,93 @@ function text(
     throw new InsightReportValidationError(field, 'control_character');
   return value.trim();
 }
-export function validateInsightReport(value: unknown, inputIds: readonly string[]): InsightReport {
+type CitableSignal = Pick<SignalEntry, 'id' | 'title' | 'summary'>;
+
+function conclusionText(
+  value: unknown,
+  max: number,
+  field: Extract<(typeof insightReportFields)[number], `conclusions.${string}`>,
+) {
+  const content = text(value, max, field);
+  const words = content.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+  if (
+    !words ||
+    /^(?:tbd|todo|na|暂无|无|略|同上|待定|待补充|有待观察|持续关注|继续观察)$/.test(words)
+  )
+    throw new InsightReportValidationError(field, 'placeholder');
+  return content;
+}
+
+function validateConclusions(
+  value: unknown,
+  signals: ReadonlyMap<string, CitableSignal>,
+): InsightConclusion[] {
+  if (!Array.isArray(value)) throw new InsightReportValidationError('conclusions', 'wrong_type');
+  if (!value.length || value.length > 4)
+    throw new InsightReportValidationError('conclusions', 'invalid_count');
+  return value.map((item) => {
+    const row = object(item, 'conclusions.item');
+    if (Object.keys(row).sort().join(',') !== 'claim,evidence,implication,limitation,watchFor')
+      throw new InsightReportValidationError('conclusions.item', 'invalid_fields');
+    if (!Array.isArray(row.evidence))
+      throw new InsightReportValidationError('conclusions.evidence', 'wrong_type');
+    if (!row.evidence.length || row.evidence.length > 8)
+      throw new InsightReportValidationError('conclusions.evidence', 'invalid_count');
+    const cited = new Set<string>();
+    const evidence = row.evidence.map((entry) => {
+      const citation = object(entry, 'conclusions.evidence');
+      if (Object.keys(citation).sort().join(',') !== 'fact,signalId')
+        throw new InsightReportValidationError('conclusions.evidence', 'invalid_fields');
+      const id = citation.signalId;
+      const signal = typeof id === 'string' ? signals.get(id) : undefined;
+      if (!signal || cited.has(signal.id))
+        throw new InsightReportValidationError(
+          'conclusions.evidence.signalId',
+          'invalid_citation',
+          'invalid_insight_citation',
+        );
+      const fact = conclusionText(citation.fact, 320, 'conclusions.evidence.fact');
+      const excerpt = fact.replace(/\s+/gu, ' ');
+      if (
+        ![signal.title, signal.summary].some((source) =>
+          source.replace(/\s+/gu, ' ').includes(excerpt),
+        )
+      )
+        throw new InsightReportValidationError(
+          'conclusions.evidence.fact',
+          'invalid_citation',
+          'invalid_insight_citation',
+        );
+      cited.add(signal.id);
+      return { signalId: signal.id, fact };
+    });
+    return {
+      claim: conclusionText(row.claim, 280, 'conclusions.claim'),
+      evidence,
+      implication: conclusionText(row.implication, 1000, 'conclusions.implication'),
+      limitation: conclusionText(row.limitation, 800, 'conclusions.limitation'),
+      watchFor: conclusionText(row.watchFor, 800, 'conclusions.watchFor'),
+    };
+  });
+}
+
+export function validateInsightReport(
+  value: unknown,
+  inputSignals: readonly CitableSignal[],
+  mode: 'generated' | 'stored' = 'generated',
+): InsightReport {
   const row = object(value);
-  if (Object.keys(row).sort().join(',') !== 'sections,summary,title,uncertainties')
+  const withConclusions = Object.hasOwn(row, 'conclusions');
+  if (!withConclusions && mode === 'generated')
+    throw new InsightReportValidationError('conclusions', 'invalid_fields');
+  if (
+    Object.keys(row).sort().join(',') !==
+    (withConclusions
+      ? 'conclusions,sections,summary,title,uncertainties'
+      : 'sections,summary,title,uncertainties')
+  )
     throw new InsightReportValidationError('report', 'invalid_fields');
+  const signals = new Map(inputSignals.map((signal) => [signal.id, signal]));
   if (!Array.isArray(row.sections))
     throw new InsightReportValidationError('sections', 'wrong_type');
   if (row.sections.length < 1 || row.sections.length > 8)
@@ -182,6 +322,7 @@ export function validateInsightReport(value: unknown, inputIds: readonly string[
   return {
     title: text(row.title, 100, 'title'),
     summary: text(row.summary, 800, 'summary'),
+    ...(withConclusions ? { conclusions: validateConclusions(row.conclusions, signals) } : {}),
     sections: row.sections.map((value) => {
       const section = object(value, 'sections.item');
       if (
@@ -189,7 +330,7 @@ export function validateInsightReport(value: unknown, inputIds: readonly string[
         !Array.isArray(section.signalIds) ||
         !section.signalIds.length ||
         section.signalIds.length > 100 ||
-        section.signalIds.some((id) => typeof id !== 'string' || !inputIds.includes(id))
+        section.signalIds.some((id) => typeof id !== 'string' || !signals.has(id))
       )
         throw new InsightReportValidationError(
           'sections.signalIds',
@@ -214,13 +355,11 @@ export function createCurrentInsightValidator(current: readonly SignalEntry[]) {
   );
   const inputs = new Map<string, InsightInput>();
   return (value: unknown) =>
-    validateCurrentInsight(value, (id) => {
-      const cached = inputs.get(id);
+    validateCurrentInsight(value, signals, (signal) => {
+      const cached = inputs.get(signal.id);
       if (cached) return cached;
-      const signal = signals.get(id);
-      if (!signal) return undefined;
       const input = insightInput(signal);
-      inputs.set(id, input);
+      inputs.set(signal.id, input);
       return input;
     });
 }
@@ -235,7 +374,8 @@ export function currentInsight(
 /** Validate before rendering; stale/withdrawn dependencies never expose a stored report. */
 function validateCurrentInsight(
   value: unknown,
-  lookup: (id: string) => InsightInput | undefined,
+  signals: ReadonlyMap<string, SignalEntry>,
+  fingerprint: (signal: SignalEntry) => InsightInput,
 ): TopicInsightResult | null {
   try {
     const row = object(value);
@@ -250,16 +390,19 @@ function validateCurrentInsight(
       row.topicIds.some((id) => typeof id !== 'string' || !/^topic-[a-z0-9-]+$/.test(id))
     )
       return null;
+    const citedSignals: SignalEntry[] = [];
     const inputs = row.inputs.map((value) => {
       const input = object(value);
-      const now = typeof input.id === 'string' ? lookup(input.id) : undefined;
+      const signal = typeof input.id === 'string' ? signals.get(input.id) : undefined;
+      if (!signal) throw new Error('stale_insight');
+      const now = fingerprint(signal);
       if (
-        !now ||
         now.digest !== input.digest ||
         now.version !== input.version ||
         now.revision !== input.revision
       )
         throw new Error('stale_insight');
+      citedSignals.push(signal);
       return now;
     });
     if (new Set(inputs.map((i) => i.id)).size !== inputs.length) return null;
@@ -276,10 +419,7 @@ function validateCurrentInsight(
       windowStart: dates[0]!,
       windowEnd: dates[1]!,
       generatedAt: dates[2]!,
-      report: validateInsightReport(
-        row.report,
-        inputs.map((i) => i.id),
-      ),
+      report: validateInsightReport(row.report, citedSignals, 'stored'),
     };
   } catch {
     return null;

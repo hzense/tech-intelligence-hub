@@ -68,6 +68,13 @@ export function rankVisibleTopicInsightResults(
       row.result.report.sections.map((section) => section.heading).join(' '),
     ].join(' '),
     body: [
+      ...(row.result.report.conclusions ?? []).flatMap((conclusion) => [
+        conclusion.claim,
+        conclusion.implication,
+        conclusion.limitation,
+        conclusion.watchFor,
+        ...conclusion.evidence.map(({ fact }) => fact),
+      ]),
       ...row.result.report.sections.map((section) => section.body),
       ...row.result.report.uncertainties,
     ].join('\n'),

@@ -111,6 +111,18 @@ test('ranks only supplied, currently visible topic reports with their real detai
   );
   assert.equal(rankVisibleTopicInsightResults(rows, '评估门槛', titles).length, 1);
   assert.equal(rankVisibleTopicInsightResults(rows, 'AI 安全', titles).length, 1);
+  rows[0].result.report.conclusions = [
+    {
+      claim: '部署已经进入试点。',
+      implication: '运营者需要核对接入成本。',
+      limitation: '证据来自单个试点。',
+      watchFor: '观察后续验收记录。',
+      evidence: [{ signalId: 'example', fact: '首批设备已交付。' }],
+    },
+  ];
+  for (const phrase of ['进入试点', '接入成本', '单个试点', '验收记录', '首批设备']) {
+    assert.equal(rankVisibleTopicInsightResults(rows, phrase, titles).length, 1, phrase);
+  }
   assert.deepEqual(rankVisibleTopicInsightResults([], '安全边界', titles), []);
 });
 

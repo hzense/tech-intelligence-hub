@@ -391,3 +391,111 @@ test('tracking card, report filter and topic detail agree on the report associat
     delete globalThis.__topicRenderTest;
   }
 });
+
+test('legacy reports foreground only an explicit conclusion and preserve its argument and inline citations', async () => {
+  const snapshot = globalThis.structuredClone(state);
+  snapshot.rows[0].result.report.sections = [
+    {
+      heading: '反面解释与证伪条件',
+      body: '反例一：数据可能受到样本选择影响。',
+      signalIds: ['signal-two'],
+    },
+    {
+      heading: '核心判断：厂商公布了产品，尚缺独立测量。',
+      body: '事实：厂商披露产品（signal-one）。\n\n推断：部署可能提前。\n\n预测：需等待复测。',
+      signalIds: ['signal-one'],
+    },
+    {
+      heading: '核对样本',
+      body: '事实：有一个样本。\n\n未加标签的正文。',
+      signalIds: ['signal-one'],
+    },
+  ];
+  globalThis.__topicRenderTest = snapshot;
+  try {
+    const { InsightEdition } = await loadPages();
+    const html = renderToStaticMarkup(
+      await InsightEdition({ params: Promise.resolve({ id: 'topic-ai', edition: reportId }) }),
+    );
+    const finding = html.match(/<section[^>]*aria-label="核心结论"[^>]*>[\s\S]*?<\/section>/)?.[0];
+    assert.match(finding, /厂商公布了产品，尚缺独立测量/);
+    assert.doesNotMatch(finding, /反例|未加标签/);
+    assert.match(finding, /href="#analysis-2"/);
+    assert.match(html, /id="analysis-2"/);
+    assert.match(html, /aria-label="事实与分析"/);
+    assert.match(html, /<dt>推断<\/dt><dd>部署可能提前。<\/dd>/);
+    assert.match(html, /<dt>预测<\/dt><dd>需等待复测。<\/dd>/);
+    assert.match(html, /aria-label="本节证据 1 · 公开证据 A"[^>]*>\[1\]<\/a>/);
+    assert.match(html, /<p>未加标签的正文。<\/p>/);
+    assert.equal(html.match(/需等待复测。/g).length, 1);
+  } finally {
+    delete globalThis.__topicRenderTest;
+  }
+});
+
+test('a structured finding links facts to signals, implications and conditions; topic counts use distinct frozen inputs', async () => {
+  const snapshot = globalThis.structuredClone(state);
+  snapshot.signals[0].topics = ['topic-ai', 'topic-security', 'topic-security'];
+  snapshot.signals.push({
+    id: 'signal-three',
+    title: '样本但未引用',
+    occurred_at: '2026-09-20',
+    topics: ['topic-security'],
+  });
+  snapshot.signals.push({
+    id: 'signal-outsider',
+    title: '不属于本报告',
+    occurred_at: '2026-09-20',
+    topics: ['topic-ai'],
+  });
+  const result = snapshot.rows[0].result;
+  result.topicIds = ['topic-ai', 'topic-security'];
+  result.inputs.push({ id: 'signal-three' });
+  result.report.sections[0].signalIds = ['signal-one'];
+  result.report.conclusions = [
+    {
+      claim: '线上实测与实验室样本存在差异。',
+      evidence: [
+        { signalId: 'signal-two', fact: '仅在实验室测试。' },
+        { signalId: 'signal-one', fact: '覆盖线上流量。' },
+      ],
+      implication: '采用前需要对照测量。',
+      limitation: '目前只有单个地点的数据。',
+      watchFor: '在第二个地点复测并比较。',
+    },
+  ];
+  globalThis.__topicRenderTest = snapshot;
+  try {
+    const { InsightEdition } = await loadPages();
+    const html = renderToStaticMarkup(
+      await InsightEdition({ params: Promise.resolve({ id: 'topic-ai', edition: reportId }) }),
+    );
+    const finding = html.match(/<section[^>]*aria-label="核心结论"[^>]*>[\s\S]*?<\/section>/)?.[0];
+    for (const value of [
+      '线上实测与实验室样本存在差异。',
+      '仅在实验室测试。',
+      '采用前需要对照测量。',
+      '目前只有单个地点的数据。',
+      '在第二个地点复测并比较。',
+    ])
+      assert.ok(finding.includes(value));
+    assert.match(finding, /href="\/signals\/signal-two"/);
+    assert.ok(html.indexOf('核心结论') < html.indexOf('报告摘要'));
+    const coverage = html.match(/<figure[^>]*>[\s\S]*?各专题的证据覆盖[\s\S]*?<\/figure>/)?.[0];
+    assert.match(coverage, /本次分析样本共 3 条/);
+    const rows = [...coverage.matchAll(/<details[^>]*>([\s\S]*?)<\/details>/g)].map(
+      (match) => match[1],
+    );
+    assert.match(
+      rows.find((row) => row.includes('人工智能安全')),
+      /引用 1 \/ 样本 2/,
+    );
+    assert.match(
+      rows.find((row) => !row.includes('人工智能安全')),
+      /引用 2 \/ 样本 2/,
+    );
+    assert.doesNotMatch(coverage, /signal-outsider|signal-three/);
+  } finally {
+    delete globalThis.__topicRenderTest;
+  }
+});
