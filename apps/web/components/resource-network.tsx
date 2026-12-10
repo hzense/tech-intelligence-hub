@@ -9,6 +9,7 @@ import type {
   ResourceGraphSignal,
 } from '@/lib/resource-graph';
 import { buildResourceNetworkLayout } from '@/lib/resource-network-layout';
+import { ResourceNetworkExplorer } from './resource-network-explorer';
 import { ResourceNetworkFigure } from './resource-network-figure';
 import styles from './resource-network.module.css';
 
@@ -278,47 +279,50 @@ export function ResourceNetwork({ graph }: { graph: ResourceGraph }) {
         </dl>
       </header>
       {inventory.length ? (
-        <>
-          <div className={styles.controls}>
-            <div className={styles.kinds} role="group" aria-label="定位范围">
-              <button type="button" aria-pressed={!focus} onClick={showAll}>
-                全部
-              </button>
-              {kindList.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  id={anchors[k]}
-                  disabled={!byKind[k].length}
-                  aria-pressed={focus?.kind === k}
-                  onClick={() => focusNode(anchors[k])}
-                >
-                  {kinds[k]}
+        <ResourceNetworkExplorer
+          controls={
+            <>
+              <div className={styles.kinds} role="group" aria-label="定位范围">
+                <button type="button" aria-pressed={!focus} onClick={showAll}>
+                  全部
                 </button>
-              ))}
-            </div>
-            <label className={styles.picker}>
-              <span>聚焦节点</span>
-              <select
-                aria-label="聚焦节点"
-                value={focus?.id ?? ''}
-                onChange={(event) =>
-                  event.currentTarget.value ? focusNode(event.currentTarget.value) : showAll()
-                }
-              >
-                <option value="">查看全部节点</option>
                 {kindList.map((k) => (
-                  <optgroup label={kinds[k]} key={k}>
-                    {byKind[k].map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {n.name}
-                      </option>
-                    ))}
-                  </optgroup>
+                  <button
+                    key={k}
+                    type="button"
+                    id={anchors[k]}
+                    disabled={!byKind[k].length}
+                    aria-pressed={focus?.kind === k}
+                    onClick={() => focusNode(anchors[k])}
+                  >
+                    {kinds[k]}
+                  </button>
                 ))}
-              </select>
-            </label>
-          </div>
+              </div>
+              <label className={styles.picker}>
+                <span>聚焦节点</span>
+                <select
+                  aria-label="聚焦节点"
+                  value={focus?.id ?? ''}
+                  onChange={(event) =>
+                    event.currentTarget.value ? focusNode(event.currentTarget.value) : showAll()
+                  }
+                >
+                  <option value="">查看全部节点</option>
+                  {kindList.map((k) => (
+                    <optgroup label={kinds[k]} key={k}>
+                      {byKind[k].map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
+            </>
+          }
+        >
           <div className={styles.workspace}>
             <section aria-label="关系网络" className={styles.map}>
               <div className={styles.mapHeading}>
@@ -426,7 +430,7 @@ export function ResourceNetwork({ graph }: { graph: ResourceGraph }) {
               )}
             </aside>
           </div>
-        </>
+        </ResourceNetworkExplorer>
       ) : (
         <p className={styles.empty}>暂无可展示的公开资源。</p>
       )}

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 test('Radar word cloud renders with canonical metadata and opens details on demand', async ({
   page,
@@ -441,6 +441,116 @@ test('Resource graph draws WebGL meshes and rotates, zooms and restores their pr
   await expect.poll(projectedChange).toBeGreaterThan(3);
   await diagram.getByRole('button', { name: '适应全图', exact: true }).click();
   await expect.poll(projectedChange).toBeLessThan(2);
+});
+
+async function expectGraphToFillViewport(workspace: Locator) {
+  await expect
+    .poll(() =>
+      workspace.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return (
+          Math.abs(rect.left) < 2 &&
+          Math.abs(rect.top) < 2 &&
+          rect.width >= innerWidth * 0.97 &&
+          rect.height >= innerHeight * 0.97
+        );
+      }),
+    )
+    .toBe(true);
+}
+
+test('Resource graph fullscreen keeps the live 3D canvas, picker and relationship through both native exits', async ({
+  page,
+  isMobile,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/resources#resource-company-openai~resource-company-figure-ai');
+  const figure = page.getByRole('figure', { name: '全局资源关系图' });
+  await expect(figure).toHaveAttribute('data-renderer', '3d');
+  const canvas = figure.locator('canvas');
+  const originalCanvas = (await canvas.elementHandle())!;
+  const originalSize = (await canvas.boundingBox())!;
+  const enter = page.getByRole('button', { name: '全屏', exact: true });
+  const workspace = page.locator('[data-fullscreen="true"]');
+  const registration = '已登记：Figure AI → 合作 → OpenAI';
+  const panel = page.getByRole('complementary', { name: '节点与关系详情' });
+  await expect(panel.getByText(registration)).toBeVisible();
+
+  if (isMobile) await enter.tap();
+  else await enter.click();
+  await expectGraphToFillViewport(workspace);
+  await expect
+    .poll(() => workspace.evaluate((element) => document.fullscreenElement === element))
+    .toBe(true);
+  await expect(workspace.getByRole('combobox', { name: '聚焦节点' })).toHaveValue(
+    'resource-company-openai',
+  );
+  await expect(
+    workspace.getByRole('complementary', { name: '节点与关系详情' }).getByText(registration),
+  ).toBeVisible();
+  expect(
+    await workspace
+      .locator('canvas')
+      .evaluate((node, original) => node === original, originalCanvas),
+  ).toBe(true);
+  await expect
+    .poll(async () => {
+      const size = (await canvas.boundingBox())!;
+      return size.width > originalSize.width + 2 || size.height > originalSize.height + 2;
+    })
+    .toBe(true);
+
+  // Exiting from browser chrome also fires fullscreenchange.
+  await page.evaluate(() => document.exitFullscreen());
+  await expect(workspace).toHaveCount(0);
+  await expect(enter).toBeVisible();
+  await enter.click();
+  const exit = workspace.getByRole('button', { name: '退出全屏', exact: true });
+  if (isMobile) await exit.tap();
+  else await exit.click();
+  await expect(workspace).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+  expect(await canvas.evaluate((node, original) => node === original, originalCanvas)).toBe(true);
+  await expect(panel.getByText(registration)).toBeVisible();
+});
+
+test('Resource graph SVG fallback opens in-page fullscreen and Escape restores the surrounding page', async ({
+  page,
+  isMobile,
+}) => {
+  await disableWebGL(page);
+  await page.addInitScript((unsupported) => {
+    Object.defineProperty(Element.prototype, 'requestFullscreen', {
+      configurable: true,
+      value: unsupported
+        ? undefined
+        : () => Promise.reject(new DOMException('Fullscreen denied', 'NotAllowedError')),
+    });
+  }, isMobile);
+  await page.goto('/resources#people');
+  const figure = page.getByRole('figure', { name: '全局资源关系图' });
+  await expect(figure).toHaveAttribute('data-renderer', 'fallback');
+  const svg = figure.locator('svg[data-viewport]');
+  const originalSvg = (await svg.elementHandle())!;
+  const picker = page.getByRole('combobox', { name: '聚焦节点' });
+  const person = await picker.inputValue();
+  const enter = page.getByRole('button', { name: '全屏', exact: true });
+  await enter.click();
+
+  const workspace = page.locator('[data-fullscreen="true"]');
+  await expectGraphToFillViewport(workspace);
+  expect(await page.evaluate(() => document.fullscreenElement)).toBeNull();
+  const exit = workspace.getByRole('button', { name: '退出全屏', exact: true });
+  await expect(exit).toBeVisible();
+  await expect(workspace.getByRole('combobox', { name: '聚焦节点' })).toHaveValue(person);
+  await page.keyboard.press('Escape');
+
+  await expect(workspace).toHaveCount(0);
+  await expect(enter).toBeVisible();
+  await expect(picker).toHaveValue(person);
+  expect(await svg.evaluate((node, original) => node === original, originalSvg)).toBe(true);
+  await page.getByRole('banner').getByRole('link', { name: '搜索', exact: true }).click();
+  await expect(page.getByRole('searchbox', { name: '关键词' })).toBeVisible();
 });
 
 test('Resource graph fallback fits all nodes and supports zoom, pan and reset without WebGL', async ({
