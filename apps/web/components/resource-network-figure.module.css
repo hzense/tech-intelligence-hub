@@ -1,0 +1,298 @@
+.figure {
+  --paper: color-mix(in srgb, var(--surface) 78%, var(--surface-soft));
+  margin: 0;
+  min-width: 0;
+  position: relative;
+  background-color: var(--paper);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--muted) 19%, transparent) 0.8px,
+    transparent 0.9px
+  );
+  background-size: 19px 19px;
+  container-type: inline-size;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  padding: 10px 12px 0;
+}
+.gestureHint {
+  color: var(--muted);
+  font-size: 0.73rem;
+}
+.tools {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.tools output {
+  width: 4ch;
+  padding-inline: 1px;
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.tools button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 7px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 1.15rem;
+  line-height: 1;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.tools button:hover {
+  background: var(--surface-soft);
+}
+.tools button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.tools .fit {
+  border-inline-start: 1px solid var(--line);
+  border-radius: 0 7px 7px 0;
+  padding-inline: 11px;
+  font-size: 0.78rem;
+}
+.tools button:focus-visible,
+.viewport:focus-visible {
+  outline: 2px solid var(--brand-bright);
+  outline-offset: -2px;
+}
+.viewport {
+  display: block;
+  width: 100%;
+  height: clamp(370px, 62svh, 650px);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.viewport[data-dragging='true'],
+.viewport[data-dragging='true'] * {
+  cursor: grabbing;
+}
+.baseEdges,
+.relatedEdges {
+  fill: none;
+}
+.figure [data-relation] {
+  stroke: var(--graph-org);
+  vector-effect: non-scaling-stroke;
+}
+.figure [data-relation='shared'] {
+  stroke-dasharray: 3 3;
+}
+.figure [data-relation='domain'] {
+  stroke: var(--graph-domain);
+}
+.figure [data-relation='registered'] {
+  stroke: var(--graph-person);
+}
+.baseEdges {
+  opacity: 0.32;
+  stroke-width: 0.8;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.baseEdges[data-dimmed='true'] {
+  opacity: 0.15;
+}
+.relatedEdges path {
+  stroke-width: 1.6;
+  opacity: 0.8;
+  cursor: pointer;
+}
+.relatedEdges path[aria-pressed='true'],
+.relatedEdges path:focus-visible,
+.relatedEdges path:hover {
+  stroke-width: 3.2;
+  opacity: 1;
+  outline: none;
+}
+.node {
+  --node-color: var(--graph-org);
+  cursor: pointer;
+  outline: none;
+}
+.node[data-kind='person'] {
+  --node-color: var(--graph-person);
+}
+.node[data-kind='domain'] {
+  --node-color: var(--graph-domain);
+}
+.dot {
+  fill: var(--node-color);
+  stroke: var(--paper);
+  stroke-width: 0.8;
+  vector-effect: non-scaling-stroke;
+}
+.node[data-muted='true'] .dot {
+  fill: color-mix(in srgb, var(--node-color) 45%, var(--paper));
+}
+.ring {
+  fill: var(--paper);
+  stroke: var(--node-color);
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+  visibility: hidden;
+  pointer-events: none;
+}
+.node[data-highlight='true'] .ring,
+.node:hover .ring,
+.node:focus-visible .ring {
+  visibility: visible;
+}
+.node:focus-visible .ring {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+.hit {
+  fill: transparent;
+  stroke: transparent;
+  stroke-width: 6;
+  vector-effect: non-scaling-stroke;
+  pointer-events: all;
+}
+.labels {
+  fill: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  pointer-events: none;
+  paint-order: stroke;
+  stroke: var(--paper);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
+.labels [data-kind='domain'] {
+  fill: var(--graph-domain);
+  font-weight: 650;
+}
+.labels [data-highlight='true'] {
+  fill: var(--ink);
+  font-weight: 750;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@container (max-width: 480px) {
+  .viewport {
+    height: clamp(310px, 94cqw, 420px);
+  }
+  .dot {
+    stroke: var(--node-color);
+    stroke-width: 0.6;
+  }
+  .node[data-muted='true'] .dot {
+    stroke: color-mix(in srgb, var(--node-color) 45%, var(--paper));
+  }
+  .gestureHint {
+    font-size: 0.67rem;
+  }
+  .tools button {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
+
+@media (pointer: coarse) {
+  .hit {
+    stroke-width: 10;
+  }
+}
+
+.space {
+  position: relative;
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: #0a1322;
+  color: #ebf4ff;
+  container-type: inline-size;
+}
+.spaceToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 5px 12px;
+  padding: 10px 12px 0;
+}
+.spaceHint {
+  color: #adc1d4;
+  font-size: 0.75rem;
+}
+.spaceTools {
+  display: inline-flex;
+  align-items: stretch;
+  margin-inline-start: auto;
+  border: 1px solid #40516a;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.spaceTools button {
+  min-width: 38px;
+  min-height: 36px;
+  border: 0;
+  background: #142337;
+  color: inherit;
+  font: inherit;
+  font-size: 1.15rem;
+  cursor: pointer;
+}
+.spaceTools button:last-child {
+  padding: 0 11px;
+  border-inline-start: 1px solid #40516a;
+  font-size: 0.8rem;
+}
+.spaceTools button:hover {
+  background: #243d57;
+}
+.spaceTools button:disabled {
+  opacity: 0.5;
+}
+.spaceTools button:focus-visible {
+  outline: 2px solid #a7e4ff;
+  outline-offset: -3px;
+}
+.spaceViewport {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  width: 100%;
+  height: clamp(370px, 62svh, 650px);
+}
+.spaceViewport canvas {
+  display: block;
+  touch-action: none;
+}
+.loading {
+  position: absolute;
+  top: 50%;
+  inset-inline: 0;
+  text-align: center;
+  color: #adc1d4;
+  font-size: 0.85rem;
+}
+@container (max-width: 480px) {
+  .spaceViewport {
+    height: clamp(310px, 94cqw, 420px);
+  }
+}

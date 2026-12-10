@@ -37,7 +37,10 @@ const unifiedPublicPageQuery = `${unifiedPublicProjection}
 WHERE $2::timestamptz IS NULL OR ${signalTime} < $2::timestamptz
   OR (${signalTime} = $2::timestamptz AND u.signal_id COLLATE "C" > $3)
 ORDER BY ${signalTime} DESC, u.signal_id COLLATE "C" LIMIT $1`;
-const unifiedResourceRelationsQuery = `SELECT u.signal_id, u.origin, u.publication_basis, u.recorded_at,
+const unifiedResourceRelationsQuery = (
+  includeTitles: boolean,
+) => `SELECT u.signal_id, u.origin, u.publication_basis, u.recorded_at,
+  ${includeTitles ? "u.content->>'title' AS title," : ''}
   jsonb_build_object('occurred_at', u.content->'occurred_at', 'captured_at', u.content->'captured_at',
     'people', u.content->'people', 'organizations', u.content->'organizations',
     'topics', u.content->'topics', 'related_entities', u.content->'related_entities') AS relations
@@ -190,13 +193,14 @@ function editorialPublicationBasis(row: Record<string, unknown>) {
   throw new PublicSignalReaderError();
 }
 
-function mapResourceRelations(rows: unknown[]): SignalRelations[] {
+function mapResourceRelations(rows: unknown[]): (SignalRelations & { title?: string })[] {
   return rows.map((value) => {
     const row = value as Record<string, unknown>;
     const id = unifiedSignalId(row.signal_id);
     const basis = editorialPublicationBasis(row);
     return {
       id,
+      ...(typeof row.title === 'string' ? { title: row.title } : {}),
       ...projectRelations(assertUnifiedSignalRelations(row.relations), row, basis !== undefined),
       ...(basis ? { publication_basis: basis } : {}),
     };
@@ -355,8 +359,10 @@ export function createUnifiedSignalReader(client: PublicSignalQueryClient) {
         ),
       );
     },
-    async resourceRelations() {
-      return guarded(() => readBatches(unifiedResourceRelationsQuery, mapResourceRelations));
+    async resourceRelations({ includeTitles = false } = {}) {
+      return guarded(() =>
+        readBatches(unifiedResourceRelationsQuery(includeTitles), mapResourceRelations),
+      );
     },
     async radarObservations() {
       return guarded(() => readBatches(radarObservationsQuery, mapRadarObservations));

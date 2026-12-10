@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { ResourceImage } from './resource-cards';
+import { ResourceImage } from './resource-image';
 import { PublicSignalCards } from './public-signal-cards';
 import { SiteShell } from './site-shell';
 import styles from './resource-directory.module.css';

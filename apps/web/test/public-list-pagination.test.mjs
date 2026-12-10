@@ -4,7 +4,6 @@ import {
   compareSignalKeys,
   decodeSignalCursor,
   legacySignalPage,
-  resourcePage,
   signalStreamPageSize,
 } from '../lib/public-list-pagination.ts';
 import {
@@ -112,14 +111,4 @@ test('the chronological cursor survives a withdrawn anchor and new arrivals', ()
   assert.equal(second.nextCursor, undefined);
   for (const cursor of [[], '', 'not-json', 'x'.repeat(361)])
     assert.throws(() => decodeSignalCursor(cursor), RangeError);
-});
-
-test('resource type pages are independently bounded and clamp when the last resource is withdrawn', () => {
-  const ids = Array.from({ length: 28 }, (_, i) => i);
-  assert.deepEqual(resourcePage(ids).entries, ids.slice(0, 12));
-  assert.deepEqual(resourcePage(ids, '2').entries, ids.slice(12, 24));
-  assert.deepEqual(resourcePage(ids, '999').entries, ids.slice(24));
-  assert.equal(resourcePage(ids.slice(0, 22), '3').number, 2);
-  assert.equal(resourcePage(ids, ['2']).number, 1);
-  assert.equal(resourcePage([], '2').total, 0);
 });

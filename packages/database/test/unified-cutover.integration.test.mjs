@@ -241,6 +241,11 @@ suite('unified cutover writes and public reads', () => {
         for (const [key, value] of Object.entries(item)) expect(value).toEqual(full[key]);
       }
       expect(relations).toHaveLength(112);
+      const graphRows = await reader.resourceRelations({ includeTitles: true });
+      expect(graphRows.map(({ id, title }) => [id, title])).toEqual(
+        relations.map(({ id }) => [id, byId.get(id).title]),
+      );
+      expect(relations[0]).not.toHaveProperty('title');
       const resource = all.flatMap((s) => s.public_resources ?? []).find((r) => r.id);
       expect(await reader.matchingIdentities([resource.name])).toContainEqual({
         id: resource.id,

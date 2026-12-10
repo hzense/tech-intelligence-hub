@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test('Radar word cloud renders with canonical metadata and opens details on demand', async ({
   page,
@@ -173,61 +173,352 @@ test('Signals show one chronological card stream with reachable detail pages', a
   );
 });
 
-test('Resources show organization and person cards with linked trend details', async ({
+async function disableWebGL(page: Page) {
+  await page.addInitScript(() => {
+    HTMLCanvasElement.prototype.getContext = new Proxy(HTMLCanvasElement.prototype.getContext, {
+      apply(getContext, canvas, args) {
+        if (['webgl2', 'webgl', 'experimental-webgl'].includes(args[0])) return null;
+        return Reflect.apply(getContext, canvas, args);
+      },
+    });
+  });
+}
+
+test('Resource graph links organizations and people to their indexed profiles', async ({
   page,
   request,
 }) => {
   await page.goto('/resources');
   await expect(page).toHaveTitle('资源 · HZense');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('把参与者放回技术变化中。');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('资源关系图');
+  const canonical = page.locator('link[rel="canonical"]');
+  await expect(canonical).toHaveAttribute('href', 'https://hzense.com/resources');
+  const focus = page.getByRole('combobox', { name: '聚焦节点' });
+  await expect(focus).toBeVisible();
+
+  const sitemap = await (await request.get('/sitemap.xml')).text();
+  const profile = page.getByRole('link', { name: '查看资源档案' });
+  for (const [label, path, anchor] of [
+    ['组织', '/resources/', '#organizations'],
+    ['人物', '/persons/', '#people'],
+  ] as const) {
+    await page.getByRole('button', { name: label, exact: true }).click();
+    await expect(profile).toHaveAttribute('href', new RegExp('^' + path + '[^/]+$'));
+    const href = (await profile.getAttribute('href'))!;
+    expect(sitemap).toContain(`<loc>https://hzense.com${href}</loc>`);
+    await profile.click();
+    await expect(canonical).toHaveAttribute('href', 'https://hzense.com' + href);
+    await expect(page.getByRole('heading', { name: '技术发展趋势观察' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /关联信号/ })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /关联洞察/ })).toBeVisible();
+    await page.locator(`main a[href="/resources${anchor}"]`).click();
+    await expect(page).toHaveURL(new RegExp('/resources' + anchor + '$'));
+    await expect(profile).toHaveAttribute('href', href);
+  }
+
+  await page.goto('/persons');
+  await expect(page).toHaveURL(/\/resources#people$/);
+  await expect(profile).toHaveAttribute('href', /^\/persons\/[^/]+$/);
+});
+
+test('Resource graph keeps every node in the 3D scene while following signal evidence', async ({
+  page,
+  isMobile,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/resources');
+  const diagram = page.getByRole('figure', { name: '全局资源关系图' });
+  await expect(diagram).toHaveAttribute('data-renderer', '3d');
+  const canvas = diagram.locator('canvas');
+  const focus = page.getByRole('combobox', { name: '聚焦节点' });
+  const panel = page.getByRole('complementary', { name: '节点与关系详情' });
+  await expect(focus).toHaveValue('');
+  await expect(panel.getByRole('heading', { name: '按领域探索' })).toBeVisible();
+  await expect(diagram.locator('[data-resource-node][aria-pressed="true"]')).toHaveCount(0);
+
+  const allIds = await focus
+    .locator('optgroup option')
+    .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
+  expect(new Set(allIds).size).toBe(allIds.length);
+  for (const label of ['组织', '人物', '领域']) {
+    const stat = page
+      .locator('main header dl div')
+      .filter({ has: page.getByText(label, { exact: true }) });
+    const count = Number(await stat.locator('dd').innerText());
+    expect(count).toBeGreaterThan(0);
+    await expect(focus.locator(`optgroup[label="${label}"] option`)).toHaveCount(count);
+  }
+  const network = page.getByRole('region', { name: '关系网络' });
+  const counts = (await network.getByText(/\d+ 个节点 · \d+ 条连线/).innerText()).match(
+    /(\d+) 个节点 · (\d+) 条连线/,
+  )!;
+  expect(Number(counts[1])).toBe(allIds.length);
+  expect(Number(counts[2])).toBeGreaterThan(0);
+  await expect(canvas).toHaveAttribute('data-node-count', String(allIds.length));
+  await expect(canvas).toHaveAttribute('data-edge-count', counts[2]!);
+
+  const marker = diagram.locator('button[data-resource-node][data-kind="domain"]:visible').first();
+  const markerId = (await marker.getAttribute('data-resource-node'))!;
+  if (isMobile) await marker.tap();
+  else await marker.click();
+  await expect(focus).toHaveValue(markerId);
+  await expect(diagram.locator(`[data-resource-node="${markerId}"]`)).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+
+  await page.getByRole('button', { name: '领域', exact: true }).click();
+  await expect(page).toHaveURL(/#domains$/);
+  const domain = (await focus
+    .locator('optgroup[label="领域"] option')
+    .last()
+    .getAttribute('value'))!;
+  await focus.selectOption(domain);
+  await expect(diagram.locator(`[data-resource-node="${domain}"]`)).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(canvas).toHaveAttribute('data-node-count', String(allIds.length));
+
+  const neighbor = panel.locator('[data-neighbor-id]').first();
+  const resource = await neighbor.getAttribute('data-neighbor-id');
+  const name = await neighbor.locator('span').innerText();
+  const count = (await neighbor.locator('small').innerText()).match(/(\d+) 条/)![1];
+  await neighbor.click();
+  await expect(panel.getByRole('heading', { level: 2 })).toContainText(name);
+  await expect(panel.getByRole('heading', { name: /关联信号/ })).toHaveText('关联信号 ' + count);
+  const signal = panel.locator('a[href^="/signals/"]').first();
+  const href = await signal.getAttribute('href');
+  await signal.click();
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
     'href',
-    'https://hzense.com/resources',
+    'https://hzense.com' + href,
   );
-  await expect(page.getByRole('heading', { level: 2, name: '相关组织' })).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2, name: '关键人物' })).toBeVisible();
-  await expect(
-    page.getByRole('navigation', { name: '跳转到资源类型' }).getByRole('link', { name: /人物/ }),
-  ).toHaveAttribute('href', '#people');
+  await expect(page.locator('article.signal-detail-body')).toBeVisible();
 
-  const detailHref = await page
-    .locator('section#organizations a[href^="/resources/"]')
-    .first()
-    .getAttribute('href');
-  expect(detailHref).toMatch(/^\/resources\/[^/]+$/);
-  const personHref = await page
-    .locator('section#people a[href^="/persons/"]')
-    .first()
-    .getAttribute('href');
-  expect(personHref).toMatch(/^\/persons\/[^/]+$/);
-  expect(await page.locator('#organizations article').count()).toBeLessThanOrEqual(12);
-  expect(await page.locator('#people article').count()).toBeLessThanOrEqual(12);
-  const nextOrganizations = page
-    .getByRole('navigation', { name: '组织翻页' })
-    .getByRole('link', { name: /下一页/ });
-  if (await nextOrganizations.count()) {
-    await nextOrganizations.click();
-    await expect(page).toHaveURL(/organizations=2#organizations$/);
-    await expect(page.locator('#organizations article').first()).toBeVisible();
-    await expect(page.locator(`#organizations article a[href="${detailHref}"]`)).toHaveCount(0);
-    await expect(page.locator('#people article').first().locator('a').first()).toHaveAttribute(
-      'href',
-      personHref!,
+  await page.goBack();
+  await expect(panel.getByRole('heading', { name: /关联信号/ })).toBeVisible();
+  await panel.getByRole('button', { name: `查看${name}的节点` }).press('Enter');
+  await expect(focus).toHaveValue(resource!);
+  await expect(diagram.locator(`[data-resource-node="${resource}"]`)).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(panel.getByRole('heading', { level: 2 })).toHaveText(name);
+  await expect(panel.getByRole('link', { name: '查看资源档案' })).toBeVisible();
+  await expect(canvas).toHaveAttribute('data-node-count', String(allIds.length));
+  await expect(canvas).toHaveAttribute('data-edge-count', counts[2]!);
+
+  await page.getByRole('button', { name: '全部', exact: true }).click();
+  await expect(focus).toHaveValue('');
+  await expect(panel.getByRole('heading', { name: '按领域探索' })).toBeVisible();
+  await expect(diagram.locator('[data-resource-node][aria-pressed="true"]')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('Resource graph fallback edges link co-occurring participants to their common signals', async ({
+  page,
+}) => {
+  await disableWebGL(page);
+  await page.goto('/resources#resource-company-openai');
+  const panel = page.getByRole('complementary', { name: '节点与关系详情' });
+  await expect(panel.getByRole('heading', { level: 2 })).toHaveText('OpenAI');
+  const neighbor = panel
+    .locator('[data-neighbor-id^="resource-"]')
+    .filter({ hasText: /[1-9]\d* 条/ })
+    .first();
+  const id = await neighbor.getAttribute('data-neighbor-id');
+  const count = (await neighbor.locator('small').innerText()).match(/(\d+) 条/)![1];
+  const diagram = page.getByRole('figure', { name: '全局资源关系图' });
+  await expect(diagram).toHaveAttribute('data-renderer', 'fallback');
+  const edge = diagram.locator(
+    `[data-relation-source="${id}"][data-relation-target="resource-company-openai"], [data-relation-target="${id}"][data-relation-source="resource-company-openai"]`,
+  );
+  await edge.press('Enter');
+  await expect(panel.getByText(`两者在 ${count} 条公开信号中共同出现。`)).toBeVisible();
+  await expect(panel.getByRole('heading', { name: /关联信号/ })).toHaveText('关联信号 ' + count);
+  await expect(panel.locator('a[href^="/signals/"]').first()).toBeVisible();
+});
+
+test('Resource graph preserves the recorded direction of the Figure AI partnership', async ({
+  page,
+}) => {
+  await page.goto('/resources#resource-company-openai');
+  const panel = page.getByRole('complementary', { name: '节点与关系详情' });
+  const neighbor = panel.locator('[data-neighbor-id="resource-company-figure-ai"]');
+  await expect(neighbor).toContainText('已登记');
+  const sharedSignals = (await neighbor.locator('small').innerText()).match(/(\d+) 条/);
+  await neighbor.click();
+  await expect(panel.getByText('已登记：Figure AI → 合作 → OpenAI')).toBeVisible();
+  if (sharedSignals) {
+    await expect(panel.getByRole('heading', { name: /关联信号/ })).toHaveText(
+      '关联信号 ' + sharedSignals[1],
     );
+    await expect(panel.locator('a[href^="/signals/"]').first()).toBeVisible();
+  } else {
+    await expect(panel.getByText('该登记关系暂无共同信号。')).toBeVisible();
+    await expect(panel.locator('a[href^="/signals/"]')).toHaveCount(0);
   }
-  const sitemapResponse = await request.get('/sitemap.xml');
-  const sitemap = await sitemapResponse.text();
-  expect(sitemap).toContain('https://hzense.com' + detailHref);
-  expect(sitemap).toContain('https://hzense.com' + personHref);
-  await page.goto(detailHref as string);
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  await expect(page.locator('main.article-main')).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2, name: '技术发展趋势观察' })).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2, name: /关联信号/ })).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2, name: /关联洞察/ })).toBeVisible();
-  await page.goto(personHref as string);
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  await expect(page.getByRole('heading', { level: 2, name: '技术发展趋势观察' })).toBeVisible();
+  await panel.getByRole('button', { name: /查看Figure AI的节点/ }).click();
+  await expect(panel.getByRole('link', { name: '查看资源档案' })).toHaveAttribute(
+    'href',
+    '/resources/company-figure-ai',
+  );
+});
+
+test('Resource graph draws WebGL meshes and rotates, zooms and restores their projections', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    if (!window.WebGL2RenderingContext) return;
+    const gl = WebGL2RenderingContext.prototype;
+    const observeDraw = <T extends (...args: number[]) => void>(method: T) =>
+      new Proxy(method, {
+        apply(draw, context: WebGL2RenderingContext, args: number[]) {
+          const result = Reflect.apply(draw, context, args);
+          const canvas = context.canvas;
+          if (
+            args[0] === context.TRIANGLES &&
+            args[1]! > 0 &&
+            canvas instanceof HTMLCanvasElement &&
+            !canvas.hasAttribute('data-playwright-drew-mesh')
+          ) {
+            canvas.setAttribute('data-playwright-drew-mesh', 'true');
+          }
+          return result;
+        },
+      });
+    // The grid and edges use line primitives. Observe indexed mesh draws on the graph's own canvas.
+    gl.drawElements = observeDraw(gl.drawElements);
+    gl.drawElementsInstanced = observeDraw(gl.drawElementsInstanced);
+  });
+  await page.goto('/resources');
+  const diagram = page.getByRole('figure', { name: '全局资源关系图' });
+  await expect(diagram).toHaveAttribute('data-renderer', '3d');
+  const canvas = diagram.locator('canvas');
+  await expect(canvas).toHaveAttribute('data-playwright-drew-mesh', 'true');
+  await canvas.scrollIntoViewIfNeeded();
+  const labels = diagram.locator('button[data-resource-node]:visible');
+  await expect.poll(() => labels.count()).toBeGreaterThan(1);
+  const projected = () =>
+    labels.evaluateAll((elements) =>
+      elements.map((element) => {
+        const rect = element.getBoundingClientRect();
+        return { id: element.getAttribute('data-resource-node'), x: rect.x, y: rect.y };
+      }),
+    );
+  const original = await projected();
+  // Pair distances measure a change in the projected graph and ignore page scrolling.
+  const projectedChange = async () => {
+    const current = new Map((await projected()).map((point) => [point.id, point]));
+    const shared = original.filter((point) => current.has(point.id));
+    if (shared.length < 2) return null;
+    let change = 0;
+    for (const [index, a] of shared.entries()) {
+      for (const b of shared.slice(index + 1)) {
+        const c = current.get(a.id)!,
+          d = current.get(b.id)!;
+        const before = Math.hypot(a.x - b.x, a.y - b.y);
+        change = Math.max(change, Math.abs(Math.hypot(c.x - d.x, c.y - d.y) - before));
+      }
+    }
+    return change;
+  };
+  await diagram.getByRole('button', { name: '放大', exact: true }).click();
+  await expect.poll(projectedChange).toBeGreaterThan(3);
+  await diagram.getByRole('button', { name: '缩小', exact: true }).click();
+  await expect.poll(projectedChange).toBeLessThan(2);
+
+  const box = (await canvas.boundingBox())!;
+  const x = box.x + box.width * 0.1;
+  const y = box.y + box.height * 0.5;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + box.width * 0.2, y + box.height * 0.15, { steps: 8 });
+  await page.mouse.up();
+  await page.mouse.move(0, 0);
+  await expect.poll(projectedChange).toBeGreaterThan(3);
+  await diagram.getByRole('button', { name: '适应全图', exact: true }).click();
+  await expect.poll(projectedChange).toBeLessThan(2);
+});
+
+test('Resource graph fallback fits all nodes and supports zoom, pan and reset without WebGL', async ({
+  page,
+}) => {
+  await disableWebGL(page);
+  await page.goto('/resources');
+  const diagram = page.getByRole('figure', { name: '全局资源关系图' });
+  await expect(diagram).toHaveAttribute('data-renderer', 'fallback');
+  const focus = page.getByRole('combobox', { name: '聚焦节点' });
+  const nodeIds = await focus
+    .locator('optgroup option')
+    .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value).sort());
+  const allVisibleIds = () =>
+    diagram
+      .locator('[data-resource-node]:visible')
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-resource-node')).sort());
+  expect(await allVisibleIds()).toEqual(nodeIds);
+  const marker = diagram.locator('[data-resource-node][data-kind="domain"]').first();
+  const id = (await marker.getAttribute('data-resource-node'))!;
+  await marker.press('Enter');
+  await expect(focus).toHaveValue(id);
+  await expect(marker).toHaveAttribute('aria-pressed', 'true');
+  expect(await allVisibleIds()).toEqual(nodeIds);
+  const viewport = diagram.locator('svg[data-viewport]');
+  const world = viewport.locator('g[data-world]');
+  const camera = () =>
+    world.evaluate((group: SVGGElement) => {
+      const { a: scale, e: x, f: y } = group.getCTM()!;
+      return { scale, x, y };
+    });
+  // The graph fits to its measured screen size after hydration.
+  await expect
+    .poll(() =>
+      viewport.evaluate(
+        (svg: SVGSVGElement) =>
+          Math.abs(svg.viewBox.baseVal.width - svg.clientWidth) <= 1 &&
+          Math.abs(svg.viewBox.baseVal.height - svg.clientHeight) <= 1,
+      ),
+    )
+    .toBe(true);
+  const original = await camera();
+  const outsideView = await viewport.evaluate((svg: SVGSVGElement) => {
+    const bounds = svg.getBoundingClientRect();
+    return Array.from(svg.querySelectorAll('[data-resource-node]'))
+      .filter((node) => {
+        const marker = node.getBoundingClientRect();
+        const x = marker.x + marker.width / 2;
+        const y = marker.y + marker.height / 2;
+        return x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom;
+      })
+      .map((node) => node.getAttribute('data-resource-node'));
+  });
+  expect(outsideView).toEqual([]);
+  const zoomIn = diagram.getByRole('button', { name: '放大', exact: true });
+  const zoomOut = diagram.getByRole('button', { name: '缩小', exact: true });
+  await zoomIn.click();
+  await expect.poll(async () => (await camera()).scale).toBeGreaterThan(original.scale);
+  const enlarged = await camera();
+  await zoomOut.click();
+  await expect.poll(async () => (await camera()).scale).toBeLessThan(enlarged.scale);
+
+  await zoomIn.click();
+  const beforeDrag = await camera();
+  await viewport.scrollIntoViewIfNeeded();
+  const box = (await viewport.boundingBox())!;
+  const x = box.x + 10;
+  const y = box.y + 10;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 70, y + 45, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await camera()).x).toBeGreaterThan(beforeDrag.x);
+  await expect.poll(async () => (await camera()).y).toBeGreaterThan(beforeDrag.y);
+  expect((await camera()).scale).toBeCloseTo(beforeDrag.scale);
+
+  await diagram.getByRole('button', { name: '适应全图', exact: true }).click();
+  await expect.poll(camera).toEqual(original);
 });
 
 test('legacy Radar route redirects to the interactive word cloud', async ({ page, request }) => {

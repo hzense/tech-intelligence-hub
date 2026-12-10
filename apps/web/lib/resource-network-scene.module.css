@@ -1,0 +1,48 @@
+.container,
+.labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.container canvas {
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+.container canvas:active {
+  cursor: grabbing;
+}
+.labels {
+  pointer-events: none;
+}
+.label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 158px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 1px 5px;
+  overflow: hidden;
+  border: none;
+  border-radius: 4px;
+  background: rgb(10 19 34 / 82%);
+  color: #ccdfed;
+  font:
+    500 11px/16px system-ui,
+    sans-serif;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.label[data-kind='domain'] {
+  color: #ece7ff;
+  font-weight: 650;
+}
+.label[aria-pressed='true'],
+.label:focus-visible {
+  outline: 1px solid #8cc9ed;
+  color: white;
+}
