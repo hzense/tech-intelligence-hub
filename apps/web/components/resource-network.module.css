@@ -402,3 +402,200 @@
     padding: 11px 12px;
   }
 }
+
+.explorer {
+  min-width: 0;
+}
+.fullscreenButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  margin-inline-start: auto;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+  font-size: 0.86rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fullscreenButton:hover {
+  background: var(--surface-soft);
+  color: var(--brand);
+}
+.explorer[data-fullscreen='true'] {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  box-sizing: border-box;
+  padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--page);
+  color: var(--ink);
+}
+.explorer::backdrop {
+  background: var(--page, #0a1322);
+}
+:global(html):has(.explorer[data-fullscreen='true']),
+:global(body):has(.explorer[data-fullscreen='true']) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.explorer[data-fullscreen='true'] .controls {
+  min-width: 0;
+  margin: 0;
+  gap: 8px 12px;
+}
+.explorer[data-fullscreen='true'] .workspace {
+  min-height: 0;
+  align-items: stretch;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 10px;
+}
+.explorer[data-fullscreen='true'] .map {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+}
+.explorer[data-fullscreen='true'] .mapHeading,
+.explorer[data-fullscreen='true'] .mapFooter {
+  min-height: 0;
+  padding: 8px 12px;
+}
+.explorer[data-fullscreen='true'] .panel {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-margin: 0;
+  scrollbar-width: thin;
+}
+.explorer[data-fullscreen='true'] .connections ul {
+  max-height: none;
+  overflow: visible;
+}
+
+@media (max-width: 760px) {
+  .explorer[data-fullscreen='true'] {
+    gap: 6px;
+    padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right))
+      max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+  }
+  /* Scroll the map and its inspector together; the exit control stays on screen. */
+  .explorer[data-fullscreen='true'] .workspace {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    gap: 6px;
+  }
+  .explorer[data-fullscreen='true'] .map {
+    flex: 0 0 calc(100% - clamp(56px, 8dvh, 76px));
+  }
+  .explorer[data-fullscreen='true'] .panel {
+    flex: none;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 490px) {
+  .controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'kinds fullscreen' 'picker picker';
+    align-items: center;
+    gap: 8px;
+  }
+  .kinds {
+    grid-area: kinds;
+    justify-self: start;
+  }
+  .kinds button {
+    padding-inline: clamp(8px, 2.4vw, 13px);
+  }
+  .picker {
+    grid-area: picker;
+  }
+  .fullscreenButton {
+    grid-area: fullscreen;
+    padding-inline: 9px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .explorer[data-fullscreen='true'] {
+    gap: 4px;
+    padding: max(3px, env(safe-area-inset-top)) max(5px, env(safe-area-inset-right))
+      max(3px, env(safe-area-inset-bottom)) max(5px, env(safe-area-inset-left));
+  }
+  .explorer[data-fullscreen='true'] .workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(150px, 25vw, 270px);
+    gap: 5px;
+    overflow: hidden;
+  }
+  .explorer[data-fullscreen='true'] .controls {
+    display: flex;
+    flex-flow: row nowrap;
+    gap: 6px;
+  }
+  .explorer[data-fullscreen='true'] .kinds button {
+    padding-inline: 8px;
+  }
+  .explorer[data-fullscreen='true'] .picker {
+    flex: 1;
+  }
+  .explorer[data-fullscreen='true'] .picker select {
+    width: 100%;
+    min-width: 0;
+    max-width: 20rem;
+  }
+  .explorer[data-fullscreen='true'] .panel {
+    padding: 10px;
+    overflow: auto;
+  }
+  .explorer[data-fullscreen='true'] .mapHeading,
+  .explorer[data-fullscreen='true'] .mapFooter {
+    padding: 4px 8px;
+  }
+  .explorer[data-fullscreen='true'] .mobileDetails {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) and (orientation: portrait) {
+  .explorer[data-fullscreen='true'] .mapHeading,
+  .explorer[data-fullscreen='true'] .mapFooter {
+    gap: 5px 8px;
+    padding: 5px 8px;
+  }
+  .explorer[data-fullscreen='true'] .legend {
+    gap: 5px 7px;
+  }
+  .explorer[data-fullscreen='true'] .legend span {
+    gap: 4px;
+    font-size: 0.73rem;
+  }
+  .explorer[data-fullscreen='true'] .legend i {
+    width: 12px;
+  }
+  .explorer[data-fullscreen='true'] .mobileDetails {
+    padding: 3px 0;
+    font-size: 0.76rem;
+  }
+}

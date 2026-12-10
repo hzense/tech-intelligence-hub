@@ -296,3 +296,44 @@
     height: clamp(310px, 94cqw, 420px);
   }
 }
+
+[data-fullscreen='true'] .space,
+[data-fullscreen='true'] .figure {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+[data-fullscreen='true'] .spaceViewport,
+[data-fullscreen='true'] .viewport {
+  min-height: 0;
+  height: 100%;
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  [data-fullscreen='true'] .spaceToolbar,
+  [data-fullscreen='true'] .controls {
+    padding: 3px 6px 0;
+  }
+}
+
+@media (max-width: 760px) and (orientation: portrait) {
+  [data-fullscreen='true'] .space,
+  [data-fullscreen='true'] .figure {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  [data-fullscreen='true'] .spaceToolbar,
+  [data-fullscreen='true'] .controls {
+    position: absolute;
+    z-index: 3;
+    top: 6px;
+    right: 6px;
+    padding: 0;
+  }
+  [data-fullscreen='true'] .spaceHint,
+  [data-fullscreen='true'] .gestureHint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
