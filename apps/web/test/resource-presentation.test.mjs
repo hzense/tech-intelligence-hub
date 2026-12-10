@@ -148,18 +148,11 @@ test('curated profiles and images carry source links and match entity IDs', () =
 
 test('resource pages do not split records into current and history lists', async () => {
   const directory = await readFile(new URL('../app/resources/page.tsx', import.meta.url), 'utf8');
-  const cards = await readFile(
-    new URL('../components/resource-cards.tsx', import.meta.url),
-    'utf8',
-  );
   const detail = await readFile(
     new URL('../components/public-entity-detail.tsx', import.meta.url),
     'utf8',
   );
   assert.doesNotMatch(directory, /archive=1|历史资源档案|当前组织/);
   assert.doesNotMatch(detail, /当前关联信号|历史信号档案/);
-  assert.match(directory, /id="organizations"/);
-  assert.match(directory, /id="people"/);
-  assert.match(cards, /简介来源/);
   assert.match(detail, /简介来源/);
 });

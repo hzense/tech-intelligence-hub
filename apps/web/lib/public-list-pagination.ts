@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 
 export const signalStreamPageSize = 24;
-export const resourceDirectoryPageSize = 12;
 export interface SignalStreamAnchor {
   date: string;
   id: string;
@@ -60,21 +59,4 @@ export function legacySignalPage<T extends SignalKey>(
   return signalStreamPage(
     signals.filter((row) => !key || compareSignalKeys(row, key) > 0).sort(compareSignalKeys),
   );
-}
-
-export function resourcePage<T>(entries: T[], requested?: string | string[]) {
-  const pages = Math.max(1, Math.ceil(entries.length / resourceDirectoryPageSize));
-  const number =
-    typeof requested === 'string' && /^[1-9]\d{0,8}$/.test(requested)
-      ? Math.min(Number(requested), pages)
-      : 1;
-  return {
-    entries: entries.slice(
-      (number - 1) * resourceDirectoryPageSize,
-      number * resourceDirectoryPageSize,
-    ),
-    number,
-    pages,
-    total: entries.length,
-  };
 }

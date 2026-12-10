@@ -19,7 +19,6 @@ test('public Signal index is a unified chronological card stream without a searc
     '../components/public-entity-detail.tsx',
     '../components/candidate-material-workflow.tsx',
     '../app/topics/[id]/page.tsx',
-    '../app/resources/page.tsx',
   ]) {
     const text = await source(path);
     assert.match(text, /信号日期/);

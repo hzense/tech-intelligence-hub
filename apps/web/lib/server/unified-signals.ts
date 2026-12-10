@@ -69,7 +69,7 @@ export async function getUnifiedSignalPage(
 }
 export async function getUnifiedResourceRelations() {
   await connection();
-  return read((reader) => reader.resourceRelations(), true);
+  return read((reader) => reader.resourceRelations({ includeTitles: true }), true);
 }
 export async function getUnifiedSignalById(id: string) {
   await connection();
