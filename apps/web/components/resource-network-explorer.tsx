@@ -54,6 +54,18 @@ export function ResourceNetworkExplorer({
     };
   }, [expanded]);
 
+  useEffect(() => {
+    if (mode !== 'page') return;
+    function exitOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        setMode('inline');
+      }
+    }
+    document.addEventListener('keydown', exitOnEscape);
+    return () => document.removeEventListener('keydown', exitOnEscape);
+  }, [mode]);
+
   async function toggleFullscreen() {
     const element = explorer.current;
     if (!element || pending.current) return;
@@ -89,12 +101,6 @@ export function ResourceNetworkExplorer({
       role={expanded ? 'dialog' : undefined}
       aria-modal={expanded || undefined}
       aria-label={expanded ? '全屏资源关系图' : undefined}
-      onKeyDown={(event) => {
-        if (expanded && event.key === 'Escape' && !event.defaultPrevented) {
-          event.preventDefault();
-          void toggleFullscreen();
-        }
-      }}
     >
       <div className={styles.controls}>
         {controls}

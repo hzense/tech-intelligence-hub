@@ -543,10 +543,11 @@ test('Resource graph SVG fallback opens in-page fullscreen and Escape restores t
   const exit = workspace.getByRole('button', { name: '退出全屏', exact: true });
   await expect(exit).toBeVisible();
   await expect(workspace.getByRole('combobox', { name: '聚焦节点' })).toHaveValue(person);
+  await workspace.getByRole('heading', { name: '全局关系网络' }).click();
   await page.keyboard.press('Escape');
 
   await expect(workspace).toHaveCount(0);
-  await expect(enter).toBeVisible();
+  await expect(enter).toBeFocused();
   await expect(picker).toHaveValue(person);
   expect(await svg.evaluate((node, original) => node === original, originalSvg)).toBe(true);
   await page.getByRole('banner').getByRole('link', { name: '搜索', exact: true }).click();
