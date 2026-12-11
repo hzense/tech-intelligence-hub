@@ -68,6 +68,10 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
           stage.model_id,
         )
       : undefined;
+  const topicSignals = selectionInput?.candidates.map((topic) => ({
+    id: topic.id,
+    signalIds: new Set(topic.signalIds),
+  }));
   const prompt = JSON.stringify({
     windowStart: input.windowStart,
     windowEnd: input.windowEnd,
@@ -78,7 +82,9 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
       summary: s.summary,
       analysis: s.analysis ?? '',
       occurred_at: s.occurred_at,
-      ...(legacy && { topics: s.topics }),
+      topics:
+        topicSignals?.filter((topic) => topic.signalIds.has(s.id)).map((topic) => topic.id) ??
+        s.topics,
       people: s.public_people ?? [],
       organizations: s.public_organizations ?? [],
       sources: s.public_sources ?? [],
@@ -86,7 +92,7 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
   });
   const framing =
     insightSystemPrompt(stage.prompt, !!selectionInput) +
-    JSON.stringify(insightResponseSchema(selectionInput?.candidates));
+    JSON.stringify(insightResponseSchema(input.signals, selectionInput?.candidates));
   const inputTokens = estimateGenerationTokens(prompt) + estimateGenerationTokens(framing) + 2048;
   // Tokenizers differ by provider. Budget the serialized text by UTF-8 bytes
   // plus message overhead; keep the normal token estimate for context selection.

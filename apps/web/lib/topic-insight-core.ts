@@ -59,6 +59,9 @@ export const insightReportFailureReasons = [
   'reasoning_markup',
   'control_character',
   'invalid_citation',
+  'unknown_signal',
+  'off_topic_signal',
+  'duplicate_signal',
   'placeholder',
 ] as const;
 export class InsightReportValidationError extends Error {
@@ -179,7 +182,9 @@ export function prepareInsightCandidates(
   return { ...window, signals: window.signals.filter((s) => selected.has(s.id)), candidates };
 }
 const stringSchema = { type: 'string' as const };
-export const insightReportSchema = {
+const reportSchemaForSignalIds = (
+  signalIdSchema: { type: 'string'; enum?: string[] } = stringSchema,
+) => ({
   type: 'object' as const,
   additionalProperties: false,
   required: ['title', 'summary', 'conclusions', 'sections', 'uncertainties'],
@@ -203,7 +208,7 @@ export const insightReportSchema = {
               additionalProperties: false,
               required: ['signalId', 'fact'],
               properties: {
-                signalId: { ...stringSchema, description: '对应输入信号的完整 id。' },
+                signalId: { ...signalIdSchema, description: '逐字复制所引用输入信号的完整 id。' },
                 fact: {
                   ...stringSchema,
                   description:
@@ -233,7 +238,7 @@ export const insightReportSchema = {
         properties: {
           heading: { ...stringSchema, description: '非空小标题，最多100字。' },
           body: stringSchema,
-          signalIds: { type: 'array' as const, items: stringSchema },
+          signalIds: { type: 'array' as const, items: signalIdSchema },
         },
       },
     },
@@ -246,9 +251,19 @@ export const insightReportSchema = {
       },
     },
   },
-};
-export function insightResponseSchema(candidates?: readonly InsightTopicCandidate[]) {
-  if (!candidates) return insightReportSchema;
+});
+export const insightReportSchema = reportSchemaForSignalIds();
+export function insightResponseSchema(
+  signals: readonly Pick<SignalEntry, 'id'>[],
+  candidates?: readonly InsightTopicCandidate[],
+) {
+  const availableIds = new Set(signals.map((signal) => signal.id));
+  const candidateIds = candidates && new Set(candidates.flatMap((topic) => topic.signalIds));
+  const allowedIds = [...availableIds].filter((id) => !candidateIds || candidateIds.has(id));
+  if (!allowedIds.length) throw new Error('invalid_insight_configuration');
+  const signalIdSchema = { ...stringSchema, enum: allowedIds };
+  const report = reportSchemaForSignalIds(signalIdSchema);
+  if (!candidates) return report;
   return {
     type: 'object' as const,
     additionalProperties: false,
@@ -256,7 +271,7 @@ export function insightResponseSchema(candidates?: readonly InsightTopicCandidat
     properties: {
       topicId: { type: 'string' as const, enum: candidates.map((topic) => topic.id) },
       selectionReason: stringSchema,
-      report: insightReportSchema,
+      report,
     },
   };
 }
@@ -304,9 +319,56 @@ function conclusionText(
   return content;
 }
 
+type ReportMode = 'generated' | 'stored';
+type CitationField = 'conclusions.evidence.signalId' | 'sections.signalIds';
+interface CitationScope {
+  inputs: ReadonlyMap<string, CitableSignal>;
+  selectedSignalIds: ReadonlySet<string> | undefined;
+}
+
+function citedSignal(id: unknown, scope: CitationScope, field: CitationField) {
+  const signal = typeof id === 'string' ? scope.inputs.get(id) : undefined;
+  if (!signal)
+    throw new InsightReportValidationError(field, 'unknown_signal', 'invalid_insight_citation');
+  if (scope.selectedSignalIds && !scope.selectedSignalIds.has(signal.id))
+    throw new InsightReportValidationError(field, 'off_topic_signal', 'invalid_insight_citation');
+  return signal;
+}
+
+function containsExcerpt(signal: CitableSignal, excerpt: string) {
+  return [signal.title, signal.summary].some((source) =>
+    source.replace(/\s+/gu, ' ').includes(excerpt),
+  );
+}
+
+function evidenceSignalId(id: unknown, excerpt: string, scope: CitationScope, mode: ReportMode) {
+  // An unknown ID can only be recovered from a distinctive verbatim quote with
+  // exactly one source across the entire input, including the unselected topics.
+  if (
+    mode === 'generated' &&
+    typeof id === 'string' &&
+    id.trim() &&
+    !scope.inputs.has(id) &&
+    [...excerpt.replace(/[^\p{L}\p{N}]/gu, '')].length >= 12
+  ) {
+    const matches = [...scope.inputs.values()].filter((signal) => containsExcerpt(signal, excerpt));
+    const [match, other] = matches;
+    if (match && !other) return citedSignal(match.id, scope, 'conclusions.evidence.signalId').id;
+  }
+  const signal = citedSignal(id, scope, 'conclusions.evidence.signalId');
+  if (!containsExcerpt(signal, excerpt))
+    throw new InsightReportValidationError(
+      'conclusions.evidence.fact',
+      'invalid_citation',
+      'invalid_insight_citation',
+    );
+  return signal.id;
+}
+
 function validateConclusions(
   value: unknown,
-  signals: ReadonlyMap<string, CitableSignal>,
+  scope: CitationScope,
+  mode: ReportMode,
 ): InsightConclusion[] {
   if (!Array.isArray(value)) throw new InsightReportValidationError('conclusions', 'wrong_type');
   if (!value.length || value.length > 4)
@@ -319,34 +381,26 @@ function validateConclusions(
       throw new InsightReportValidationError('conclusions.evidence', 'wrong_type');
     if (!row.evidence.length || row.evidence.length > 8)
       throw new InsightReportValidationError('conclusions.evidence', 'invalid_count');
-    const cited = new Set<string>();
-    const evidence = row.evidence.map((entry) => {
+    const cited = new Map<string, string>();
+    const evidence: InsightConclusion['evidence'] = [];
+    for (const entry of row.evidence) {
       const citation = object(entry, 'conclusions.evidence');
       if (Object.keys(citation).sort().join(',') !== 'fact,signalId')
         throw new InsightReportValidationError('conclusions.evidence', 'invalid_fields');
-      const id = citation.signalId;
-      const signal = typeof id === 'string' ? signals.get(id) : undefined;
-      if (!signal || cited.has(signal.id))
-        throw new InsightReportValidationError(
-          'conclusions.evidence.signalId',
-          'invalid_citation',
-          'invalid_insight_citation',
-        );
       const fact = conclusionText(citation.fact, 320, 'conclusions.evidence.fact');
       const excerpt = fact.replace(/\s+/gu, ' ');
-      if (
-        ![signal.title, signal.summary].some((source) =>
-          source.replace(/\s+/gu, ' ').includes(excerpt),
-        )
-      )
+      const signalId = evidenceSignalId(citation.signalId, excerpt, scope, mode);
+      if (cited.has(signalId)) {
+        if (mode === 'generated' && cited.get(signalId) === excerpt) continue;
         throw new InsightReportValidationError(
-          'conclusions.evidence.fact',
-          'invalid_citation',
+          'conclusions.evidence.signalId',
+          'duplicate_signal',
           'invalid_insight_citation',
         );
-      cited.add(signal.id);
-      return { signalId: signal.id, fact };
-    });
+      }
+      cited.set(signalId, excerpt);
+      evidence.push({ signalId, fact });
+    }
     return {
       claim: conclusionText(row.claim, 280, 'conclusions.claim'),
       evidence,
@@ -360,7 +414,8 @@ function validateConclusions(
 export function validateInsightReport(
   value: unknown,
   inputSignals: readonly CitableSignal[],
-  mode: 'generated' | 'stored' = 'generated',
+  mode: ReportMode = 'generated',
+  topicSignalIds?: ReadonlySet<string>,
 ): InsightReport {
   const row = object(value);
   const withConclusions = Object.hasOwn(row, 'conclusions');
@@ -373,7 +428,10 @@ export function validateInsightReport(
       : 'sections,summary,title,uncertainties')
   )
     throw new InsightReportValidationError('report', 'invalid_fields');
-  const signals = new Map(inputSignals.map((signal) => [signal.id, signal]));
+  const scope: CitationScope = {
+    inputs: new Map(inputSignals.map((signal) => [signal.id, signal])),
+    selectedSignalIds: topicSignalIds,
+  };
   if (!Array.isArray(row.sections))
     throw new InsightReportValidationError('sections', 'wrong_type');
   if (row.sections.length < 1 || row.sections.length > 8)
@@ -385,15 +443,14 @@ export function validateInsightReport(
   return {
     title: text(row.title, 100, 'title'),
     summary: text(row.summary, 800, 'summary'),
-    ...(withConclusions ? { conclusions: validateConclusions(row.conclusions, signals) } : {}),
+    ...(withConclusions ? { conclusions: validateConclusions(row.conclusions, scope, mode) } : {}),
     sections: row.sections.map((value) => {
       const section = object(value, 'sections.item');
       if (
         Object.keys(section).sort().join(',') !== 'body,heading,signalIds' ||
         !Array.isArray(section.signalIds) ||
         !section.signalIds.length ||
-        section.signalIds.length > 100 ||
-        section.signalIds.some((id) => typeof id !== 'string' || !signals.has(id))
+        section.signalIds.length > 100
       )
         throw new InsightReportValidationError(
           'sections.signalIds',
@@ -403,7 +460,11 @@ export function validateInsightReport(
       return {
         heading: text(section.heading, 100, 'sections.heading'),
         body: text(section.body, 4000, 'sections.body'),
-        signalIds: [...new Set(section.signalIds as string[])],
+        signalIds: [
+          ...new Set(
+            section.signalIds.map((id) => citedSignal(id, scope, 'sections.signalIds').id),
+          ),
+        ],
       };
     }),
     uncertainties: row.uncertainties.map((v) => text(v, 800, 'uncertainties.item')),
@@ -421,11 +482,7 @@ export function validateInsightResponse(
   const topic = candidates.find((t) => t.id === row.topicId);
   if (!topic) throw new InsightReportValidationError('topicId', 'invalid_fields');
   const selectionReason = conclusionText(row.selectionReason, 400, 'selectionReason');
-  const ids = new Set(topic.signalIds);
-  const report = validateInsightReport(
-    row.report,
-    signals.filter((s) => ids.has(s.id)),
-  );
+  const report = validateInsightReport(row.report, signals, 'generated', new Set(topic.signalIds));
   const cited = new Set([
     ...report.sections.flatMap((s) => s.signalIds),
     ...(report.conclusions ?? []).flatMap((c) => c.evidence.map((e) => e.signalId)),

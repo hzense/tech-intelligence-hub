@@ -686,6 +686,37 @@ test(
           const truncated = f.page.getByRole('region', { name: '专题诊断 1任务详情', exact: true });
           await expect(truncated).toContainText('未保存完整报告');
           await expect(truncated).toContainText('选择支持更长输出的模型');
+          const citation = f.props.initial.runs.find(
+            (run) => run.error_code === 'invalid_insight_citation',
+          );
+          const detail = f.page.getByRole('region', {
+            name: `${citation.snapshot.name}任务详情`,
+            exact: true,
+          });
+          for (const [reason, explanation] of [
+            ['unknown_signal', '引用编号未匹配到本次提供给模型的任何信号'],
+            ['off_topic_signal', '引用的信号不在入选专题的证据清单中'],
+            ['duplicate_signal', '同一组证据多次引用了同一信号'],
+            ['invalid_citation', '信号引用不符合要求'],
+          ]) {
+            f.details.set(citation.id, {
+              ...citation,
+              result: {
+                providerDiagnostic: {
+                  code: citation.error_code,
+                  field: 'conclusions.evidence.signalId',
+                  reason,
+                },
+              },
+            });
+            await detail.getByRole('button', { name: '刷新详情', exact: true }).click();
+            await expect(
+              detail.getByText('问题字段：结论引用的信号', { exact: true }),
+            ).toBeVisible();
+            await expect(
+              detail.getByText(`校验原因：${explanation}`, { exact: true }),
+            ).toBeVisible();
+          }
           assert.deepEqual(f.posts, []);
           await f.close();
         },
