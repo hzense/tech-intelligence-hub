@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto';
+import {
+  defaultInsightWindowDays,
+  insightWindowDays,
+} from '../../../packages/database/src/insight-window.mjs';
 import { getPublishedParticipants } from './editorial-entity-links.ts';
 import { isEditorialSignal, type SignalEntry } from './public-signal-reader-core.ts';
 
@@ -131,19 +135,21 @@ export function selectInsightSignals(signals: SignalEntry[], topicIds: string[],
   return { ...window, signals: selected };
 }
 
-export interface WeeklyInsightTopic {
+export interface InsightTopicCandidate {
   id: string;
   title: string;
   signalCount: number;
   signalIds: string[];
 }
 
-export function prepareWeeklyInsight(
+export function prepareInsightCandidates(
   signals: SignalEntry[],
   tracked: readonly { id: string; title: string }[],
   end: Date,
+  days = defaultInsightWindowDays,
 ) {
-  const window = recentInsightSignals(signals, end, 7);
+  if (!insightWindowDays.includes(days)) throw new Error('invalid_insight_configuration');
+  const window = recentInsightSignals(signals, end, days);
   const groups = new Map(tracked.map((topic) => [topic.id, { topic, signalIds: [] as string[] }]));
   for (const signal of window.signals) {
     for (const id of new Set(signal.topics)) groups.get(id)?.signalIds.push(signal.id);
@@ -164,7 +170,7 @@ export function prepareWeeklyInsight(
       if (selected.size === limit) break;
     }
   }
-  const candidates: WeeklyInsightTopic[] = eligible.map(({ topic, signalIds }) => ({
+  const candidates: InsightTopicCandidate[] = eligible.map(({ topic, signalIds }) => ({
     id: topic.id,
     title: topic.title,
     signalCount: signalIds.length,
@@ -241,7 +247,7 @@ export const insightReportSchema = {
     },
   },
 };
-export function insightResponseSchema(candidates?: readonly WeeklyInsightTopic[]) {
+export function insightResponseSchema(candidates?: readonly InsightTopicCandidate[]) {
   if (!candidates) return insightReportSchema;
   return {
     type: 'object' as const,
@@ -406,7 +412,7 @@ export function validateInsightReport(
 export function validateInsightResponse(
   value: unknown,
   signals: readonly CitableSignal[],
-  candidates?: readonly WeeklyInsightTopic[],
+  candidates?: readonly InsightTopicCandidate[],
 ) {
   if (!candidates) return { report: validateInsightReport(value, signals) };
   const row = object(value);

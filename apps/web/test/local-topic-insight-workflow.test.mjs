@@ -38,6 +38,8 @@ async function compile() {
     './local-topic-insight': '../workflows/local-topic-insight.ts',
     '../lib/topic-insight-provider': '../lib/topic-insight-provider.ts',
     '../lib/topic-insight-settlement': '../lib/topic-insight-settlement.ts',
+    '../../../packages/database/src/insight-window.mjs':
+      '../../../packages/database/src/insight-window.mjs',
     './topic-insight-core.ts': '../lib/topic-insight-core.ts',
   };
   const unexpected = 'throw Error("unexpected non-local effect")';

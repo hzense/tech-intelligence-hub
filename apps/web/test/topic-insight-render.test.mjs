@@ -227,12 +227,12 @@ test('published report card and standalone report render one unified catalog wit
   }
 });
 
-test('weekly report shows a single topic and evidence-free UTC dates on the chart', async () => {
+test('a 14-day report shows a single topic and evidence-free UTC dates on the chart', async () => {
   const snapshot = globalThis.structuredClone(state);
   const report = snapshot.rows[0].result;
   report.topicIds = ['topic-ai'];
   report.selectionReason = '两次独立试点提供了本周可比较的部署证据。';
-  report.windowStart = '2026-09-20T12:00:00Z';
+  report.windowStart = '2026-09-13T12:00:00Z';
   report.windowEnd = '2026-09-27T12:00:00Z';
   globalThis.__topicRenderTest = snapshot;
   try {
@@ -241,7 +241,7 @@ test('weekly report shows a single topic and evidence-free UTC dates on the char
       await InsightEdition({ params: Promise.resolve({ id: 'topic-ai', edition: reportId }) }),
     );
     assert.match(html, /本专题的证据覆盖/);
-    assert.match(html, /本周选题理由/);
+    assert.match(html, /本期选题理由/);
     assert.ok(html.includes(report.selectionReason));
     assert.match(html, /包含零条的日期/);
     assert.match(html, /<strong>0<\/strong><time dateTime="2026-09-24"/i);

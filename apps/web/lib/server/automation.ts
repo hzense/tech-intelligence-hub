@@ -182,7 +182,8 @@ export async function saveAutomation(owner: string, request: store.SaveAutomatio
     if (config.topicIds.length) await assertTrackedInsightTopics(config.topicIds);
     else if (!(await readTrackedInsightTopics()).length)
       throw new store.AutomationError('insight_topic_not_tracked');
-    config.frequency = 'weekly';
+    // Preserve the effective cadence of a legacy, explicitly scoped draft.
+    if (config.topicIds.length) config.frequency = 'weekly';
     config.topicIds = [];
   }
   // Both local task kinds require explicit scheduler opt-in; saving does not run them.

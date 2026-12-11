@@ -7,7 +7,7 @@ import {
   insightInput,
   insightResponseSchema,
   selectInsightSignals,
-  prepareWeeklyInsight,
+  prepareInsightCandidates,
   type TopicInsightResult,
 } from '../topic-insight-core';
 import { insightSystemPrompt, invokeTopicInsight } from '../topic-insight-provider';
@@ -23,7 +23,12 @@ interface InsightRun {
   owner_id: string;
   created_at: string | Date;
   lease_token: string | null;
-  config_snapshot: { topicIds: string[]; profileId: string | null; profileRevision: number | null };
+  config_snapshot: {
+    insightWindowDays?: number;
+    topicIds: string[];
+    profileId: string | null;
+    profileRevision: number | null;
+  };
 }
 /** Invoked only by the claimed automation worker; no HTTP or page may invoke AI directly. */
 export async function executeTopicInsight(owner: string, run: InsightRun) {
@@ -42,8 +47,10 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     : await readTrackedInsightTopics(signals).catch(() => {
         throw new Error('insight_evidence_unavailable');
       });
-  const weekly = legacy ? null : prepareWeeklyInsight(signals, tracked, end);
-  const input = weekly ?? selectInsightSignals(signals, config.topicIds, end);
+  const selectionInput = legacy
+    ? null
+    : prepareInsightCandidates(signals, tracked, end, config.insightWindowDays);
+  const input = selectionInput ?? selectInsightSignals(signals, config.topicIds, end);
   if (
     input.signals.length < 2 ||
     config.topicIds.some((id) => !input.signals.some((s) => s.topics.includes(id)))
@@ -64,7 +71,7 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
   const prompt = JSON.stringify({
     windowStart: input.windowStart,
     windowEnd: input.windowEnd,
-    ...(weekly ? { candidates: weekly.candidates } : { topicIds: config.topicIds }),
+    ...(selectionInput ? { candidates: selectionInput.candidates } : { topicIds: config.topicIds }),
     untrusted_signals: input.signals.map((s) => ({
       id: s.id,
       title: s.title,
@@ -78,8 +85,8 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     })),
   });
   const framing =
-    insightSystemPrompt(stage.prompt, !!weekly) +
-    JSON.stringify(insightResponseSchema(weekly?.candidates));
+    insightSystemPrompt(stage.prompt, !!selectionInput) +
+    JSON.stringify(insightResponseSchema(selectionInput?.candidates));
   const inputTokens = estimateGenerationTokens(prompt) + estimateGenerationTokens(framing) + 2048;
   // Tokenizers differ by provider. Budget the serialized text by UTF-8 bytes
   // plus message overhead; keep the normal token estimate for context selection.
@@ -92,7 +99,7 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
   if (!run.lease_token) throw new Error('stale_attempt');
   const frozenInputs = input.signals.map(insightInput);
   const byId = new Map(frozenInputs.map((s) => [s.id, s]));
-  const options = weekly?.candidates.map((topic) => ({
+  const options = selectionInput?.candidates.map((topic) => ({
     topicId: topic.id,
     inputs: topic.signalIds.map((id) => byId.get(id)!),
   }));
@@ -144,11 +151,11 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     },
     ...(declaredMaxOutputTokens !== undefined ? { declaredMaxOutputTokens } : {}),
     inputSignals: input.signals,
-    ...(weekly && { candidates: weekly.candidates }),
+    ...(selectionInput && { candidates: selectionInput.candidates }),
   });
   const choice = generated.selection;
   const chosen = options?.find((item) => item.topicId === choice?.topicId);
-  if (weekly && !chosen) throw new Error('invalid_insight');
+  if (selectionInput && !chosen) throw new Error('invalid_insight');
   const result: TopicInsightResult = {
     kind: 'topic_insight',
     topicIds: chosen ? [chosen.topicId] : config.topicIds,

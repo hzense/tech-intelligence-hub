@@ -63,6 +63,7 @@ test('discovery config permits no topic filter; insight and legacy contracts rem
     { topicIds: Array.from({ length: 6 }, (_, i) => `topic-${i}`) },
     { sourceUrls: ['https://example.com'] },
     { profileId: null },
+    { insightWindowDays: 30 },
     { kind: 'topic_insight' },
     { discovery: { ...config.discovery, maxSources: 9 } },
     { discovery: { ...config.discovery, lookbackDays: 0 } },
@@ -71,8 +72,16 @@ test('discovery config permits no topic filter; insight and legacy contracts rem
     { discovery: { ...config.discovery, arbitraryInstruction: 'publish' } },
   ])
     assert.throws(() => normalizeAutomationConfig({ ...config, ...patch }));
+  const insight = {
+    ...legacy,
+    kind: 'topic_insight',
+    topicIds: [],
+    frequency: 'daily',
+    insightWindowDays: 30,
+  };
+  assert.deepEqual(normalizeAutomationConfig(insight), insight);
   assert.throws(() =>
-    normalizeAutomationConfig({ ...legacy, kind: 'topic_insight', topicIds: [] }),
+    normalizeAutomationConfig({ ...insight, frequency: 'manual', enabled: true }),
   );
 });
 test('unspecified topics use every taxonomy root; explicit filters do not silently broaden', () => {
