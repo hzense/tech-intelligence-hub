@@ -403,6 +403,9 @@ const insightDiagnosticReasons: Record<string, string> = {
   reasoning_markup: '包含不允许的思考过程标记',
   control_character: '包含不允许的控制字符',
   invalid_citation: '信号引用不符合要求',
+  unknown_signal: '引用编号未匹配到本次提供给模型的任何信号',
+  off_topic_signal: '引用的信号不在入选专题的证据清单中',
+  duplicate_signal: '同一组证据多次引用了同一信号',
 };
 const insightFinishReasons = new Set([
   'stop',

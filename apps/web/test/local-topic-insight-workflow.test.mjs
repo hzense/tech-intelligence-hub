@@ -376,7 +376,7 @@ test('provider validation and SDK failures retain known charges without raw erro
         code: 'invalid_insight_citation',
         finishReason: 'stop',
         field: 'sections.signalIds',
-        reason: 'invalid_citation',
+        reason: 'unknown_signal',
       },
     ],
     [

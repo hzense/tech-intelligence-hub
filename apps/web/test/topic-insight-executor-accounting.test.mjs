@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { createRequire } from 'node:module';
 import process from 'node:process';
 import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 import { build } from 'esbuild';
 import { generationCost } from '../lib/signal-generation-core.ts';
-import { selectInsightSignals, prepareInsightCandidates } from '../lib/topic-insight-core.ts';
+import {
+  insightResponseSchema,
+  selectInsightSignals,
+  prepareInsightCandidates,
+} from '../lib/topic-insight-core.ts';
 import { estimateGenerationTokens } from '../../../packages/ingestion/src/signal-generation-contract.mjs';
 
 const { Response } = globalThis;
@@ -26,7 +31,7 @@ async function compile({ realTopics = false } = {}) {
     '../admin-ai-core':
       'export const readAiBackendConfiguration=()=>({allowedHosts:["example.com"]});',
     './task-public-signals': `export async function readTaskPublicSignals(){const f=globalThis.${key};f.signalReads++;return f.signals}`,
-    '../topic-insight-core': `export const prepareInsightCandidates=(...args)=>globalThis.${key}.prepareInsightCandidates(...args);export const insightResponseSchema=()=>({});export const insightInput=s=>({id:s.id});
+    '../topic-insight-core': `export const prepareInsightCandidates=(...args)=>globalThis.${key}.prepareInsightCandidates(...args);export const insightResponseSchema=(...args)=>globalThis.${key}.insightResponseSchema(...args);export const insightInput=s=>({id:s.id});
       export function selectInsightSignals(signals,ids,end){const f=globalThis.${key};f.selectionSignals=signals;return f.useRealSelection?f.selectInsightSignals(signals,ids,end):{signals:f.signals,windowStart:'2026-10-01',windowEnd:'2026-10-29'};}`,
     '../topic-insight-provider': `export {TopicInsightProviderError} from ${JSON.stringify(provider)};
       export const insightSystemPrompt=()=> 'synthetic rules';
@@ -112,6 +117,7 @@ function fixture(generated) {
     signalReads: 0,
     selectInsightSignals,
     prepareInsightCandidates,
+    insightResponseSchema,
     leaves: [
       { id: 'topic-ai', parentId: 'topic-parent' },
       { id: 'topic-security', parentId: 'topic-parent' },
@@ -234,6 +240,14 @@ test('topic accounting keeps provider receipts and reserves every ambiguous post
   assert.equal(insufficient.calls, 0);
   const { calculation } = insufficient.budgetReceipt;
   assert.ok(calculation.inputTokens > insufficient.providerInput.inputTokens);
+  assert.equal(
+    calculation.inputTokens,
+    Buffer.byteLength(
+      insufficient.providerInput.prompt +
+        'synthetic rules' +
+        JSON.stringify(insightResponseSchema(insufficient.providerInput.inputSignals)),
+    ) + 2048,
+  );
   assert.deepEqual(calculation, {
     inputTokens: calculation.inputTokens,
     outputTokens: 128000,
@@ -378,7 +392,17 @@ test('one budgeted model request selects the weekly topic, explains it and write
         'topic-many',
         'topic-selected',
       ]);
+      const { conclusions, sections } =
+        request.response_format.json_schema.schema.properties.report.properties;
+      assert.deepEqual(conclusions.items.properties.evidence.items.properties.signalId.enum, [
+        'a',
+        'b',
+        'c',
+      ]);
+      assert.deepEqual(sections.items.properties.signalIds.items.enum, ['a', 'b', 'c']);
       assert.match(request.messages[0].content, /你负责本期选题/);
+      assert.match(request.messages[0].content, /从该专题的 signalIds 中复制/);
+      assert.match(request.messages[0].content, /同一条结论只引用每个信号一次/);
       return Response.json({
         choices: [
           {
@@ -415,7 +439,11 @@ test('one budgeted model request selects the weekly topic, explains it and write
       { id: 'topic-many', signalCount: 20, signalIds: ['b', 'c'] },
       { id: 'topic-selected', signalCount: 2, signalIds: ['a', 'b'] },
     ],
-    inputSignals: ['a', 'b', 'c'].map((id) => ({ id, title: '披露数据', summary: '新数据' })),
+    inputSignals: ['a', 'b', 'c', 'outside-candidates'].map((id) => ({
+      id,
+      title: '披露数据',
+      summary: '新数据',
+    })),
     authorizeBudget: async () => {
       admissions++;
     },
@@ -487,6 +515,11 @@ test('report requests leave completion length to the provider with existing anal
         assert.equal(Object.hasOwn(request, 'max_completion_tokens'), false);
         assert.equal(request.response_format.type, 'json_schema');
         assert.ok(request.response_format.json_schema.schema.required.includes('conclusions'));
+        const { conclusions, sections } = request.response_format.json_schema.schema.properties;
+        assert.deepEqual(conclusions.items.properties.evidence.items.properties.signalId.enum, [
+          'signal-a',
+        ]);
+        assert.deepEqual(sections.items.properties.signalIds.items.enum, ['signal-a']);
         if (host === 'openrouter.ai') {
           assert.deepEqual(request.provider.only, ['vendor/fast']);
           assert.deepEqual(request.provider.max_price, { prompt: 1, completion: 1, request: 0 });
@@ -691,6 +724,23 @@ test('executor reuses one current public snapshot for tracked qualification and 
   assert.equal(f.run.result.windowStart, payload.windowStart);
   assert.equal(f.run.frozen_inputs.windowStart, payload.windowStart);
   assert.equal(payload.untrusted_signals.length, 6);
+  for (const signal of payload.untrusted_signals)
+    assert.deepEqual(
+      signal.topics,
+      payload.candidates
+        .filter((topic) => topic.signalIds.includes(signal.id))
+        .map((topic) => topic.id),
+    );
+  assert.equal(
+    f.budgetReceipt.calculation.inputTokens,
+    Buffer.byteLength(
+      f.providerInput.prompt +
+        'synthetic rules' +
+        JSON.stringify(
+          insightResponseSchema(f.providerInput.inputSignals, f.providerInput.candidates),
+        ),
+    ) + 2048,
+  );
   f = fixture({});
   f.run.snapshot.topicIds = f.run.config_snapshot.topicIds = [];
   f.signals = [...signals('topic-ai', 11, 1), ...signals('topic-security', 9, 9)];

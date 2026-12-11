@@ -224,8 +224,6 @@ test('new conclusions bind each excerpt to the cited signal and require a testab
   });
   const [first, second] = conclusion.evidence;
   for (const evidence of [
-    [{ ...first, signalId: 'invented' }],
-    [first, first],
     [{ ...first, fact: second.fact }],
     [{ ...first, fact: '实验室已部署两百套样机。' }],
   ]) {
@@ -249,6 +247,108 @@ test('new conclusions bind each excerpt to the cited signal and require a testab
   );
   const legacy = report(['a', 'b']);
   assert.deepEqual(currentInsight({ ...stored, report: legacy }, evidenceSignals)?.report, legacy);
+});
+test('generated conclusions fold only verified repeats of the same excerpt', () => {
+  const [first, second] = conclusion.evidence;
+  const validate = (extra, mode = 'generated') =>
+    validateInsightReport(
+      {
+        ...newReport(['a', 'b']),
+        conclusions: [{ ...conclusion, evidence: [first, extra, second] }],
+      },
+      evidenceSignals,
+      mode,
+    );
+  const repeated = { ...first, fact: first.fact.replace(' ', '\n') };
+  assert.deepEqual(validate(repeated).conclusions, [conclusion]);
+  assert.throws(() => validate(repeated, 'stored'), {
+    field: 'conclusions.evidence.signalId',
+    reason: 'duplicate_signal',
+  });
+  assert.throws(() => validate({ ...first, fact: '实验室已部署两套样机' }), {
+    field: 'conclusions.evidence.signalId',
+    reason: 'duplicate_signal',
+  });
+  assert.throws(() => validate({ ...first, fact: '已经实现批量部署。' }), {
+    field: 'conclusions.evidence.fact',
+    reason: 'invalid_citation',
+  });
+});
+test('only an unambiguous in-topic excerpt can recover an unknown generated conclusion citation', () => {
+  const [first, second] = conclusion.evidence;
+  const candidates = [
+    { id: 'selected', title: '试点', signalCount: 2, signalIds: ['a', 'b'] },
+    { id: 'other', title: '其他', signalCount: 2, signalIds: ['b', 'outside'] },
+  ];
+  const outside = signal('outside', '2026-09-20', {
+    summary: '另一组测试已连续运行十八个月且完成三轮评测。',
+  });
+  const response = (citation, other = outside, sectionIds = ['a', 'b']) =>
+    validateInsightResponse(
+      {
+        topicId: 'selected',
+        selectionReason: '试点证据充足。',
+        report: {
+          ...report(sectionIds),
+          conclusions: [{ ...conclusion, evidence: [citation, second] }],
+        },
+      },
+      [...evidenceSignals, other],
+      candidates,
+    );
+  const unknown = { ...first, signalId: 'typo' };
+  assert.deepEqual(response(unknown).report.conclusions, [conclusion]);
+  assert.throws(
+    () =>
+      validateInsightReport(
+        { ...report(['a', 'b']), conclusions: [{ ...conclusion, evidence: [unknown, second] }] },
+        evidenceSignals,
+        'stored',
+      ),
+    { field: 'conclusions.evidence.signalId', reason: 'unknown_signal' },
+  );
+  for (const [citation, other] of [
+    [{ ...unknown, fact: '已部署两套样机' }, outside],
+    [unknown, { ...outside, summary: evidenceSignals[0].summary }],
+  ]) {
+    assert.throws(() => response(citation, other), {
+      field: 'conclusions.evidence.signalId',
+      reason: 'unknown_signal',
+    });
+  }
+  // Even a matching excerpt from the selected topic cannot override an explicit cross-topic ID.
+  assert.throws(() => response({ ...first, signalId: 'outside' }), {
+    field: 'conclusions.evidence.signalId',
+    reason: 'off_topic_signal',
+  });
+  assert.throws(() => response({ ...unknown, fact: outside.summary }), {
+    field: 'conclusions.evidence.signalId',
+  });
+  assert.throws(() => response(unknown, outside, ['typo', 'b']), { field: 'sections.signalIds' });
+});
+test('a signal may support multiple judgments but never counts as two distinct sources', () => {
+  const first = conclusion.evidence[0];
+  const validate = (sectionIds) =>
+    validateInsightResponse(
+      {
+        topicId: 'selected',
+        selectionReason: '试点证据充足。',
+        report: {
+          ...report(sectionIds),
+          conclusions: [
+            { ...conclusion, evidence: [first, first] },
+            { ...conclusion, claim: '规模化仍取决于后续验收结果。', evidence: [first] },
+          ],
+        },
+      },
+      evidenceSignals,
+      [{ id: 'selected', title: '试点', signalCount: 2, signalIds: ['a', 'b'] }],
+    );
+  assert.deepEqual(
+    validate(['b']).report.conclusions.map((item) => item.evidence),
+    [[first], [first]],
+  );
+  assert.throws(() => validate(['a']), { field: 'sections.signalIds', reason: 'invalid_count' });
 });
 test('an edited or withdrawn source invalidates an already published insight', () => {
   const signals = [signal('a', '2026-09-20'), signal('b', '2026-09-19')];
