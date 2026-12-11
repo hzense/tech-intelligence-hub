@@ -361,7 +361,7 @@ test('executor forwards only a matching non-router capacity and rejects malforme
   assert.equal(f.providerInput.declaredMaxOutputTokens, undefined);
 });
 
-test('one budgeted model request selects the weekly topic, explains it and writes the report', async () => {
+test('one budgeted model request selects a topic and retains distinct excerpts from one signal', async () => {
   const { createInsightInvoker } = await compile();
   const selectionReason = '两项实测披露了足以复核的性能变化。';
   const report = {
@@ -371,7 +371,10 @@ test('one budgeted model request selects the weekly topic, explains it and write
     conclusions: [
       {
         claim: '有了可复核的结果。',
-        evidence: [{ signalId: 'a', fact: '披露数据' }],
+        evidence: [
+          { signalId: 'a', fact: '原型完成联合测试' },
+          { signalId: 'a', fact: '测量结果已公开' },
+        ],
         implication: '可降低初步评估成本。',
         limitation: '样本有限。',
         watchFor: '观察复测结果。',
@@ -383,7 +386,24 @@ test('one budgeted model request selects the weekly topic, explains it and write
     admissions = 0;
   const invoke = createInsightInvoker({
     resolve: async () => [{ address: '93.184.216.34', family: 4 }],
-    request: async ({ method, body }) => {
+    request: async ({ method, url, body }) => {
+      if (method === 'GET') {
+        const model = {
+          id: 'vendor/model',
+          context_length: 128000,
+          supported_parameters: ['structured_outputs', 'response_format'],
+        };
+        if (url.pathname.endsWith('/endpoints')) {
+          const endpoint = {
+            ...model,
+            tag: 'vendor/fast',
+            pricing: { prompt: '0.000001', completion: '0.000001' },
+          };
+          return Response.json({ data: { id: model.id, endpoints: [endpoint] } });
+        }
+        assert.ok(url.pathname.endsWith('/models'));
+        return Response.json({ data: [model] });
+      }
       assert.equal(method, 'POST');
       assert.equal(admissions, 1);
       posts++;
@@ -402,7 +422,8 @@ test('one budgeted model request selects the weekly topic, explains it and write
       assert.deepEqual(sections.items.properties.signalIds.items.enum, ['a', 'b', 'c']);
       assert.match(request.messages[0].content, /你负责本期选题/);
       assert.match(request.messages[0].content, /从该专题的 signalIds 中复制/);
-      assert.match(request.messages[0].content, /同一条结论只引用每个信号一次/);
+      assert.match(conclusions.items.properties.evidence.description, /1至8段原文摘录/);
+      assert.match(request.messages[0].content, /每项沿用同一 signalId/);
       return Response.json({
         choices: [
           {
@@ -413,7 +434,7 @@ test('one budgeted model request selects the weekly topic, explains it and write
             finish_reason: 'stop',
           },
         ],
-        usage: { prompt_tokens: 120, completion_tokens: 220 },
+        usage: { prompt_tokens: 120, completion_tokens: 220, cost: 0.0011 },
       });
     },
   });
@@ -422,7 +443,7 @@ test('one budgeted model request selects the weekly topic, explains it and write
       id: 'connection',
       revision: 1,
       protocol: 'openai-compatible',
-      base_url: 'https://api.example.com/v1',
+      base_url: 'https://openrouter.ai/api/v1',
       settings: { output_price_microusd_per_million: 0 },
     },
     stage: {
@@ -433,7 +454,7 @@ test('one budgeted model request selects the weekly topic, explains it and write
     },
     inputTokens: 120,
     apiKey: 'fixture-only',
-    allowedHosts: ['api.example.com'],
+    allowedHosts: ['openrouter.ai'],
     prompt: '测试',
     candidates: [
       { id: 'topic-many', signalCount: 20, signalIds: ['b', 'c'] },
@@ -441,14 +462,16 @@ test('one budgeted model request selects the weekly topic, explains it and write
     ],
     inputSignals: ['a', 'b', 'c', 'outside-candidates'].map((id) => ({
       id,
-      title: '披露数据',
-      summary: '新数据',
+      title: id === 'a' ? '原型完成联合测试' : '披露数据',
+      summary: id === 'a' ? '测量结果已公开' : '新数据',
     })),
     authorizeBudget: async () => {
       admissions++;
     },
   });
   assert.equal(posts, 1);
+  assert.equal(admissions, 1);
+  assert.equal(result.providerCostMicrousd, 1100);
   assert.deepEqual(result.selection, { topicId: 'topic-selected', reason: selectionReason });
   assert.deepEqual(result.report, report);
 });

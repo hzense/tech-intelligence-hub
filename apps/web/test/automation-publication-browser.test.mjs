@@ -451,7 +451,10 @@ test(
                   conclusions: [
                     {
                       claim: '试点已启动，规模化仍待验收。',
-                      evidence: [{ signalId: 'signal-one', fact: '首个试点已启动。' }],
+                      evidence: [
+                        { signalId: 'signal-one', fact: '首个试点已启动。' },
+                        { signalId: 'signal-one', fact: '目前覆盖两个站点。' },
+                      ],
                       implication: '采购方可以开始评估接入成本。',
                       limitation: '目前只有厂商披露试点进度。',
                       watchFor: '核对客户是否公布验收结果。',
@@ -485,6 +488,10 @@ test(
             f.page.getByText('试点已启动，规模化仍待验收。', { exact: true }),
           ).toBeVisible();
           await expect(f.page.getByText('首个试点已启动。', { exact: false })).toBeVisible();
+          const sources = f.page.getByRole('region', { name: '核心结论' }).getByRole('listitem');
+          await expect(sources).toHaveCount(1);
+          await expect(sources.getByText('目前覆盖两个站点。', { exact: true })).toBeVisible();
+          await expect(sources.getByRole('link')).toHaveAttribute('href', '/signals/signal-one');
           await expect(
             f.page.getByText('核对客户是否公布验收结果。', { exact: true }),
           ).toBeVisible();

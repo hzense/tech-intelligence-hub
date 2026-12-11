@@ -202,7 +202,8 @@ const reportSchemaForSignalIds = (
           claim: { ...stringSchema, description: '直接回答专题中什么发生了变化，最多280字。' },
           evidence: {
             type: 'array' as const,
-            description: '1至8条证据，每条来自不同的输入信号。',
+            description:
+              '1至8段原文摘录，每项一段。同一信号可贡献不同摘录，信号数量按 signalId 去重。',
             items: {
               type: 'object' as const,
               additionalProperties: false,
@@ -381,7 +382,7 @@ function validateConclusions(
       throw new InsightReportValidationError('conclusions.evidence', 'wrong_type');
     if (!row.evidence.length || row.evidence.length > 8)
       throw new InsightReportValidationError('conclusions.evidence', 'invalid_count');
-    const cited = new Map<string, string>();
+    const seenCitations = new Set<string>();
     const evidence: InsightConclusion['evidence'] = [];
     for (const entry of row.evidence) {
       const citation = object(entry, 'conclusions.evidence');
@@ -390,15 +391,16 @@ function validateConclusions(
       const fact = conclusionText(citation.fact, 320, 'conclusions.evidence.fact');
       const excerpt = fact.replace(/\s+/gu, ' ');
       const signalId = evidenceSignalId(citation.signalId, excerpt, scope, mode);
-      if (cited.has(signalId)) {
-        if (mode === 'generated' && cited.get(signalId) === excerpt) continue;
+      const citationKey = JSON.stringify([signalId, excerpt]);
+      if (seenCitations.has(citationKey)) {
+        if (mode === 'generated') continue;
         throw new InsightReportValidationError(
           'conclusions.evidence.signalId',
           'duplicate_signal',
           'invalid_insight_citation',
         );
       }
-      cited.set(signalId, excerpt);
+      seenCitations.add(citationKey);
       evidence.push({ signalId, fact });
     }
     return {

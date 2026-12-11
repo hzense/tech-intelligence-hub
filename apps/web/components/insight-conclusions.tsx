@@ -2,6 +2,16 @@ import Link from 'next/link';
 import type { InsightConclusion } from '@/lib/topic-insight-core';
 import styles from './topic-insight.module.css';
 
+function excerptsBySignal(evidence: InsightConclusion['evidence']) {
+  const groups = new Map<string, Set<string>>();
+  for (const { signalId, fact } of evidence) {
+    const excerpts = groups.get(signalId);
+    if (excerpts) excerpts.add(fact);
+    else groups.set(signalId, new Set([fact]));
+  }
+  return groups;
+}
+
 export function InsightConclusions({
   conclusions,
   signalTitles,
@@ -20,9 +30,11 @@ export function InsightConclusions({
             <div className={styles.facts}>
               <h4>证据摘录</h4>
               <ol>
-                {item.evidence.map(({ signalId, fact }, i) => (
+                {Array.from(excerptsBySignal(item.evidence), ([signalId, excerpts], i) => (
                   <li key={signalId}>
-                    <blockquote>{fact}</blockquote>
+                    {Array.from(excerpts, (fact) => (
+                      <blockquote key={fact}>{fact}</blockquote>
+                    ))}
                     <Link href={`/signals/${encodeURIComponent(signalId)}`} prefetch={false}>
                       {signalTitles?.get(signalId) ?? `查看信号 ${i + 1}`}
                     </Link>
