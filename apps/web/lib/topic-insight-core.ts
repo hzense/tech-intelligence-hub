@@ -25,6 +25,8 @@ export interface InsightReport {
 }
 export const insightReportFields = [
   'report',
+  'topicId',
+  'selectionReason',
   'title',
   'summary',
   'conclusions',
@@ -72,6 +74,7 @@ export class InsightReportValidationError extends Error {
 export interface TopicInsightResult {
   kind: 'topic_insight';
   topicIds: string[];
+  selectionReason?: string;
   windowStart: string;
   windowEnd: string;
   generatedAt: string;
@@ -101,33 +104,73 @@ export function insightInput(entry: SignalEntry): InsightInput {
       .digest('hex'),
   };
 }
-export function selectInsightSignals(signals: SignalEntry[], topicIds: string[], end: Date) {
+function recentInsightSignals(signals: SignalEntry[], end: Date, days: number) {
   const endMs = end.getTime();
   if (!Number.isFinite(endMs)) throw new Error('invalid_insight_window');
-  const startMs = endMs - 30 * 86400000;
+  const startMs = endMs - days * 86400000;
   const unique = new Map<string, SignalEntry>();
   for (const signal of signals) {
     const date = Date.parse(signal.occurred_at);
-    if (
-      !(signal.public_version || isEditorialSignal(signal)) ||
-      date < startMs ||
-      date > endMs ||
-      !Number.isFinite(date) ||
-      !signal.topics.some((id) => topicIds.includes(id))
-    )
-      continue;
-    unique.set(signal.id, signal);
+    if ((signal.public_version || isEditorialSignal(signal)) && date >= startMs && date <= endMs)
+      unique.set(signal.id, signal);
   }
-  const selected = [...unique.values()].sort(
-    (a, b) => b.occurred_at.localeCompare(a.occurred_at) || a.id.localeCompare(b.id),
-  );
-  // Do not silently cut evidence to fit a model: an operator can narrow the topic scope.
-  if (selected.length > 100) throw new Error('insight_input_too_large');
   return {
-    signals: selected,
+    signals: [...unique.values()].sort(
+      (a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at) || a.id.localeCompare(b.id),
+    ),
     windowStart: new Date(startMs).toISOString(),
     windowEnd: end.toISOString(),
   };
+}
+
+// Read the original scope of tasks queued before weekly automatic selection shipped.
+export function selectInsightSignals(signals: SignalEntry[], topicIds: string[], end: Date) {
+  const window = recentInsightSignals(signals, end, 30);
+  const selected = window.signals.filter((s) => s.topics.some((id) => topicIds.includes(id)));
+  if (selected.length > 100) throw new Error('insight_input_too_large');
+  return { ...window, signals: selected };
+}
+
+export interface WeeklyInsightTopic {
+  id: string;
+  title: string;
+  signalCount: number;
+  signalIds: string[];
+}
+
+export function prepareWeeklyInsight(
+  signals: SignalEntry[],
+  tracked: readonly { id: string; title: string }[],
+  end: Date,
+) {
+  const window = recentInsightSignals(signals, end, 7);
+  const groups = new Map(tracked.map((topic) => [topic.id, { topic, signalIds: [] as string[] }]));
+  for (const signal of window.signals) {
+    for (const id of new Set(signal.topics)) groups.get(id)?.signalIds.push(signal.id);
+  }
+  const eligible = [...groups.values()]
+    .filter((group) => group.signalIds.length >= 2)
+    .sort((a, b) => a.topic.id.localeCompare(b.topic.id));
+  if (!eligible.length) throw new Error('insight_insufficient_evidence');
+
+  // Share the prompt across topics before filling extra slots for high-volume topics.
+  // Overlapping signals are sent only once, and each eligible topic gets at least two.
+  const selected = new Set<string>();
+  const limit = Math.max(100, 2 * eligible.length);
+  for (let index = 0; index < 100 && selected.size < limit; index++) {
+    for (const group of eligible) {
+      const id = group.signalIds[index];
+      if (id) selected.add(id);
+      if (selected.size === limit) break;
+    }
+  }
+  const candidates: WeeklyInsightTopic[] = eligible.map(({ topic, signalIds }) => ({
+    id: topic.id,
+    title: topic.title,
+    signalCount: signalIds.length,
+    signalIds: signalIds.filter((id) => selected.has(id)).slice(0, 100),
+  }));
+  return { ...window, signals: window.signals.filter((s) => selected.has(s.id)), candidates };
 }
 const stringSchema = { type: 'string' as const };
 export const insightReportSchema = {
@@ -198,6 +241,20 @@ export const insightReportSchema = {
     },
   },
 };
+export function insightResponseSchema(candidates?: readonly WeeklyInsightTopic[]) {
+  if (!candidates) return insightReportSchema;
+  return {
+    type: 'object' as const,
+    additionalProperties: false,
+    required: ['topicId', 'selectionReason', 'report'],
+    properties: {
+      topicId: { type: 'string' as const, enum: candidates.map((topic) => topic.id) },
+      selectionReason: stringSchema,
+      report: insightReportSchema,
+    },
+  };
+}
+
 function object(
   value: unknown,
   field: (typeof insightReportFields)[number] = 'report',
@@ -229,7 +286,7 @@ type CitableSignal = Pick<SignalEntry, 'id' | 'title' | 'summary'>;
 function conclusionText(
   value: unknown,
   max: number,
-  field: Extract<(typeof insightReportFields)[number], `conclusions.${string}`>,
+  field: 'selectionReason' | Extract<(typeof insightReportFields)[number], `conclusions.${string}`>,
 ) {
   const content = text(value, max, field);
   const words = content.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
@@ -346,6 +403,30 @@ export function validateInsightReport(
     uncertainties: row.uncertainties.map((v) => text(v, 800, 'uncertainties.item')),
   };
 }
+export function validateInsightResponse(
+  value: unknown,
+  signals: readonly CitableSignal[],
+  candidates?: readonly WeeklyInsightTopic[],
+) {
+  if (!candidates) return { report: validateInsightReport(value, signals) };
+  const row = object(value);
+  if (Object.keys(row).sort().join(',') !== 'report,selectionReason,topicId')
+    throw new InsightReportValidationError('report', 'invalid_fields');
+  const topic = candidates.find((t) => t.id === row.topicId);
+  if (!topic) throw new InsightReportValidationError('topicId', 'invalid_fields');
+  const selectionReason = conclusionText(row.selectionReason, 400, 'selectionReason');
+  const ids = new Set(topic.signalIds);
+  const report = validateInsightReport(
+    row.report,
+    signals.filter((s) => ids.has(s.id)),
+  );
+  const cited = new Set([
+    ...report.sections.flatMap((s) => s.signalIds),
+    ...(report.conclusions ?? []).flatMap((c) => c.evidence.map((e) => e.signalId)),
+  ]);
+  if (cited.size < 2) throw new InsightReportValidationError('sections.signalIds', 'invalid_count');
+  return { report, selection: { topicId: topic.id, reason: selectionReason } };
+}
 /** Share only within a single public snapshot, including when several reports cite the same Signal. */
 export function createCurrentInsightValidator(current: readonly SignalEntry[]) {
   const signals = new Map(
@@ -412,9 +493,18 @@ function validateCurrentInsight(
       Date.parse(dates[0]!) >= Date.parse(dates[1]!)
     )
       return null;
+    if (
+      row.selectionReason !== undefined &&
+      (row.topicIds.length !== 1 ||
+        citedSignals.some((s) => !s.topics.includes(String((row.topicIds as string[])[0]))))
+    )
+      return null;
     return {
       kind: 'topic_insight',
       topicIds: row.topicIds as string[],
+      ...(row.selectionReason !== undefined && {
+        selectionReason: conclusionText(row.selectionReason, 400, 'selectionReason'),
+      }),
       inputs,
       windowStart: dates[0]!,
       windowEnd: dates[1]!,

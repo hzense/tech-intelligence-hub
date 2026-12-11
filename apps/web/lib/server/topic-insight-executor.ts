@@ -1,12 +1,13 @@
 import 'server-only';
 import { aiStageAccess } from './admin-ai';
-import { assertTrackedInsightTopics } from './insight-topics';
+import { assertTrackedInsightTopics, readTrackedInsightTopics } from './insight-topics';
 import { readAiBackendConfiguration } from '../admin-ai-core';
 import { readTaskPublicSignals } from './task-public-signals';
 import {
   insightInput,
-  insightReportSchema,
+  insightResponseSchema,
   selectInsightSignals,
+  prepareWeeklyInsight,
   type TopicInsightResult,
 } from '../topic-insight-core';
 import { insightSystemPrompt, invokeTopicInsight } from '../topic-insight-provider';
@@ -30,12 +31,22 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     throw new Error('not_configured');
   const config = run.config_snapshot;
   if (!config.profileId || !config.profileRevision) throw new Error('profile_not_ready');
-  const signals = await readTaskPublicSignals();
-  await assertTrackedInsightTopics(config.topicIds, signals);
-  const input = selectInsightSignals(signals, config.topicIds, new Date(run.created_at));
+  const signals = await readTaskPublicSignals().catch(() => {
+    throw new Error('insight_evidence_unavailable');
+  });
+  const end = new Date(run.created_at);
+  const legacy = config.topicIds.length > 0;
+  if (legacy) await assertTrackedInsightTopics(config.topicIds, signals);
+  const tracked = legacy
+    ? []
+    : await readTrackedInsightTopics(signals).catch(() => {
+        throw new Error('insight_evidence_unavailable');
+      });
+  const weekly = legacy ? null : prepareWeeklyInsight(signals, tracked, end);
+  const input = weekly ?? selectInsightSignals(signals, config.topicIds, end);
   if (
     input.signals.length < 2 ||
-    config.topicIds.some((id) => !input.signals.some((signal) => signal.topics.includes(id)))
+    config.topicIds.some((id) => !input.signals.some((s) => s.topics.includes(id)))
   )
     throw new Error('insight_insufficient_evidence');
   const access = await aiStageAccess(config.profileId, config.profileRevision, 'analyze', true);
@@ -53,20 +64,22 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
   const prompt = JSON.stringify({
     windowStart: input.windowStart,
     windowEnd: input.windowEnd,
-    topicIds: config.topicIds,
+    ...(weekly ? { candidates: weekly.candidates } : { topicIds: config.topicIds }),
     untrusted_signals: input.signals.map((s) => ({
       id: s.id,
       title: s.title,
       summary: s.summary,
       analysis: s.analysis ?? '',
       occurred_at: s.occurred_at,
-      topics: s.topics,
+      ...(legacy && { topics: s.topics }),
       people: s.public_people ?? [],
       organizations: s.public_organizations ?? [],
       sources: s.public_sources ?? [],
     })),
   });
-  const framing = insightSystemPrompt(stage.prompt) + JSON.stringify(insightReportSchema);
+  const framing =
+    insightSystemPrompt(stage.prompt, !!weekly) +
+    JSON.stringify(insightResponseSchema(weekly?.candidates));
   const inputTokens = estimateGenerationTokens(prompt) + estimateGenerationTokens(framing) + 2048;
   // Tokenizers differ by provider. Budget the serialized text by UTF-8 bytes
   // plus message overhead; keep the normal token estimate for context selection.
@@ -78,11 +91,17 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
   if (!access.apiKey) throw new Error('connection_unavailable');
   if (!run.lease_token) throw new Error('stale_attempt');
   const frozenInputs = input.signals.map(insightInput);
+  const byId = new Map(frozenInputs.map((s) => [s.id, s]));
+  const options = weekly?.candidates.map((topic) => ({
+    topicId: topic.id,
+    inputs: topic.signalIds.map((id) => byId.get(id)!),
+  }));
   await freezeAutomationInputs(owner, run.id, run.lease_token, {
-    inputs: frozenInputs,
+    ...(options
+      ? { selectionMode: 'ai', inputs: options }
+      : { inputs: frozenInputs, topicIds: config.topicIds }),
     windowStart: input.windowStart,
     windowEnd: input.windowEnd,
-    topicIds: config.topicIds,
   });
   const limits = automationLimits();
   const token = run.lease_token;
@@ -125,14 +144,19 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     },
     ...(declaredMaxOutputTokens !== undefined ? { declaredMaxOutputTokens } : {}),
     inputSignals: input.signals,
+    ...(weekly && { candidates: weekly.candidates }),
   });
+  const choice = generated.selection;
+  const chosen = options?.find((item) => item.topicId === choice?.topicId);
+  if (weekly && !chosen) throw new Error('invalid_insight');
   const result: TopicInsightResult = {
     kind: 'topic_insight',
-    topicIds: config.topicIds,
+    topicIds: chosen ? [chosen.topicId] : config.topicIds,
+    ...(choice && { selectionReason: choice.reason }),
     windowStart: input.windowStart,
     windowEnd: input.windowEnd,
     generatedAt: new Date().toISOString(),
-    inputs: frozenInputs,
+    inputs: chosen?.inputs ?? frozenInputs,
     report: generated.report,
   };
   // A confirmed provider receipt takes precedence over usage telemetry, which

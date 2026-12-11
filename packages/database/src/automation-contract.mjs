@@ -110,7 +110,9 @@ export function normalizeAutomationConfig(value) {
     automationFail();
   if (
     value.kind === 'topic_insight' &&
-    (!topicIds.length || sourceUrls.length || value.profileId === null)
+    (sourceUrls.length ||
+      value.profileId === null ||
+      (!topicIds.length && value.frequency !== 'weekly'))
   )
     automationFail();
   if (value.profileId !== null) {

@@ -1156,7 +1156,7 @@ test(
         await page.getByLabel('配置名称', { exact: true }).fill(`本地草稿 ${kind}`);
         await page.getByLabel('分阶段模型配置', { exact: true }).selectOption(profileId);
         if (kind === 'topic_insight')
-          await page.getByRole('checkbox', { name: '人工智能', exact: true }).check();
+          await expect(page.getByText('每周自动选题', { exact: true })).toBeVisible();
         const writesBeforeSave = posts.length;
         await page.getByRole('button', { name: '保存配置', exact: true }).click();
         await expect(

@@ -319,7 +319,7 @@ async function claim(owner: string, id: string) {
   if (['completed', 'failed', 'unknown', 'cancelled'].includes(pending.status)) return null;
   try {
     assertLocalAutomationRun(pending);
-    if (pending.snapshot.kind === 'topic_insight')
+    if (pending.snapshot.kind === 'topic_insight' && pending.snapshot.topicIds?.length !== 0)
       await assertTrackedInsightTopics(pending.snapshot.topicIds);
   } catch (error) {
     if (
