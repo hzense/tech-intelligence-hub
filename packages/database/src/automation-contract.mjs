@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { insightWindowDays } from './insight-window.mjs';
 import { validateImportManifest } from '../../ingestion/src/import-manifest.mjs';
 
 export class AutomationError extends Error {
@@ -46,6 +47,7 @@ export function normalizeAutomationConfig(value) {
     'topicIds',
     'profileId',
     'profileRevision',
+    ...(Object.hasOwn(value ?? {}, 'insightWindowDays') ? ['insightWindowDays'] : []),
     ...(Object.hasOwn(value ?? {}, 'discovery') ? ['discovery'] : []),
     ...(Object.hasOwn(value ?? {}, 'publicationMode') ? ['publicationMode'] : []),
   ]);
@@ -81,6 +83,11 @@ export function normalizeAutomationConfig(value) {
   const topicIds = value.topicIds.map((id) => automationText(id, 100));
   if (new Set(sourceUrls).size !== sourceUrls.length || new Set(topicIds).size !== topicIds.length)
     automationFail();
+  if (
+    Object.hasOwn(value, 'insightWindowDays') &&
+    (value.kind !== 'topic_insight' || !insightWindowDays.includes(value.insightWindowDays))
+  )
+    automationFail();
   let discovery;
   if (value.discovery !== undefined) {
     automationExact(value.discovery, ['keywords', 'lookbackDays', 'maxSources']);
@@ -112,7 +119,7 @@ export function normalizeAutomationConfig(value) {
     value.kind === 'topic_insight' &&
     (sourceUrls.length ||
       value.profileId === null ||
-      (!topicIds.length && value.frequency !== 'weekly'))
+      (!topicIds.length && value.frequency === 'manual' && value.enabled))
   )
     automationFail();
   if (value.profileId !== null) {
@@ -129,6 +136,9 @@ export function normalizeAutomationConfig(value) {
     profileId: value.profileId,
     profileRevision: value.profileRevision,
     ...(Object.hasOwn(value, 'publicationMode') ? { publicationMode: value.publicationMode } : {}),
+    ...(Object.hasOwn(value, 'insightWindowDays')
+      ? { insightWindowDays: value.insightWindowDays }
+      : {}),
     ...(discovery ? { discovery } : {}),
   };
 }

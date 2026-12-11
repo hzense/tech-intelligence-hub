@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 import { build } from 'esbuild';
 import { generationCost } from '../lib/signal-generation-core.ts';
-import { selectInsightSignals, prepareWeeklyInsight } from '../lib/topic-insight-core.ts';
+import { selectInsightSignals, prepareInsightCandidates } from '../lib/topic-insight-core.ts';
 import { estimateGenerationTokens } from '../../../packages/ingestion/src/signal-generation-contract.mjs';
 
 const { Response } = globalThis;
@@ -26,7 +26,7 @@ async function compile({ realTopics = false } = {}) {
     '../admin-ai-core':
       'export const readAiBackendConfiguration=()=>({allowedHosts:["example.com"]});',
     './task-public-signals': `export async function readTaskPublicSignals(){const f=globalThis.${key};f.signalReads++;return f.signals}`,
-    '../topic-insight-core': `export const prepareWeeklyInsight=(...args)=>globalThis.${key}.prepareWeeklyInsight(...args);export const insightResponseSchema=()=>({});export const insightInput=s=>({id:s.id});
+    '../topic-insight-core': `export const prepareInsightCandidates=(...args)=>globalThis.${key}.prepareInsightCandidates(...args);export const insightResponseSchema=()=>({});export const insightInput=s=>({id:s.id});
       export function selectInsightSignals(signals,ids,end){const f=globalThis.${key};f.selectionSignals=signals;return f.useRealSelection?f.selectInsightSignals(signals,ids,end):{signals:f.signals,windowStart:'2026-10-01',windowEnd:'2026-10-29'};}`,
     '../topic-insight-provider': `export {TopicInsightProviderError} from ${JSON.stringify(provider)};
       export const insightSystemPrompt=()=> 'synthetic rules';
@@ -111,7 +111,7 @@ function fixture(generated) {
     accesses: 0,
     signalReads: 0,
     selectInsightSignals,
-    prepareWeeklyInsight,
+    prepareInsightCandidates,
     leaves: [
       { id: 'topic-ai', parentId: 'topic-parent' },
       { id: 'topic-security', parentId: 'topic-parent' },
@@ -378,7 +378,7 @@ test('one budgeted model request selects the weekly topic, explains it and write
         'topic-many',
         'topic-selected',
       ]);
-      assert.match(request.messages[0].content, /你负责本周选题/);
+      assert.match(request.messages[0].content, /你负责本期选题/);
       return Response.json({
         choices: [
           {
@@ -671,6 +671,7 @@ test('executor reuses one current public snapshot for tracked qualification and 
   assert.equal(f.run.charged_microusd, 0);
   f = fixture({});
   f.run.snapshot.topicIds = f.run.config_snapshot.topicIds = [];
+  f.run.config_snapshot.insightWindowDays = 30;
   f.signals = [...signals('topic-ai', 12, 4), ...signals('topic-security', 10, 2)];
   f.generated.selection = { topicId: 'topic-security', reason: '两项部署改变了验证条件。' };
   assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
@@ -686,7 +687,9 @@ test('executor reuses one current public snapshot for tracked qualification and 
     payload.candidates.map((c) => c.id),
     ['topic-ai', 'topic-security'],
   );
-  assert.equal(payload.windowStart, '2026-10-22T12:00:00.000Z');
+  assert.equal(payload.windowStart, '2026-09-29T12:00:00.000Z');
+  assert.equal(f.run.result.windowStart, payload.windowStart);
+  assert.equal(f.run.frozen_inputs.windowStart, payload.windowStart);
   assert.equal(payload.untrusted_signals.length, 6);
   f = fixture({});
   f.run.snapshot.topicIds = f.run.config_snapshot.topicIds = [];

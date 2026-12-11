@@ -319,10 +319,13 @@ test(
       ]) {
         await t.test(`local schedule controls stay disabled for ${name}`, async () => {
           const f = await setup(options);
-          await expect(f.page.getByLabel('执行频率', { exact: true })).toBeDisabled();
-          await expect(f.page.getByLabel('执行频率', { exact: true })).toHaveValue(
-            options.kind === 'topic_insight' ? 'weekly' : 'manual',
-          );
+          if (options.kind === 'topic_insight') {
+            await expect(f.page.getByLabel('报告时间跨度', { exact: true })).toBeEnabled();
+          } else {
+            const frequency = f.page.getByLabel('执行频率', { exact: true });
+            await expect(frequency).toBeDisabled();
+            await expect(frequency).toHaveValue('manual');
+          }
           const enabled = f.page.getByRole('checkbox', { name: '允许定时执行（可能产生费用）' });
           await expect(enabled).toBeDisabled();
           await expect(enabled).not.toBeChecked();
@@ -345,7 +348,10 @@ test(
           await expect(page.getByText(/由模型自动选择一个专题并撰稿/)).toBeVisible();
           await expect(page.getByText(/专题没有额外日额度/)).toBeVisible();
           await expect(page.getByText(/联网搜索、获取原文|本地真实采集|采集预算/)).toHaveCount(0);
-          await expect(page.getByLabel('执行频率', { exact: true })).toHaveValue('weekly');
+          const reportWindow = page.getByLabel('报告时间跨度', { exact: true });
+          await expect(reportWindow).toHaveValue('7');
+          await reportWindow.selectOption('30');
+          await page.getByLabel('执行频率', { exact: true }).selectOption('daily');
           await expect(page.getByLabel('发布方式', { exact: true })).toHaveCount(0);
           await expect(enabled).not.toBeChecked();
           await expect(enabled).toBeDisabled();
@@ -360,16 +366,19 @@ test(
             ['save'],
           );
           assert.equal(f.posts[0].request.config.enabled, true);
-          assert.equal(f.posts[0].request.config.frequency, 'weekly');
+          assert.equal(f.posts[0].request.config.frequency, 'daily');
+          assert.equal(f.posts[0].request.config.insightWindowDays, 30);
           assert.equal(f.posts[0].request.config.publicationMode, undefined);
           await expect(page.getByRole('cell', { name: '本地定时开启', exact: true })).toBeVisible();
           await page.reload();
           await expect(enabled).not.toBeChecked();
           await page.getByRole('button', { name: '编辑', exact: true }).click();
           await expect(enabled).toBeChecked();
+          await expect(reportWindow).toHaveValue('30');
+          await expect(page.getByLabel('执行频率', { exact: true })).toHaveValue('daily');
           await expect(page.getByRole('button', { name: '立即运行', exact: true })).toBeEnabled();
           page.once('dialog', (dialog) => {
-            assert.match(dialog.message(), /近 7 天.*自动选择一个专题/);
+            assert.match(dialog.message(), /近 30 天.*自动选择一个专题/);
             assert.match(dialog.message(), /须阅读并单独确认后才在本地公开/);
             assert.doesNotMatch(dialog.message(), /联网搜索|获取原文|导入/);
             return dialog.accept();
@@ -1415,6 +1424,7 @@ test(
           await f.page.getByRole('button', { name: '保存配置', exact: true }).click();
           await expect(f.page.getByText(/配置已保存为 r2/)).toBeVisible();
           assert.equal(f.posts.length, 1);
+          assert.equal(f.posts[0].request.config.insightWindowDays, 7);
           assert.equal(f.posts[0].request.config.publicationMode, undefined);
           await f.close();
         },
@@ -1446,11 +1456,10 @@ test(
           f.page.getByRole('checkbox', { name: '没有下级的一级领域', exact: true }),
         ).toHaveCount(0);
         await expect(f.page.getByText(/累计至少 10 条公开信号的最细专题/)).toBeVisible();
-        await expect(f.page.getByText(/每周自动选题/)).toBeVisible();
+        await expect(f.page.getByText(/AI 自动选题/)).toBeVisible();
         await f.page.getByLabel('配置名称', { exact: true }).fill('语言模型观察');
         await f.page.getByLabel('分阶段模型配置', { exact: true }).selectOption(profileId);
-        await expect(f.page.getByLabel('执行频率', { exact: true })).toBeDisabled();
-        await expect(f.page.getByLabel('执行频率', { exact: true })).toHaveValue('weekly');
+        await expect(f.page.getByLabel('报告时间跨度', { exact: true })).toHaveValue('7');
         await f.page.getByRole('button', { name: '保存配置', exact: true }).click();
         await expect(f.page.getByText(/配置已保存为 r1/)).toBeVisible();
         assert.deepEqual(
@@ -1484,7 +1493,7 @@ test(
             f.page.getByRole('button', { name: '立即运行', exact: true }),
           ).toBeDisabled();
           await f.page.getByRole('button', { name: '编辑', exact: true }).click();
-          await expect(f.page.getByText('每周自动选题', { exact: true })).toBeVisible();
+          await expect(f.page.getByText('AI 自动选题', { exact: true })).toBeVisible();
           await f.page.getByRole('button', { name: '停用定时', exact: true }).click();
           await expect(f.page.getByText(/定时已停用，原专题范围和历史报告保留/)).toBeVisible();
           assert.deepEqual(f.posts[0].request.config, { ...originalConfig, enabled: false });

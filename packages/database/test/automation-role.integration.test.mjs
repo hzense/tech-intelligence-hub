@@ -2560,6 +2560,62 @@ suite('automation role isolation and publication boundary', () => {
       }
     });
   });
+  it('schedules a daily 30-day report, admits the next UTC day and keeps other windows independent', async () => {
+    await withPublicationFixtures(async ({ operator, createConfig }) => {
+      const config = {
+        kind: 'topic_insight',
+        topicIds: [],
+        frequency: 'daily',
+        insightWindowDays: 30,
+        enabled: true,
+        discovery: undefined,
+      };
+      const daily = await createConfig(config);
+      const short = await createConfig({ ...config, insightWindowDays: 7 });
+      const manual = (id) =>
+        enqueueAutomation({
+          pool,
+          owner: operator,
+          request: {
+            configId: id,
+            expectedRevision: 1,
+            requestId: randomUUID(),
+            consent: true,
+          },
+        });
+      const cutoff = new Date().toISOString();
+      await owner.query(
+        "UPDATE public.automation_configs SET next_run_at=now()-interval '1 minute' WHERE id=$1",
+        [daily.id],
+      );
+      const run = await enqueuePlannedAutomation({
+        pool,
+        plan: daily,
+        cutoff,
+        kinds: ['topic_insight'],
+        allowAutomaticPublication: false,
+        preparationId: randomUUID(),
+      });
+      expect(run.outcome).toBe('queued');
+      const saved = await readAutomationRun({ pool, owner: operator, id: run.id });
+      expect(saved.snapshot).toMatchObject({ frequency: 'daily', insightWindowDays: 30 });
+      expect(saved.slot).toBe('daily:' + cutoff.slice(0, 10));
+      const nextDay = new Date(cutoff);
+      nextDay.setUTCHours(24, 0, 0, 0);
+      const nextRun = await owner.query(
+        'SELECT next_run_at FROM public.automation_configs WHERE id=$1',
+        [daily.id],
+      );
+      expect(nextRun.rows[0].next_run_at.toISOString()).toBe(nextDay.toISOString());
+      await expect(manual(daily.id)).rejects.toThrow('insight_day_already_taken');
+      expect((await manual(short.id)).created).toBe(true);
+      await owner.query(
+        "UPDATE public.automation_runs SET created_at=created_at-interval '1 day', status='completed' WHERE id=$1",
+        [run.id],
+      );
+      expect((await manual(daily.id)).created).toBe(true);
+    });
+  });
   it.each([undefined, 'insight_topic_not_leaf', 'insight_topic_not_tracked'])(
     'rejects an unclaimed topic scope with reason %s, zero charge and immutable replay',
     async (errorCode) => {

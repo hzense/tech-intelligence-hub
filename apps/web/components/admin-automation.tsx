@@ -12,6 +12,10 @@ import { startVisiblePolling } from '../lib/visible-polling';
 import styles from './admin-automation.module.css';
 import tables from './admin-task-table.module.css';
 import { TaskListToolbar, TaskSortHeader, useTaskList } from './admin-task-list';
+import {
+  defaultInsightWindowDays,
+  insightWindowDays,
+} from '../../../packages/database/src/insight-window.mjs';
 import { TopicInsightTags } from './topic-insight-tags';
 import { InsightConclusions } from './insight-conclusions';
 import type { InsightReport } from '../lib/topic-insight-core';
@@ -38,6 +42,9 @@ import {
 } from '../lib/automation-generation-status';
 
 type Kind = AutomationConfig['kind'];
+const insightFrequency = (config: AutomationConfig) =>
+  config.topicIds.length ? 'weekly' : config.frequency;
+const frequencyLabels = { manual: '仅手动', daily: '每日', weekly: '每周' };
 type Profile = { id: string; revision: number; name: string; ready: boolean };
 type Topic = { id: string; name: string };
 type ConfigView = Pick<
@@ -69,7 +76,7 @@ const blank = (kind: Kind): AutomationConfig => ({
   profileRevision: null,
   ...(kind === 'source_collection'
     ? { discovery: { keywords: [], lookbackDays: 2, maxSources: 8 }, publicationMode: 'manual' }
-    : {}),
+    : { insightWindowDays: defaultInsightWindowDays }),
 });
 const errors: Record<string, string> = {
   not_configured: '此功能尚未完成数据库、权限和预算配置。',
@@ -78,7 +85,8 @@ const errors: Record<string, string> = {
     '自动发布服务尚未就绪。可以关闭定时并保存配置；启用服务后再启动，或改为人工审核后发布。',
   revision_conflict: '配置已由其他会话修改，请刷新后核对。',
   request_id_conflict: '请求编号与已有任务不匹配，请先核对任务。',
-  insight_week_already_taken: '本周已有洞察任务或报告，请查看任务列表。',
+  insight_week_already_taken: '本周已有相同报告跨度的周度洞察任务，请查看任务列表。',
+  insight_day_already_taken: '今天已有相同报告跨度的每日洞察任务，请查看任务列表。',
   task_active: '该配置已有正在执行的任务，请查看列表。',
   config_in_use:
     '该配置还有排队、执行中、尚未结束的结果未知任务，或未释放的执行锁，暂不能删除。已结束且无执行锁的历史待核对任务不会阻止删除。',
@@ -304,6 +312,11 @@ function TopicReport({
   return (
     <div className={styles.report}>
       <h3>{report.title}</h3>
+      {typeof result.windowStart === 'string' && typeof result.windowEnd === 'string' && (
+        <p>
+          取材时间：{utcTime(result.windowStart)} 至 {utcTime(result.windowEnd)}
+        </p>
+      )}
       <TopicInsightTags
         topics={topicIds.map((id) => ({
           id,
@@ -314,7 +327,7 @@ function TopicReport({
       />
       {typeof result.selectionReason === 'string' && (
         <>
-          <h4>本周选题理由</h4>
+          <h4>本期选题理由</h4>
           <p>{result.selectionReason}</p>
         </>
       )}
@@ -1183,7 +1196,8 @@ export function AdminAutomation({
     if (config.kind === 'topic_insight')
       return {
         ...config,
-        frequency: 'weekly',
+        frequency: insightFrequency(config),
+        insightWindowDays: config.insightWindowDays ?? defaultInsightWindowDays,
         topicIds: [],
         enabled: config.enabled && (!localMode || localSchedulingAllowed),
       };
@@ -1322,7 +1336,7 @@ export function AdminAutomation({
         localSourceManual
           ? `确认启动本地采集“${row.config.name}”？将联网搜索、获取原文，并将资料发送给所选 AI 供应商，可能产生检索和模型费用。结果仅保存在本地，不同步生产；${publicationMode(row.config) === 'automatic' ? '检查合格的公开网页信号会直接发布到本地信号列表，无需逐条审核' : '生成候选需人工审核后发布'}。本次仅手动执行，不改变定时设置。`
           : localTopicExecution
-            ? `确认生成本地专题洞察“${row.config.name}”？将近 7 天各候选专题的公开证据发送给所选配置的“分析”模型，由模型自动选择一个专题并撰稿，可能产生模型费用，并与本地联网采集共用自动任务预算。报告先保存在本地，须阅读并单独确认后才在本地公开，不同步生产。本次仅手动执行，不改变定时设置。`
+            ? `确认生成本地专题洞察“${row.config.name}”？将近 ${row.config.insightWindowDays ?? defaultInsightWindowDays} 天各候选专题的公开证据发送给所选配置的“分析”模型，由模型自动选择一个专题并撰稿，可能产生模型费用，并与本地联网采集共用自动任务预算。报告先保存在本地，须阅读并单独确认后才在本地公开，不同步生产。本次仅手动执行，不改变定时设置。`
             : `确认启动“${row.config.name}”？运行可能产生导入或模型费用。${row.config.kind === 'source_collection' && publicationMode(row.config) === 'automatic' ? '检查合格的公开网页信号会直接发布，无需逐条审核。' : '结果需人工确认后发布。'}结果需在任务列表中核对。`,
       )
     )
@@ -1518,7 +1532,7 @@ export function AdminAutomation({
             {localSourceManual
               ? `本地真实采集：运行会联网搜索、获取原文，并将资料发送给所选 AI 供应商，可能产生检索与模型费用。配置、资料和候选仅保存在本地，不同步生产；是否发布到本地信号列表由配置中的发布方式决定。${localSchedulingAllowed ? '可自行选择频率并勾选“允许定时执行”，保存后开启本地定时；新配置默认关闭。' : '本地定时保持关闭；保存配置不会启动采集。'}`
               : localTopicExecution
-                ? `本地专题洞察：使用所选配置的“分析”模型，将近 7 天各候选专题的公开证据发送给 AI 供应商，由模型自动选择一个专题并撰稿，可能产生模型费用。报告附信号引用，先私有保存，阅读后须单独确认公开，也可撤回；本地公开内容不自动同步生产。${localSchedulingAllowed ? '勾选“允许定时执行”并保存后开启本地定时；新配置默认关闭。' : '本地定时保持关闭；保存配置不会生成报告。'}`
+                ? `本地专题洞察：使用所选配置的“分析”模型，将报告时间跨度内各候选专题的公开证据发送给 AI 供应商，由模型自动选择一个专题并撰稿，可能产生模型费用。报告附信号引用，先私有保存，阅读后须单独确认公开，也可撤回；本地公开内容不自动同步生产。${localSchedulingAllowed ? '勾选“允许定时执行”并保存后开启本地定时；新配置默认关闭。' : '本地定时保持关闭；保存配置不会生成报告。'}`
                 : kind === 'topic_insight'
                   ? '本地配置模式：可保存和修订模型草稿及专题配置，可阅读已有报告，并人工确认公开或撤回；这些操作不调用 AI。当前模式不执行专题生成或定时任务，不同步生产。'
                   : '本地配置模式：可选择未完成能力测试的模型草稿，保存和修订仅写入本机数据库。当前模式不执行采集或定时任务；不会联网搜索、调用 AI 或同步生产。'}
@@ -1534,7 +1548,7 @@ export function AdminAutomation({
           <p>
             {kind === 'source_collection'
               ? '选择 AI 配置，自动搜索网站科技范围内的互联网信息、获取原文、去重并生成候选；无需指定领域或填写网址。可选择人工审核后发布，或检查合格后自动发布。'
-              : '分析模型每周比较近 7 天的公开信号，选择一个跟踪专题，生成一份含选题理由、核心研判与证据图表的报告。阅读后可确认公开。'}
+              : '分析模型按报告时间跨度比较公开信号，选择一个跟踪专题，生成一份含选题理由、核心研判与证据图表的报告。阅读后可确认公开。'}
           </p>
         ) : null}
         {loadError ? (
@@ -1592,29 +1606,44 @@ export function AdminAutomation({
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
             />
           </label>
+          {kind === 'topic_insight' ? (
+            <label>
+              报告时间跨度
+              <select
+                aria-label="报告时间跨度"
+                value={draft.insightWindowDays ?? defaultInsightWindowDays}
+                onChange={(e) => setDraft({ ...draft, insightWindowDays: Number(e.target.value) })}
+              >
+                {insightWindowDays.map((days) => (
+                  <option value={days} key={days}>
+                    近 {days} 天
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <label>
             执行频率
             <select
               aria-label="执行频率"
               aria-describedby={localMode ? 'local-schedule-help' : undefined}
-              disabled={kind === 'topic_insight' || (localMode && !localSchedulingAllowed)}
+              disabled={kind === 'source_collection' && localMode && !localSchedulingAllowed}
               value={draft.frequency}
               onChange={(e) =>
                 setDraft({
                   ...draft,
                   frequency: e.target.value as AutomationConfig['frequency'],
-                  ...(localSchedulingAllowed && e.target.value === 'manual'
+                  ...((kind === 'topic_insight' || localSchedulingAllowed) &&
+                  e.target.value === 'manual'
                     ? { enabled: false }
                     : {}),
                 })
               }
             >
-              {kind === 'source_collection' && <option value="manual">仅手动</option>}
-              {kind === 'source_collection' && (
-                <option value="daily">
-                  {localSchedulingAllowed ? '每日 00:00（UTC）' : '每日（UTC）'}
-                </option>
-              )}
+              <option value="manual">仅手动</option>
+              <option value="daily">
+                {localSchedulingAllowed ? '每日 00:00（UTC）' : '每日（UTC）'}
+              </option>
               <option value="weekly">
                 {localSchedulingAllowed ? '每周一 00:00（UTC）' : '每周一（UTC）'}
               </option>
@@ -1622,13 +1651,11 @@ export function AdminAutomation({
           </label>
           {localMode ? (
             <p id="local-schedule-help" className={styles.full}>
-              {kind === 'topic_insight' && localSchedulingAllowed
-                ? '每周一 00:00 UTC 检查周度计划。手动运行和定时运行共享当周名额。'
-                : localSchedulingAllowed
-                  ? '每日在 UTC 00:00、每周在周一 UTC 00:00 执行。勾选并保存后，从下一个计划时点开始，不会立即执行。计算机和本地开发服务须保持运行；停止服务或休眠期间暂停，恢复后不会逐日补跑。选择“仅手动”会关闭定时；仍可点击“立即运行”。'
-                  : localRealExecution
-                    ? '本地只允许手动启动；已有配置的定时计划不会执行，保存时保持定时关闭。'
-                    : '本地草稿不执行任务；已有配置的定时计划不会执行，保存时保持定时关闭。'}
+              {localSchedulingAllowed
+                ? '每日在 UTC 00:00、每周在周一 UTC 00:00 执行。勾选并保存后，从下一个计划时点开始，不会立即执行。计算机和本地开发服务须保持运行；停止服务或休眠期间暂停，恢复后不会逐日补跑。选择“仅手动”会关闭定时；仍可点击“立即运行”。'
+                : localRealExecution
+                  ? '本地只允许手动启动；已有配置的定时计划不会执行，保存时保持定时关闭。'
+                  : '本地草稿不执行任务；已有配置的定时计划不会执行，保存时保持定时关闭。'}
             </p>
           ) : null}
           <label>
@@ -1786,10 +1813,13 @@ export function AdminAutomation({
             </p>
           ) : (
             <div className={styles.full}>
-              <strong>每周自动选题</strong>
+              <strong>AI 自动选题</strong>
               <p>
-                累计至少 10 条公开信号的最细专题，近 7 天有至少 2 条信号就可入选。
-                分析模型比较候选专题的实质变化、影响和证据质量，选择一个方向，并在报告中说明理由。所有配置共享当周的一份报告。
+                累计至少 10 条公开信号的最细专题，在所选的近{' '}
+                {draft.insightWindowDays ?? defaultInsightWindowDays} 天内有至少 2 条信号即可入选。
+                分析模型比较候选专题的实质变化、影响和证据质量，选择一个方向，并在报告中说明理由。
+                {draft.frequency !== 'manual' &&
+                  '相同频率和跨度的配置共享本期报告，手动启动与定时执行均计入本期。'}
               </p>
               {insightTopicsReady && !insightTrackedIds.size && <p>暂无满足跟踪条件的专题。</p>}
             </div>
@@ -1801,7 +1831,8 @@ export function AdminAutomation({
               checked={draft.enabled}
               disabled={
                 (localMode && !localSchedulingAllowed) ||
-                (localSchedulingAllowed && draft.frequency === 'manual') ||
+                ((kind === 'topic_insight' || localSchedulingAllowed) &&
+                  draft.frequency === 'manual') ||
                 !configured ||
                 (!draft.enabled &&
                   (!executionEnabled ||
@@ -1858,7 +1889,7 @@ export function AdminAutomation({
               <thead>
                 <tr>
                   <th scope="col">名称</th>
-                  <th scope="col">频率</th>
+                  <th scope="col">{kind === 'topic_insight' ? '频率与报告跨度' : '频率'}</th>
                   {kind === 'source_collection' ? <th scope="col">发布方式</th> : null}
                   <th scope="col">状态</th>
                   <th scope="col">操作</th>
@@ -1879,7 +1910,7 @@ export function AdminAutomation({
                     </th>
                     <td>
                       {kind === 'topic_insight'
-                        ? '每周'
+                        ? `${frequencyLabels[insightFrequency(row.config)]} · 近 ${row.config.insightWindowDays ?? defaultInsightWindowDays} 天`
                         : localMode && !localSchedulingAllowed
                           ? 'manual'
                           : row.config.frequency}

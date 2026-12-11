@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { defaultInsightWindowDays } from './insight-window.mjs';
 import { validInsightBudgetCalculation } from './automation-budget-calculation.mjs';
 import { automationConfigDeletionAvailable } from './automation-role.mjs';
 import {
@@ -373,7 +374,7 @@ export async function readAutomationRunDetail({ pool, owner, id }) {
 // their original snapshot for replay, publication and accounting.
 function nextRunConfig(config) {
   const validated = normalizeAutomationConfig(config);
-  return validated.kind === 'topic_insight'
+  return validated.kind === 'topic_insight' && validated.topicIds.length
     ? { ...validated, frequency: 'weekly', topicIds: [] }
     : config;
 }
@@ -393,17 +394,24 @@ async function enqueue(client, config, { id, slot, trigger }) {
       fail('request_id_conflict');
     return { run: dto(existing), created: false };
   }
-  if (config.config.kind === 'topic_insight') {
-    // All entry points share a weekly edition across profiles and trigger types.
+  if (config.config.kind === 'topic_insight' && config.config.frequency !== 'manual') {
+    const { frequency, insightWindowDays = defaultInsightWindowDays } = config.config;
+    const weekly = frequency === 'weekly';
+    const period = weekly ? 'week' : 'day';
+    // Keep the existing lock across manual and scheduled creation, including rolling deployments.
     await lock(client, 'weekly-insight');
     const taken = await client.query(
       `SELECT 1 FROM public.automation_runs
        WHERE snapshot->>'kind'='topic_insight'
-         AND created_at >= (date_trunc('week', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
-         AND created_at < ((date_trunc('week', now() AT TIME ZONE 'UTC') + interval '1 week') AT TIME ZONE 'UTC')
+         AND (CASE WHEN snapshot->'topicIds' <> '[]'::jsonb THEN 'weekly' ELSE snapshot->>'frequency' END)=$1
+         AND COALESCE(snapshot->'insightWindowDays',to_jsonb($3::int))=to_jsonb($2::int)
+         AND created_at >= (date_trunc('${period}', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+         AND created_at < ((date_trunc('${period}', now() AT TIME ZONE 'UTC') + interval '1 ${period}') AT TIME ZONE 'UTC')
          AND status IN ('queued','running','completed','unknown') LIMIT 1`,
+      [frequency, insightWindowDays, defaultInsightWindowDays],
     );
-    if (taken.rows.length) fail('insight_week_already_taken');
+    if (taken.rows.length)
+      fail(weekly ? 'insight_week_already_taken' : 'insight_day_already_taken');
   }
   await client.query(
     "UPDATE public.automation_runs SET status='unknown',phase='outcome_unknown',error_code='outcome_unknown',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE config_id=$1 AND ((status='running' AND lease_until<clock_timestamp()) OR (status='queued' AND created_at<clock_timestamp()-interval '2 hours'))",
@@ -495,7 +503,8 @@ async function scheduleLockedConfig(client, config, scheduledFor, plannedRunId) 
     const { run, created } = await enqueue(client, config, { id, slot, trigger: 'scheduled' });
     result = { outcome: created ? 'created' : 'replayed', run };
   } catch (error) {
-    if (error.code === 'insight_week_already_taken') result = { outcome: 'replayed' };
+    if (['insight_week_already_taken', 'insight_day_already_taken'].includes(error.code))
+      result = { outcome: 'replayed' };
     else if (error.code === 'task_active') result = { outcome: 'active' };
     else throw error;
   }

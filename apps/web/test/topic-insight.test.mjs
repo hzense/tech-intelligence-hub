@@ -4,7 +4,7 @@ import { projectEditorialEntityLinks } from '../lib/editorial-entity-links.ts';
 import {
   insightInput,
   selectInsightSignals,
-  prepareWeeklyInsight,
+  prepareInsightCandidates,
   validateInsightResponse,
   validateInsightReport,
   currentInsight,
@@ -87,16 +87,26 @@ test('weekly selection offers all qualifying topics and ignores off-window evide
     signal('future', '2026-09-27', { topics: ['x'] }),
   ];
   const tracked = ['x', 'y'].map((id) => ({ id, title: id }));
-  const result = prepareWeeklyInsight([...signals, signals[0]], tracked, end);
+  const result = prepareInsightCandidates([...signals, signals[0]], tracked, end);
   assert.deepEqual(
     result.candidates.map((c) => c.id),
     ['x', 'y'],
   );
   assert.deepEqual(result.candidates[0].signalIds, ['spread-b', 'spread-a']);
   assert.equal(result.windowStart, '2026-09-19T12:00:00.000Z');
-  assert.deepEqual(prepareWeeklyInsight(signals.toReversed(), tracked.toReversed(), end), result);
+  const fortnight = prepareInsightCandidates(signals, tracked, end, 14);
+  assert.equal(fortnight.windowStart, '2026-09-12T12:00:00.000Z');
+  assert.deepEqual(fortnight.candidates[0].signalIds, ['spread-b', 'spread-a', 'stale']);
   assert.throws(
-    () => prepareWeeklyInsight([signals[0], signals[0]], tracked, end),
+    () => prepareInsightCandidates(signals, tracked, end, 0),
+    /invalid_insight_configuration/,
+  );
+  assert.deepEqual(
+    prepareInsightCandidates(signals.toReversed(), tracked.toReversed(), end),
+    result,
+  );
+  assert.throws(
+    () => prepareInsightCandidates([signals[0], signals[0]], tracked, end),
     /insight_insufficient_evidence/,
   );
 });
@@ -104,7 +114,7 @@ test('weekly selection shares the evidence budget and sends overlapping signals 
   const signals = Array.from({ length: 101 }, (_, i) =>
     signal(String(i).padStart(3, '0'), '2026-09-26', { topics: ['b', 'a'] }),
   );
-  const result = prepareWeeklyInsight(
+  const result = prepareInsightCandidates(
     signals,
     ['b', 'a'].map((id) => ({ id, title: id })),
     new Date('2026-09-26T12:00:00Z'),

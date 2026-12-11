@@ -160,7 +160,7 @@ export function TopicInsightReport({
       <div className={styles.lead}>
         {result.selectionReason && (
           <>
-            <p className={styles.eyebrow}>本周选题理由</p>
+            <p className={styles.eyebrow}>本期选题理由</p>
             <p>{result.selectionReason}</p>
           </>
         )}
@@ -174,8 +174,10 @@ export function TopicInsightReport({
       ))}
       <InsightEvidenceTimeline
         signals={evidence}
-        windowStart={result.windowStart}
-        windowEnd={result.windowEnd}
+        {...(result.selectionReason && {
+          windowStart: result.windowStart,
+          windowEnd: result.windowEnd,
+        })}
         rangeLabel={`分析窗口 ${result.windowStart.slice(0, 10)}—${result.windowEnd.slice(0, 10)}（UTC）`}
       />
       <section className={styles.uncertainties}>

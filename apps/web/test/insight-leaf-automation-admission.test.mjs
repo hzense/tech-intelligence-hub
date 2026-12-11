@@ -174,6 +174,18 @@ test('new saves require leaf topics while exact owner/revision-bound schedule sh
       assert.deepEqual(f.writes[0].request.config.topicIds, []);
       await mod.saveAutomation(owner, request(config({ enabled, topicIds: [] })));
       assert.equal(f.writes[1].request.config.frequency, 'weekly');
+      await mod.saveAutomation(
+        owner,
+        request(config({ enabled, topicIds: [], frequency: 'daily', insightWindowDays: 30 })),
+      );
+      assert.equal(f.writes[2].request.config.frequency, 'daily');
+      assert.equal(f.writes[2].request.config.insightWindowDays, 30);
+      for (const invalid of [0, '30', -7, 365, null]) {
+        await assert.rejects(
+          mod.saveAutomation(owner, request(config({ insightWindowDays: invalid }))),
+          { code: 'invalid_request' },
+        );
+      }
     }
   let f = fixture();
   const old = config({ enabled: true, topicIds: ['topic-parent'] });

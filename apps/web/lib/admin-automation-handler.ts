@@ -25,6 +25,7 @@ const exposed = new Set([
   'request_id_conflict',
   'task_active',
   'insight_week_already_taken',
+  'insight_day_already_taken',
   'budget_exceeded',
   'profile_not_ready',
   'source_url_invalid',
