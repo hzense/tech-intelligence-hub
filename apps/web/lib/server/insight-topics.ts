@@ -51,7 +51,7 @@ async function trackingContext(signals?: readonly TrackingSignal[]) {
   return { leaves, tracked: trackedTopicIds(nonRootLeaves, current) };
 }
 
-/** Eligibility uses all current public Signals; the report's 30-day window is separate. */
+/** Eligibility uses all current public Signals; the report's evidence window is separate. */
 export async function readTrackedInsightTopics(signals?: readonly TrackingSignal[]) {
   const { leaves, tracked } = await trackingContext(signals);
   return leaves.filter((topic) => tracked.has(topic.id));

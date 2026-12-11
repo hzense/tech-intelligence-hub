@@ -54,6 +54,8 @@ async function main() {
         'insight_topic_not_leaf',
         'insight_topic_not_tracked',
         'insight_insufficient_evidence',
+        'insight_evidence_unavailable',
+        'insight_input_too_large',
         'budget_exceeded',
         'invalid_insight_configuration',
       ].includes(code);

@@ -78,6 +78,7 @@ const errors: Record<string, string> = {
     '自动发布服务尚未就绪。可以关闭定时并保存配置；启用服务后再启动，或改为人工审核后发布。',
   revision_conflict: '配置已由其他会话修改，请刷新后核对。',
   request_id_conflict: '请求编号与已有任务不匹配，请先核对任务。',
+  insight_week_already_taken: '本周已有洞察任务或报告，请查看任务列表。',
   task_active: '该配置已有正在执行的任务，请查看列表。',
   config_in_use:
     '该配置还有排队、执行中、尚未结束的结果未知任务，或未释放的执行锁，暂不能删除。已结束且无执行锁的历史待核对任务不会阻止删除。',
@@ -117,9 +118,10 @@ const errors: Record<string, string> = {
     '专题范围包含父级或不可用方向。请重新选择当前可用的跟踪专题；旧配置可停用或删除，原报告不会自动改换专题。',
   insight_topic_not_tracked:
     '专题未达跟踪条件：须为非一级的最细分专题，并累计至少 10 条直接关联的公开信号。请重新选择；旧配置可停用或删除，原报告及其归属保留。',
-  insight_insufficient_evidence:
-    '近 30 天内符合范围的公开信号不足 2 条，或部分所选专题缺少对应证据。本次检查未调用 AI。',
-  insight_input_too_large: '专题证据超出模型输入上限，未调用 AI；请减少所选专题后重试。',
+  insight_insufficient_evidence: '本期没有专题具备足够的公开信号。本次检查未调用 AI。',
+  insight_evidence_unavailable:
+    '本期公开信号或专题目录读取失败，请在数据恢复后重新启动。此次未调用 AI。',
+  insight_input_too_large: '专题证据超出模型输入上限，未调用 AI；请核对本期样本及模型容量。',
   insight_model_capacity_unknown:
     '无法取得模型容量来核对单次预算，任务已在生成前停止。请选择提供容量信息的模型连接。使用其他兼容端点时，管理员也可按供应商规格登记该模型的输出容量。',
   insight_model_pricing_unknown:
@@ -130,7 +132,7 @@ const errors: Record<string, string> = {
   insight_provider_failed:
     '专题模型准备、调用或报告校验未完成；费用及依据以本行显示为准，请核对原任务，不要直接重试。',
   insight_output_truncated:
-    '专题报告输出被截断，供应商已返回长度限制标记，未保存完整报告。请核对本次费用。再次生成时，可减少所选专题或选择支持更长输出的模型。',
+    '专题报告输出被截断，供应商已返回长度限制标记，未保存完整报告。请核对本次费用。再次生成时，可选择支持更长输出的模型。',
   insight_structured_output_invalid:
     '专题模型返回的内容不符合报告结构要求；请核对原任务与费用，系统不会自动重试。',
   invalid_insight_citation:
@@ -310,6 +312,12 @@ function TopicReport({
         }))}
         linked
       />
+      {typeof result.selectionReason === 'string' && (
+        <>
+          <h4>本周选题理由</h4>
+          <p>{result.selectionReason}</p>
+        </>
+      )}
       <p>{report.summary}</p>
       {canPreviewConclusions(report) && report.conclusions && (
         <InsightConclusions conclusions={report.conclusions} />
@@ -1141,9 +1149,6 @@ export function AdminAutomation({
   const localSchedulingAllowed = localRealExecution && state.localSchedulingAvailable === true;
   const insightTopicsReady = insightTrackedTopicIds !== undefined && !insightTopicsLoadError;
   const insightTrackedIds = new Set(insightTrackedTopicIds ?? []);
-  const insightChoices = insightTopicsReady
-    ? topics.filter((topic) => insightTrackedIds.has(topic.id))
-    : [];
   function validInsightTopicIds(topicIds: unknown): boolean {
     return (
       insightTopicsReady &&
@@ -1155,7 +1160,7 @@ export function AdminAutomation({
     );
   }
   function validInsightTopics(config: AutomationConfig): boolean {
-    return config.kind !== 'topic_insight' || validInsightTopicIds(config.topicIds);
+    return config.kind !== 'topic_insight' || (insightTopicsReady && insightTrackedIds.size > 0);
   }
   function topicPublicationIssue(row: RunView): string | null {
     if (!insightTopicsReady) return '跟踪专题目录未就绪，暂不能确认公开；已公开报告仍可撤回。';
@@ -1175,10 +1180,14 @@ export function AdminAutomation({
     return null;
   }
   function draftForMode(config: AutomationConfig): AutomationConfig {
-    const normalized =
-      config.kind === 'source_collection'
-        ? { ...config, publicationMode: publicationMode(config) }
-        : config;
+    if (config.kind === 'topic_insight')
+      return {
+        ...config,
+        frequency: 'weekly',
+        topicIds: [],
+        enabled: config.enabled && (!localMode || localSchedulingAllowed),
+      };
+    const normalized = { ...config, publicationMode: publicationMode(config) };
     return localMode && !localSchedulingAllowed
       ? { ...normalized, enabled: false, frequency: 'manual' }
       : normalized;
@@ -1204,10 +1213,6 @@ export function AdminAutomation({
   }
   const [editing, setEditing] = useState<ConfigView | null>(null);
   const [draft, setDraft] = useState<AutomationConfig>(() => draftForMode(blank(kind)));
-  const outdatedTopicIds =
-    kind === 'topic_insight' && insightTopicsReady
-      ? draft.topicIds.filter((id) => !insightTrackedIds.has(id))
-      : [];
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -1317,7 +1322,7 @@ export function AdminAutomation({
         localSourceManual
           ? `确认启动本地采集“${row.config.name}”？将联网搜索、获取原文，并将资料发送给所选 AI 供应商，可能产生检索和模型费用。结果仅保存在本地，不同步生产；${publicationMode(row.config) === 'automatic' ? '检查合格的公开网页信号会直接发布到本地信号列表，无需逐条审核' : '生成候选需人工审核后发布'}。本次仅手动执行，不改变定时设置。`
           : localTopicExecution
-            ? `确认生成本地专题洞察“${row.config.name}”？将近 30 天内所选专题的 2–100 条当前公开信号发送给所选配置的“分析”模型，可能产生模型费用，并与本地联网采集共用自动任务预算。报告先保存在本地，须阅读并单独确认后才在本地公开，不同步生产。本次仅手动执行，不改变定时设置。`
+            ? `确认生成本地专题洞察“${row.config.name}”？将近 7 天各候选专题的公开证据发送给所选配置的“分析”模型，由模型自动选择一个专题并撰稿，可能产生模型费用，并与本地联网采集共用自动任务预算。报告先保存在本地，须阅读并单独确认后才在本地公开，不同步生产。本次仅手动执行，不改变定时设置。`
             : `确认启动“${row.config.name}”？运行可能产生导入或模型费用。${row.config.kind === 'source_collection' && publicationMode(row.config) === 'automatic' ? '检查合格的公开网页信号会直接发布，无需逐条审核。' : '结果需人工确认后发布。'}结果需在任务列表中核对。`,
       )
     )
@@ -1513,7 +1518,7 @@ export function AdminAutomation({
             {localSourceManual
               ? `本地真实采集：运行会联网搜索、获取原文，并将资料发送给所选 AI 供应商，可能产生检索与模型费用。配置、资料和候选仅保存在本地，不同步生产；是否发布到本地信号列表由配置中的发布方式决定。${localSchedulingAllowed ? '可自行选择频率并勾选“允许定时执行”，保存后开启本地定时；新配置默认关闭。' : '本地定时保持关闭；保存配置不会启动采集。'}`
               : localTopicExecution
-                ? `本地专题洞察：使用所选配置的“分析”模型，将近 30 天内所选专题的 2–100 条当前公开信号发送给 AI 供应商，可能产生模型费用。报告附信号引用，先私有保存，阅读后须单独确认公开，也可撤回；本地公开内容不自动同步生产。${localSchedulingAllowed ? '可自行选择频率并勾选“允许定时执行”，保存后开启本地定时；新配置默认关闭。' : '本地定时保持关闭；保存配置不会生成报告。'}`
+                ? `本地专题洞察：使用所选配置的“分析”模型，将近 7 天各候选专题的公开证据发送给 AI 供应商，由模型自动选择一个专题并撰稿，可能产生模型费用。报告附信号引用，先私有保存，阅读后须单独确认公开，也可撤回；本地公开内容不自动同步生产。${localSchedulingAllowed ? '勾选“允许定时执行”并保存后开启本地定时；新配置默认关闭。' : '本地定时保持关闭；保存配置不会生成报告。'}`
                 : kind === 'topic_insight'
                   ? '本地配置模式：可保存和修订模型草稿及专题配置，可阅读已有报告，并人工确认公开或撤回；这些操作不调用 AI。当前模式不执行专题生成或定时任务，不同步生产。'
                   : '本地配置模式：可选择未完成能力测试的模型草稿，保存和修订仅写入本机数据库。当前模式不执行采集或定时任务；不会联网搜索、调用 AI 或同步生产。'}
@@ -1529,7 +1534,7 @@ export function AdminAutomation({
           <p>
             {kind === 'source_collection'
               ? '选择 AI 配置，自动搜索网站科技范围内的互联网信息、获取原文、去重并生成候选；无需指定领域或填写网址。可选择人工审核后发布，或检查合格后自动发布。'
-              : '选择 1–5 个跟踪专题，使用“分析”模型读取近 30 天的 2–100 条当前公开信号，生成附有引用的私有报告，阅读后单独确认公开，亦可撤回。'}
+              : '分析模型每周比较近 7 天的公开信号，选择一个跟踪专题，生成一份含选题理由、核心研判与证据图表的报告。阅读后可确认公开。'}
           </p>
         ) : null}
         {loadError ? (
@@ -1592,7 +1597,7 @@ export function AdminAutomation({
             <select
               aria-label="执行频率"
               aria-describedby={localMode ? 'local-schedule-help' : undefined}
-              disabled={localMode && !localSchedulingAllowed}
+              disabled={kind === 'topic_insight' || (localMode && !localSchedulingAllowed)}
               value={draft.frequency}
               onChange={(e) =>
                 setDraft({
@@ -1604,10 +1609,12 @@ export function AdminAutomation({
                 })
               }
             >
-              <option value="manual">仅手动</option>
-              <option value="daily">
-                {localSchedulingAllowed ? '每日 00:00（UTC）' : '每日（UTC）'}
-              </option>
+              {kind === 'source_collection' && <option value="manual">仅手动</option>}
+              {kind === 'source_collection' && (
+                <option value="daily">
+                  {localSchedulingAllowed ? '每日 00:00（UTC）' : '每日（UTC）'}
+                </option>
+              )}
               <option value="weekly">
                 {localSchedulingAllowed ? '每周一 00:00（UTC）' : '每周一（UTC）'}
               </option>
@@ -1615,11 +1622,13 @@ export function AdminAutomation({
           </label>
           {localMode ? (
             <p id="local-schedule-help" className={styles.full}>
-              {localSchedulingAllowed
-                ? '每日在 UTC 00:00、每周在周一 UTC 00:00 执行。勾选并保存后，从下一个计划时点开始，不会立即执行。计算机和本地开发服务须保持运行；停止服务或休眠期间暂停，恢复后不会逐日补跑。选择“仅手动”会关闭定时；仍可点击“立即运行”。'
-                : localRealExecution
-                  ? '本地只允许手动启动；已有配置的定时计划不会执行，保存时保持定时关闭。'
-                  : '本地草稿不执行任务；已有配置的定时计划不会执行，保存时保持定时关闭。'}
+              {kind === 'topic_insight' && localSchedulingAllowed
+                ? '每周一 00:00 UTC 检查周度计划。手动运行和定时运行共享当周名额。'
+                : localSchedulingAllowed
+                  ? '每日在 UTC 00:00、每周在周一 UTC 00:00 执行。勾选并保存后，从下一个计划时点开始，不会立即执行。计算机和本地开发服务须保持运行；停止服务或休眠期间暂停，恢复后不会逐日补跑。选择“仅手动”会关闭定时；仍可点击“立即运行”。'
+                  : localRealExecution
+                    ? '本地只允许手动启动；已有配置的定时计划不会执行，保存时保持定时关闭。'
+                    : '本地草稿不执行任务；已有配置的定时计划不会执行，保存时保持定时关闭。'}
             </p>
           ) : null}
           <label>
@@ -1776,62 +1785,14 @@ export function AdminAutomation({
                 : ''}
             </p>
           ) : (
-            <fieldset className={styles.full}>
-              <legend>跟踪专题（至少 1 个，最多 5 个）</legend>
+            <div className={styles.full}>
+              <strong>每周自动选题</strong>
               <p>
-                只列出当前启用、非一级且没有下级的专题，并须累计至少 10
-                条直接关联的公开信号，按信号去重，不限日期。
+                累计至少 10 条公开信号的最细专题，近 7 天有至少 2 条信号就可入选。
+                分析模型比较候选专题的实质变化、影响和证据质量，选择一个方向，并在报告中说明理由。所有配置共享当周的一份报告。
               </p>
-              <p>
-                本次分析另要求近 30 天内合计 2–100 条公开信号，且每个所选专题均有对应证据；累计达到
-                10 条不代表近期证据充足。
-              </p>
-              {outdatedTopicIds.length ? (
-                <div role="status">
-                  <p>
-                    专题未达跟踪条件：
-                    {outdatedTopicIds
-                      .map((id) => topics.find((topic) => topic.id === id)?.name ?? id)
-                      .join('、')}
-                    。
-                    请清除旧范围后重新选择；系统不会猜测或更改专题归属。只需停止原计划时，请使用列表中的“停用定时”。
-                  </p>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setDraft({ ...draft, topicIds: [], enabled: false })}
-                  >
-                    清除旧范围并重新选择
-                  </button>
-                </div>
-              ) : null}
-              {insightTopicsReady && insightChoices.length === 0 ? (
-                <p>
-                  暂无满足跟踪条件的专题；须为已启用的非一级叶子，且累计至少 10
-                  条直接关联的公开信号。
-                </p>
-              ) : null}
-              <div className={styles.topics}>
-                {insightChoices.map((topic) => (
-                  <label key={topic.id}>
-                    <input
-                      type="checkbox"
-                      checked={draft.topicIds.includes(topic.id)}
-                      disabled={!draft.topicIds.includes(topic.id) && draft.topicIds.length >= 5}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          topicIds: e.target.checked
-                            ? [...draft.topicIds, topic.id]
-                            : draft.topicIds.filter((id) => id !== topic.id),
-                        })
-                      }
-                    />
-                    {topic.name}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
+              {insightTopicsReady && !insightTrackedIds.size && <p>暂无满足跟踪条件的专题。</p>}
+            </div>
           )}
           <label className={styles.check}>
             <input
@@ -1917,7 +1878,11 @@ export function AdminAutomation({
                       ) : null}
                     </th>
                     <td>
-                      {localMode && !localSchedulingAllowed ? 'manual' : row.config.frequency}
+                      {kind === 'topic_insight'
+                        ? '每周'
+                        : localMode && !localSchedulingAllowed
+                          ? 'manual'
+                          : row.config.frequency}
                       {(!localMode || localSchedulingAllowed) && row.enabled && row.next_run_at ? (
                         <small className={tables.meta}>下次计划：{utcTime(row.next_run_at)}</small>
                       ) : null}

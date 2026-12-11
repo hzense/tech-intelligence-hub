@@ -54,7 +54,12 @@ const existingRun = {
   charged_microusd: 0,
 };
 
-function fixture({ rows = [source, insight], replay = null, onConfigLock } = {}) {
+function fixture({
+  rows = [source, insight],
+  replay = null,
+  weeklyTaken = false,
+  onConfigLock,
+} = {}) {
   const calls = [];
   let listed = false;
   const query = vi.fn(async (sql, params = []) => {
@@ -73,10 +78,15 @@ function fixture({ rows = [source, insight], replay = null, onConfigLock } = {})
         return { rows: [] };
       if (sql.includes('ANY($2::text[])') && !params[1].includes(row.config.kind))
         return { rows: [] };
-      return { rows: [row] };
+      return { rows: [globalThis.structuredClone(row)] };
     }
     if (sql.startsWith('SELECT') && sql.includes('FROM public.automation_runs WHERE id=$1'))
       return { rows: replay ? [replay] : [] };
+    if (
+      sql.startsWith('SELECT 1 FROM public.automation_runs') &&
+      sql.includes("snapshot->>'kind'='topic_insight'")
+    )
+      return { rows: weeklyTaken ? [{}] : [] };
     if (sql === 'SELECT clock_timestamp() AS now')
       return { rows: [{ now: new Date('2026-10-03T00:00:00Z') }] };
     if (sql.startsWith('INSERT INTO public.automation_runs'))
@@ -216,6 +226,30 @@ describe('automation execution admission before task mutation', () => {
     const updates = f.calls.filter(({ sql }) => sql.startsWith('UPDATE public.automation_configs'));
     expect(updates).toHaveLength(1);
     expect(updates[0].params[0]).toBe(insightId);
+  });
+
+  it('manual and scheduled insights share one weekly edition across configurations', async () => {
+    const req = { ...request, configId: insightId };
+    const fresh = fixture();
+    const result = await enqueueAutomation({ pool: fresh.pool, owner, request: req });
+    expect(result.run.snapshot).toMatchObject({
+      kind: 'topic_insight',
+      topicIds: [],
+      frequency: 'weekly',
+    });
+    expect(fresh.calls.some(({ params }) => params[0] === 'automation:weekly-insight')).toBe(true);
+    const taken = fixture({ weeklyTaken: true });
+    await expect(enqueueAutomation({ pool: taken.pool, owner, request: req })).rejects.toThrow(
+      'insight_week_already_taken',
+    );
+    expect(await enqueueDueAutomations({ pool: taken.pool, kinds: ['topic_insight'] })).toEqual([]);
+    expect(
+      taken.calls.filter(({ sql }) => sql.startsWith('INSERT INTO public.automation_runs')),
+    ).toHaveLength(0);
+    expect(
+      taken.calls.filter(({ sql }) => sql.startsWith('UPDATE public.automation_configs')),
+    ).toHaveLength(1);
+    expect((await enqueueAutomation({ pool: taken.pool, owner, request })).created).toBe(true);
   });
 
   it('skips a configuration whose kind changed before its locked reread', async () => {

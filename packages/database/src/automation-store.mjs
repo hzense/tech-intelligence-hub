@@ -369,6 +369,14 @@ export async function readAutomationRunDetail({ pool, owner, id }) {
     return publicRunDto(row);
   });
 }
+// Existing saved schedules adopt the weekly edition on their next run. Persisted runs keep
+// their original snapshot for replay, publication and accounting.
+function nextRunConfig(config) {
+  const validated = normalizeAutomationConfig(config);
+  return validated.kind === 'topic_insight'
+    ? { ...validated, frequency: 'weekly', topicIds: [] }
+    : config;
+}
 async function enqueue(client, config, { id, slot, trigger }) {
   const existing = (
     await client.query(
@@ -384,6 +392,18 @@ async function enqueue(client, config, { id, slot, trigger }) {
     )
       fail('request_id_conflict');
     return { run: dto(existing), created: false };
+  }
+  if (config.config.kind === 'topic_insight') {
+    // All entry points share a weekly edition across profiles and trigger types.
+    await lock(client, 'weekly-insight');
+    const taken = await client.query(
+      `SELECT 1 FROM public.automation_runs
+       WHERE snapshot->>'kind'='topic_insight'
+         AND created_at >= (date_trunc('week', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+         AND created_at < ((date_trunc('week', now() AT TIME ZONE 'UTC') + interval '1 week') AT TIME ZONE 'UTC')
+         AND status IN ('queued','running','completed','unknown') LIMIT 1`,
+    );
+    if (taken.rows.length) fail('insight_week_already_taken');
   }
   await client.query(
     "UPDATE public.automation_runs SET status='unknown',phase='outcome_unknown',error_code='outcome_unknown',finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL WHERE config_id=$1 AND ((status='running' AND lease_until<clock_timestamp()) OR (status='queued' AND created_at<clock_timestamp()-interval '2 hours'))",
@@ -455,6 +475,7 @@ export async function enqueueAutomation({ pool, owner, request, beforeEnqueue })
     if (config.revision !== request.expectedRevision) fail('revision_conflict');
     // Server-owned admission only, after an existing request has been replayed.
     // Configuration/readiness changes must not change old request semantics.
+    config.config = nextRunConfig(config.config);
     if (beforeEnqueue) await beforeEnqueue(normalizeAutomationConfig(config.config));
     return enqueue(client, config, {
       id: request.requestId,
@@ -464,8 +485,9 @@ export async function enqueueAutomation({ pool, owner, request, beforeEnqueue })
   });
 }
 async function scheduleLockedConfig(client, config, scheduledFor, plannedRunId) {
-  const frequency = normalizeAutomationConfig(config.config).frequency;
-  if (frequency === 'manual') return { outcome: 'changed' };
+  if (config.config.frequency === 'manual') return { outcome: 'changed' };
+  config.config = nextRunConfig(config.config);
+  const frequency = config.config.frequency;
   const slot = automationSlot(frequency, scheduledFor);
   const id = plannedRunId ?? automationStableId({ configId: config.id, slot });
   let result;
@@ -473,8 +495,9 @@ async function scheduleLockedConfig(client, config, scheduledFor, plannedRunId) 
     const { run, created } = await enqueue(client, config, { id, slot, trigger: 'scheduled' });
     result = { outcome: created ? 'created' : 'replayed', run };
   } catch (error) {
-    if (error.code !== 'task_active') throw error;
-    result = { outcome: 'active' };
+    if (error.code === 'insight_week_already_taken') result = { outcome: 'replayed' };
+    else if (error.code === 'task_active') result = { outcome: 'active' };
+    else throw error;
   }
   await client.query('UPDATE public.automation_configs SET next_run_at=$2 WHERE id=$1', [
     config.id,
@@ -528,7 +551,7 @@ export async function enqueuePlannedAutomation({
       (config.config.publicationMode === 'automatic' && !allowAutomaticPublication)
     )
       return { outcome: 'not_ready' };
-    const frequency = config.config.frequency;
+    const frequency = nextRunConfig(config.config).frequency;
     const slot = automationSlot(frequency, cutoff);
     // All schedulers share UNIQUE(config_id,slot); only the durable preparation
     // step that inserted the row can resume its hand-off after a lost commit ack.
@@ -590,8 +613,9 @@ export async function enqueueDueAutomations({
       )
     ).rows;
     const result = [];
+    // Acquire the whole page in config order before taking any shared edition lock.
+    for (const candidate of configs) await lock(client, candidate.id);
     for (const candidate of configs) {
-      await lock(client, candidate.id);
       const config = (
         await client.query(
           `SELECT ${shape.columns} FROM public.automation_configs WHERE id=$1 AND enabled AND next_run_at<=clock_timestamp()${shape.active}${kindFilter}${publicationFilter} FOR UPDATE`,
@@ -902,7 +926,13 @@ export async function updateAutomationRun({
     // still match exactly, and missing inputs never satisfy the fence.
     const previous = (
       await client.query(
-        "SELECT snapshot,(frozen_inputs->'inputs'=$4::jsonb->'inputs') AS inputs_match FROM public.automation_runs WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND ($5::text IS NULL OR phase=$5) AND ($6::jsonb IS NULL OR result=$6::jsonb) FOR UPDATE",
+        `SELECT snapshot, CASE WHEN frozen_inputs->>'selectionMode'='ai' THEN
+            frozen_inputs->'windowStart'=$4::jsonb->'windowStart' AND frozen_inputs->'windowEnd'=$4::jsonb->'windowEnd'
+            AND EXISTS (SELECT 1 FROM jsonb_array_elements(frozen_inputs->'inputs') AS choice
+              WHERE jsonb_build_array(choice->'topicId')=$4::jsonb->'topicIds' AND choice->'inputs'=$4::jsonb->'inputs')
+          ELSE frozen_inputs->'inputs'=$4::jsonb->'inputs' END AS inputs_match
+          FROM public.automation_runs WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running'
+          AND ($5::text IS NULL OR phase=$5) AND ($6::jsonb IS NULL OR result=$6::jsonb) FOR UPDATE`,
         [
           id,
           owner,

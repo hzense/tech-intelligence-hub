@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 import { build } from 'esbuild';
 import { generationCost } from '../lib/signal-generation-core.ts';
-import { selectInsightSignals } from '../lib/topic-insight-core.ts';
+import { selectInsightSignals, prepareWeeklyInsight } from '../lib/topic-insight-core.ts';
 import { estimateGenerationTokens } from '../../../packages/ingestion/src/signal-generation-contract.mjs';
 
 const { Response } = globalThis;
@@ -19,14 +19,14 @@ async function compile({ realTopics = false } = {}) {
   const provider = fileURLToPath(new URL('../lib/topic-insight-provider.ts', import.meta.url));
   const modules = {
     'server-only': '',
-    './insight-topics': `export async function assertTrackedInsightTopics(){if(globalThis.${key}.rejectTopics)throw Error('insight_topic_not_leaf')}`,
+    './insight-topics': `export async function readTrackedInsightTopics(){return globalThis.${key}.leaves};export async function assertTrackedInsightTopics(){if(globalThis.${key}.rejectTopics)throw Error('insight_topic_not_leaf')}`,
     './runtime-reader': `export async function readRuntimeLeafTopics(){return globalThis.${key}.leaves}`,
     '../lib/server/insight-topics': 'export async function assertTrackedInsightTopics(){}',
     './admin-ai': `export async function aiStageAccess(){globalThis.${key}.accesses++;return globalThis.${key}.access}`,
     '../admin-ai-core':
       'export const readAiBackendConfiguration=()=>({allowedHosts:["example.com"]});',
     './task-public-signals': `export async function readTaskPublicSignals(){const f=globalThis.${key};f.signalReads++;return f.signals}`,
-    '../topic-insight-core': `export const insightReportSchema={};export const insightInput=s=>({id:s.id});
+    '../topic-insight-core': `export const prepareWeeklyInsight=(...args)=>globalThis.${key}.prepareWeeklyInsight(...args);export const insightResponseSchema=()=>({});export const insightInput=s=>({id:s.id});
       export function selectInsightSignals(signals,ids,end){const f=globalThis.${key};f.selectionSignals=signals;return f.useRealSelection?f.selectInsightSignals(signals,ids,end):{signals:f.signals,windowStart:'2026-10-01',windowEnd:'2026-10-29'};}`,
     '../topic-insight-provider': `export {TopicInsightProviderError} from ${JSON.stringify(provider)};
       export const insightSystemPrompt=()=> 'synthetic rules';
@@ -111,6 +111,7 @@ function fixture(generated) {
     accesses: 0,
     signalReads: 0,
     selectInsightSignals,
+    prepareWeeklyInsight,
     leaves: [
       { id: 'topic-ai', parentId: 'topic-parent' },
       { id: 'topic-security', parentId: 'topic-parent' },
@@ -152,7 +153,7 @@ function fixture(generated) {
       reserved_microusd: 500000,
       created_at: '2026-10-29T12:00:00Z',
       result: null,
-      snapshot: { kind: 'topic_insight' },
+      snapshot: { kind: 'topic_insight', topicIds: ['topic-ai'] },
       config_snapshot: { profileId: 'profile', profileRevision: 1, topicIds: ['topic-ai'] },
     },
   });
@@ -344,6 +345,84 @@ test('executor forwards only a matching non-router capacity and rejects malforme
   f.access.connection.base_url = 'https://openrouter.ai/api/v1';
   assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
   assert.equal(f.providerInput.declaredMaxOutputTokens, undefined);
+});
+
+test('one budgeted model request selects the weekly topic, explains it and writes the report', async () => {
+  const { createInsightInvoker } = await compile();
+  const selectionReason = '两项实测披露了足以复核的性能变化。';
+  const report = {
+    title: '本周实测',
+    summary: '公开指标可相互对照。',
+    sections: [{ heading: '进展', body: '测试结果值得跟踪。', signalIds: ['a', 'b'] }],
+    conclusions: [
+      {
+        claim: '有了可复核的结果。',
+        evidence: [{ signalId: 'a', fact: '披露数据' }],
+        implication: '可降低初步评估成本。',
+        limitation: '样本有限。',
+        watchFor: '观察复测结果。',
+      },
+    ],
+    uncertainties: ['复测结果尚待披露。'],
+  };
+  let posts = 0,
+    admissions = 0;
+  const invoke = createInsightInvoker({
+    resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+    request: async ({ method, body }) => {
+      assert.equal(method, 'POST');
+      assert.equal(admissions, 1);
+      posts++;
+      const request = JSON.parse(body);
+      assert.deepEqual(request.response_format.json_schema.schema.properties.topicId.enum, [
+        'topic-many',
+        'topic-selected',
+      ]);
+      assert.match(request.messages[0].content, /你负责本周选题/);
+      return Response.json({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({ topicId: 'topic-selected', selectionReason, report }),
+            },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 120, completion_tokens: 220 },
+      });
+    },
+  });
+  const result = await invoke({
+    connection: {
+      id: 'connection',
+      revision: 1,
+      protocol: 'openai-compatible',
+      base_url: 'https://api.example.com/v1',
+      settings: { output_price_microusd_per_million: 0 },
+    },
+    stage: {
+      connection_id: 'connection',
+      connection_revision: 1,
+      model_id: 'vendor/model',
+      prompt: '',
+    },
+    inputTokens: 120,
+    apiKey: 'fixture-only',
+    allowedHosts: ['api.example.com'],
+    prompt: '测试',
+    candidates: [
+      { id: 'topic-many', signalCount: 20, signalIds: ['b', 'c'] },
+      { id: 'topic-selected', signalCount: 2, signalIds: ['a', 'b'] },
+    ],
+    inputSignals: ['a', 'b', 'c'].map((id) => ({ id, title: '披露数据', summary: '新数据' })),
+    authorizeBudget: async () => {
+      admissions++;
+    },
+  });
+  assert.equal(posts, 1);
+  assert.deepEqual(result.selection, { topicId: 'topic-selected', reason: selectionReason });
+  assert.deepEqual(result.report, report);
 });
 
 test('report requests leave completion length to the provider with existing analyze profiles', async () => {
@@ -590,4 +669,29 @@ test('executor reuses one current public snapshot for tracked qualification and 
   assert.equal(f.update.errorCode, 'insight_topic_not_tracked');
   assert.equal(f.calls + f.accesses, 0);
   assert.equal(f.run.charged_microusd, 0);
+  f = fixture({});
+  f.run.snapshot.topicIds = f.run.config_snapshot.topicIds = [];
+  f.signals = [...signals('topic-ai', 12, 4), ...signals('topic-security', 10, 2)];
+  f.generated.selection = { topicId: 'topic-security', reason: '两项部署改变了验证条件。' };
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
+  assert.equal(f.calls, 1);
+  assert.deepEqual(f.run.result.topicIds, ['topic-security']);
+  assert.equal(f.run.result.selectionReason, f.generated.selection.reason);
+  const scopes = f.run.frozen_inputs.inputs;
+  assert.equal(scopes.length, 2);
+  assert.deepEqual(f.run.result.inputs, scopes.find((s) => s.topicId === 'topic-security').inputs);
+  assert.equal(f.run.result.inputs.length, 2);
+  const payload = JSON.parse(f.providerInput.prompt);
+  assert.deepEqual(
+    payload.candidates.map((c) => c.id),
+    ['topic-ai', 'topic-security'],
+  );
+  assert.equal(payload.windowStart, '2026-10-22T12:00:00.000Z');
+  assert.equal(payload.untrusted_signals.length, 6);
+  f = fixture({});
+  f.run.snapshot.topicIds = f.run.config_snapshot.topicIds = [];
+  f.signals = [...signals('topic-ai', 11, 1), ...signals('topic-security', 9, 9)];
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'failed');
+  assert.equal(f.update.errorCode, 'insight_insufficient_evidence');
+  assert.equal(f.calls + f.accesses, 0);
 });

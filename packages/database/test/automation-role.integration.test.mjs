@@ -82,6 +82,20 @@ suite('automation role isolation and publication boundary', () => {
       owner: ownerId,
       request: { id: config.id, expectedRevision: config.revision, consent: true, ...overrides },
     });
+  // Model old, already-queued tasks for tests that exercise settlement and replay.
+  async function insertQueuedInsight(config, id) {
+    await owner.query(
+      "INSERT INTO public.automation_runs(id,config_id,owner_id,config_revision,snapshot,slot,trigger,status,phase) VALUES($1,$2,$3,$4,$5::jsonb,$6,'manual','queued','queued')",
+      [
+        id,
+        config.id,
+        config.owner_id,
+        config.revision,
+        JSON.stringify(config.config),
+        `manual:${id}`,
+      ],
+    );
+  }
   // The budget ledger is global. Each case owns and removes only its synthetic
   // configuration/run fixtures; unrelated cases are never reset or backdated.
   async function withBudgetFixture(work) {
@@ -103,11 +117,13 @@ suite('automation role isolation and publication boundary', () => {
             },
       );
       const id = randomUUID();
-      await enqueueAutomation({
-        pool,
-        owner: operator,
-        request: { configId: config.id, expectedRevision: 1, requestId: id, consent: true },
-      });
+      if (!discovery) await insertQueuedInsight(config, id);
+      else
+        await enqueueAutomation({
+          pool,
+          owner: operator,
+          request: { configId: config.id, expectedRevision: 1, requestId: id, consent: true },
+        });
       return { owner: operator, id };
     };
     const record = async (changes = {}) => {
@@ -334,6 +350,8 @@ suite('automation role isolation and publication boundary', () => {
     );
     await owner.query('REVOKE SELECT(id) ON public.automation_runs FROM hzense_insight_reader');
     await assertAutomationRole(readerRole, 'reader');
+    await owner.query('DELETE FROM public.automation_runs WHERE config_id=$1', [configId]);
+    await owner.query('DELETE FROM public.automation_configs WHERE id=$1', [configId]);
   });
   it('links only original import batches owned by a finished, unleased source run', async () => {
     const operator = 'import-recovery';
@@ -502,6 +520,50 @@ suite('automation role isolation and publication boundary', () => {
       });
     },
   );
+
+  it('settles an AI-selected weekly report only against the exact selected frozen topic', async () => {
+    await withTopicFixture(async (attempt) => {
+      const inputs = [
+        { id: 'signal-one', version: 1, digest: 'a'.repeat(64) },
+        { id: 'signal-two', version: 1, digest: 'b'.repeat(64) },
+      ];
+      const window = { windowStart: '2026-11-02T00:00:00Z', windowEnd: '2026-11-09T00:00:00Z' };
+      await freezeAutomationInputs({
+        ...attempt,
+        snapshot: {
+          selectionMode: 'ai',
+          ...window,
+          inputs: [
+            { topicId: 'topic-first', inputs: [...inputs, { id: 'signal-three', version: 3 }] },
+            { topicId: 'topic-selected', inputs },
+          ],
+        },
+      });
+      const result = {
+        kind: 'topic_insight',
+        ...window,
+        topicIds: ['topic-selected'],
+        inputs,
+        selectionReason: '本周出现了相互印证的部署证据。',
+      };
+      const complete = (patch) =>
+        updateAutomationRun({
+          ...attempt,
+          status: 'completed',
+          phase: 'completed',
+          result: { ...result, ...patch },
+        });
+      for (const patch of [
+        { topicIds: ['topic-first'] },
+        { topicIds: ['unknown'] },
+        { topicIds: ['topic-first', 'topic-selected'] },
+        { inputs: inputs.toReversed() },
+        { windowEnd: '2026-12-01' },
+      ])
+        await expect(complete(patch)).rejects.toThrow('inputs_mismatch');
+      expect((await complete({})).result).toEqual(result);
+    });
+  });
 
   it('rejects missing frozen evidence and changed evidence array order', async () => {
     await withTopicFixture(async (attempt) => {
@@ -1884,6 +1946,8 @@ suite('automation role isolation and publication boundary', () => {
       (await readerRole.query('SELECT id FROM public.published_topic_insights WHERE id=$1', [id]))
         .rows,
     ).toEqual([{ id }]);
+    await owner.query('DELETE FROM public.automation_runs WHERE id=$1', [id]);
+    await owner.query('DELETE FROM public.automation_configs WHERE id=$1', [config.id]);
   });
   it('checks all tasks even when the blocking task is older than the dashboard history limit', async () => {
     const operator = 'old-blocking-task-owner';
@@ -2165,6 +2229,10 @@ suite('automation role isolation and publication boundary', () => {
       (await owner.query('SELECT * FROM public.automation_configs WHERE id=$1', [sourceConfig.id]))
         .rows[0],
     ).toEqual(before);
+    await owner.query('DELETE FROM public.automation_runs WHERE config_id=$1', [insightConfig.id]);
+    await owner.query('DELETE FROM public.automation_configs WHERE id=ANY($1::uuid[])', [
+      [sourceConfig.id, insightConfig.id],
+    ]);
   });
   it('drains twelve due configs once per UTC period across scheduler overlap, keeps deferred configs and counts budget skips', async () => {
     const operator = `schedule-${randomUUID()}`;
@@ -2440,6 +2508,58 @@ suite('automation role isolation and publication boundary', () => {
     }
   }
 
+  it('serializes competing weekly editions across connections and releases the slot next UTC week', async () => {
+    await withPublicationFixtures(async ({ operator, createConfig }) => {
+      const first = await createConfig({
+        kind: 'topic_insight',
+        topicIds: [],
+        frequency: 'weekly',
+        discovery: undefined,
+      });
+      const second = await createConfig({
+        kind: 'topic_insight',
+        topicIds: ['topic-ai'],
+        frequency: 'daily',
+        discovery: undefined,
+      });
+      const other = new pg.Pool({ connectionString: url(roleNames[0]), max: 1 });
+      const submit = (connection, configId) =>
+        enqueueAutomation({
+          pool: connection,
+          owner: operator,
+          request: {
+            configId,
+            expectedRevision: 1,
+            requestId: randomUUID(),
+            consent: true,
+          },
+        });
+      try {
+        const attempts = await Promise.allSettled([
+          submit(pool, first.id),
+          submit(other, second.id),
+        ]);
+        const success = attempts.filter((x) => x.status === 'fulfilled');
+        expect(success).toHaveLength(1);
+        expect(attempts.find((x) => x.status === 'rejected').reason.code).toBe(
+          'insight_week_already_taken',
+        );
+        const run = success[0].value.run;
+        expect(run.snapshot).toMatchObject({ topicIds: [], frequency: 'weekly' });
+        await owner.query("UPDATE public.automation_runs SET status='completed' WHERE id=$1", [
+          run.id,
+        ]);
+        await expect(submit(pool, first.id)).rejects.toThrow('insight_week_already_taken');
+        await owner.query(
+          "UPDATE public.automation_runs SET created_at=created_at-interval '7 days' WHERE id=$1",
+          [run.id],
+        );
+        expect((await submit(pool, first.id)).created).toBe(true);
+      } finally {
+        await other.end();
+      }
+    });
+  });
   it.each([undefined, 'insight_topic_not_leaf', 'insight_topic_not_tracked'])(
     'rejects an unclaimed topic scope with reason %s, zero charge and immutable replay',
     async (errorCode) => {
@@ -2455,7 +2575,7 @@ suite('automation role isolation and publication boundary', () => {
           requestId: randomUUID(),
           consent: true,
         };
-        await enqueueAutomation({ pool, owner: operator, request });
+        await insertQueuedInsight(config, request.requestId);
         const args = { pool, owner: operator, id: request.requestId, errorCode };
         expect(await rejectInsightTopicsBeforeClaim(args)).toBe(true);
         const settled = await readAutomationRun(args);

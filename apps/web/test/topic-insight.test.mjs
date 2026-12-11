@@ -4,6 +4,8 @@ import { projectEditorialEntityLinks } from '../lib/editorial-entity-links.ts';
 import {
   insightInput,
   selectInsightSignals,
+  prepareWeeklyInsight,
+  validateInsightResponse,
   validateInsightReport,
   currentInsight,
   createCurrentInsightValidator,
@@ -62,6 +64,86 @@ test('only current published signals in the 30-day event window become analysis 
   assert.deepEqual(
     result.signals.map((entry) => entry.id),
     ['a', 'b'],
+  );
+});
+test('weekly selection offers all qualifying topics and ignores off-window evidence', () => {
+  const end = new Date('2026-09-26T12:00:00Z');
+  const signals = [
+    signal('spread-a', '2026-09-19', {
+      topics: ['x', 'x', 'parent'],
+      source_url: 'https://one.example/news',
+    }),
+    signal('spread-b', '2026-09-26', {
+      topics: ['x', 'parent'],
+      public_sources: [{ url: 'https://two.example/item' }],
+    }),
+    ...Array.from({ length: 6 }, (_, i) =>
+      signal('burst-' + i, '2026-09-25', {
+        topics: ['y'],
+        source_url: 'https://press.example/item',
+      }),
+    ),
+    signal('stale', '2026-09-18', { topics: ['x'] }),
+    signal('future', '2026-09-27', { topics: ['x'] }),
+  ];
+  const tracked = ['x', 'y'].map((id) => ({ id, title: id }));
+  const result = prepareWeeklyInsight([...signals, signals[0]], tracked, end);
+  assert.deepEqual(
+    result.candidates.map((c) => c.id),
+    ['x', 'y'],
+  );
+  assert.deepEqual(result.candidates[0].signalIds, ['spread-b', 'spread-a']);
+  assert.equal(result.windowStart, '2026-09-19T12:00:00.000Z');
+  assert.deepEqual(prepareWeeklyInsight(signals.toReversed(), tracked.toReversed(), end), result);
+  assert.throws(
+    () => prepareWeeklyInsight([signals[0], signals[0]], tracked, end),
+    /insight_insufficient_evidence/,
+  );
+});
+test('weekly selection shares the evidence budget and sends overlapping signals only once', () => {
+  const signals = Array.from({ length: 101 }, (_, i) =>
+    signal(String(i).padStart(3, '0'), '2026-09-26', { topics: ['b', 'a'] }),
+  );
+  const result = prepareWeeklyInsight(
+    signals,
+    ['b', 'a'].map((id) => ({ id, title: id })),
+    new Date('2026-09-26T12:00:00Z'),
+  );
+  assert.deepEqual(
+    result.candidates.map((c) => c.id),
+    ['a', 'b'],
+  );
+  assert.ok(result.candidates.every((c) => c.signalCount === 101 && c.signalIds.length === 100));
+  assert.equal(result.signals.length, 100);
+  assert.equal(result.signals.at(-1).id, '099');
+});
+test('AI may choose the smaller topic but can cite only its frozen distinct signals', () => {
+  const candidates = [
+    { id: 'topic-large', title: '大类', signalCount: 15, signalIds: ['outside', 'b'] },
+    { id: 'topic-small', title: '小类', signalCount: 2, signalIds: ['a', 'b'] },
+  ];
+  const value = {
+    topicId: 'topic-small',
+    selectionReason: '两项试点使商业化条件首次可检验。',
+    report: newReport(['a', 'b']),
+  };
+  const signals = [...evidenceSignals, signal('outside', '2026-09-20')];
+  assert.deepEqual(validateInsightResponse(value, signals, candidates).selection, {
+    topicId: value.topicId,
+    reason: value.selectionReason,
+  });
+  assert.throws(
+    () => validateInsightResponse({ ...value, topicId: 'made-up' }, signals, candidates),
+    { field: 'topicId' },
+  );
+  assert.throws(
+    () => validateInsightResponse({ ...value, selectionReason: ' ' }, signals, candidates),
+    { field: 'selectionReason' },
+  );
+  assert.throws(
+    () =>
+      validateInsightResponse({ ...value, report: newReport(['outside']) }, signals, candidates),
+    /invalid_insight_citation/,
   );
 });
 test('report rejects invented citations and exposed reasoning', () => {

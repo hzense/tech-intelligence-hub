@@ -320,7 +320,9 @@ test(
         await t.test(`local schedule controls stay disabled for ${name}`, async () => {
           const f = await setup(options);
           await expect(f.page.getByLabel('执行频率', { exact: true })).toBeDisabled();
-          await expect(f.page.getByLabel('执行频率', { exact: true })).toHaveValue('manual');
+          await expect(f.page.getByLabel('执行频率', { exact: true })).toHaveValue(
+            options.kind === 'topic_insight' ? 'weekly' : 'manual',
+          );
           const enabled = f.page.getByRole('checkbox', { name: '允许定时执行（可能产生费用）' });
           await expect(enabled).toBeDisabled();
           await expect(enabled).not.toBeChecked();
@@ -340,7 +342,7 @@ test(
           const enabled = page.getByRole('checkbox', { name: '允许定时执行（可能产生费用）' });
           await expect(page.getByRole('heading', { level: 1 })).toHaveText('专题洞察配置');
           await expect(page.getByText(/本地专题洞察：使用所选配置的“分析”模型/)).toBeVisible();
-          await expect(page.getByText(/近 30 天内所选专题的 2–100 条/)).toBeVisible();
+          await expect(page.getByText(/由模型自动选择一个专题并撰稿/)).toBeVisible();
           await expect(page.getByText(/专题没有额外日额度/)).toBeVisible();
           await expect(page.getByText(/联网搜索、获取原文|本地真实采集|采集预算/)).toHaveCount(0);
           await expect(page.getByLabel('执行频率', { exact: true })).toHaveValue('weekly');
@@ -349,7 +351,6 @@ test(
           await expect(enabled).toBeDisabled();
           await page.getByLabel('配置名称', { exact: true }).fill('本地每周洞察');
           await page.getByLabel('分阶段模型配置', { exact: true }).selectOption(profileId);
-          await page.getByRole('checkbox', { name: '人工智能', exact: true }).check();
           await enabled.check();
           assert.equal(f.posts.length, 0);
           await page.getByRole('button', { name: '保存配置', exact: true }).click();
@@ -368,7 +369,7 @@ test(
           await expect(enabled).toBeChecked();
           await expect(page.getByRole('button', { name: '立即运行', exact: true })).toBeEnabled();
           page.once('dialog', (dialog) => {
-            assert.match(dialog.message(), /近 30 天.*2–100 条当前公开信号/);
+            assert.match(dialog.message(), /近 7 天.*自动选择一个专题/);
             assert.match(dialog.message(), /须阅读并单独确认后才在本地公开/);
             assert.doesNotMatch(dialog.message(), /联网搜索|获取原文|导入/);
             return dialog.accept();
@@ -1418,7 +1419,7 @@ test(
           await f.close();
         },
       );
-      await t.test('new insight configs offer only eligible tracked topics', async () => {
+      await t.test('new insight configs use weekly automatic topic selection', async () => {
         const f = await setup({
           kind: 'topic_insight',
           legacy: false,
@@ -1435,33 +1436,33 @@ test(
         await expect(f.page.getByRole('checkbox', { name: '人工智能', exact: true })).toHaveCount(
           0,
         );
-        await expect(f.page.getByRole('checkbox', { name: '语言模型', exact: true })).toBeVisible();
+        await expect(f.page.getByRole('checkbox', { name: '语言模型', exact: true })).toHaveCount(
+          0,
+        );
         await expect(
           f.page.getByRole('checkbox', { name: '未满十条的细分方向', exact: true }),
         ).toHaveCount(0);
         await expect(
           f.page.getByRole('checkbox', { name: '没有下级的一级领域', exact: true }),
         ).toHaveCount(0);
-        await expect(f.page.getByText(/累计至少 10 条直接关联的公开信号/)).toBeVisible();
-        await expect(
-          f.page.getByText(/本次分析另要求近 30 天内合计 2–100 条公开信号/),
-        ).toBeVisible();
+        await expect(f.page.getByText(/累计至少 10 条公开信号的最细专题/)).toBeVisible();
+        await expect(f.page.getByText(/每周自动选题/)).toBeVisible();
         await f.page.getByLabel('配置名称', { exact: true }).fill('语言模型观察');
         await f.page.getByLabel('分阶段模型配置', { exact: true }).selectOption(profileId);
-        await expect(f.page.getByRole('button', { name: '保存配置', exact: true })).toBeDisabled();
-        await f.page.getByRole('checkbox', { name: '语言模型', exact: true }).check();
+        await expect(f.page.getByLabel('执行频率', { exact: true })).toBeDisabled();
+        await expect(f.page.getByLabel('执行频率', { exact: true })).toHaveValue('weekly');
         await f.page.getByRole('button', { name: '保存配置', exact: true }).click();
         await expect(f.page.getByText(/配置已保存为 r1/)).toBeVisible();
         assert.deepEqual(
           f.posts.map((body) => body.action),
           ['save'],
         );
-        assert.deepEqual(f.posts[0].request.config.topicIds, ['language-models']);
+        assert.deepEqual(f.posts[0].request.config.topicIds, []);
         assert.equal(f.posts[0].request.config.enabled, false);
         await f.close();
       });
       await t.test(
-        'legacy parent schedules can only be stopped exactly or revised with explicit leaf selection',
+        'legacy schedules can be stopped exactly and revised for automatic weekly selection',
         async () => {
           const f = await setup({
             kind: 'topic_insight',
@@ -1483,14 +1484,7 @@ test(
             f.page.getByRole('button', { name: '立即运行', exact: true }),
           ).toBeDisabled();
           await f.page.getByRole('button', { name: '编辑', exact: true }).click();
-          await expect(f.page.getByText(/专题未达跟踪条件：人工智能/)).toBeVisible();
-          await expect(f.page.getByRole('checkbox', { name: '人工智能', exact: true })).toHaveCount(
-            0,
-          );
-          await f.page.getByLabel('配置名称', { exact: true }).fill('不能随停用保存的改名');
-          await expect(
-            f.page.getByRole('button', { name: '保存配置', exact: true }),
-          ).toBeDisabled();
+          await expect(f.page.getByText('每周自动选题', { exact: true })).toBeVisible();
           await f.page.getByRole('button', { name: '停用定时', exact: true }).click();
           await expect(f.page.getByText(/定时已停用，原专题范围和历史报告保留/)).toBeVisible();
           assert.deepEqual(f.posts[0].request.config, { ...originalConfig, enabled: false });
@@ -1498,20 +1492,9 @@ test(
           await expect(f.page.getByRole('button', { name: '停用定时', exact: true })).toHaveCount(
             0,
           );
-          await expect(
-            f.page.getByRole('button', { name: '保存配置', exact: true }),
-          ).toBeDisabled();
-          await f.page.getByRole('button', { name: '清除旧范围并重新选择', exact: true }).click();
-          await expect(
-            f.page.getByRole('checkbox', { name: '允许定时执行（可能产生费用）' }),
-          ).not.toBeChecked();
-          await expect(
-            f.page.getByRole('button', { name: '保存配置', exact: true }),
-          ).toBeDisabled();
-          await f.page.getByRole('checkbox', { name: '语言模型', exact: true }).check();
           await f.page.getByRole('button', { name: '保存配置', exact: true }).click();
           await expect(f.page.getByText(/配置已保存为 r3/)).toBeVisible();
-          assert.deepEqual(f.posts[1].request.config.topicIds, ['language-models']);
+          assert.deepEqual(f.posts[1].request.config.topicIds, []);
           assert.equal(f.posts[1].request.expectedRevision, 2);
           assert.equal(f.posts[1].request.config.enabled, false);
           assert.deepEqual(

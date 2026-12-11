@@ -53,6 +53,7 @@ async function compile() {
       export async function assertInsightPublicationReader(){}
       export function automationStorageConfiguration(){} export function automationDatabaseConfiguration(){} export async function freezeAutomationInputs(){}`,
     './insight-topics': `import {AutomationError} from ${JSON.stringify(contract)};
+      export async function readTrackedInsightTopics(){const f=globalThis.${key};f.topicReads++;if(f.catalogUnavailable)throw new AutomationError('database_unavailable');return [{id:'topic-leaf'}]}
       export async function assertTrackedInsightTopics(ids,signals){const f=globalThis.${key};f.topicReads++;f.scopeSignals=signals;
         if(f.catalogUnavailable)throw new AutomationError('database_unavailable');
         if(!ids.length||ids.some(id=>f.denied.has(id)))throw new AutomationError('insight_topic_not_leaf');
@@ -170,6 +171,9 @@ test('new saves require leaf topics while exact owner/revision-bound schedule sh
       assert.equal(f.writes.length + f.profiles, 0);
       await mod.saveAutomation(owner, request(config({ enabled })));
       assert.equal(f.writes.length, 1);
+      assert.deepEqual(f.writes[0].request.config.topicIds, []);
+      await mod.saveAutomation(owner, request(config({ enabled, topicIds: [] })));
+      assert.equal(f.writes[1].request.config.frequency, 'weekly');
     }
   let f = fixture();
   const old = config({ enabled: true, topicIds: ['topic-parent'] });

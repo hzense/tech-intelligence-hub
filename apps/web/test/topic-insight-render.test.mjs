@@ -227,6 +227,29 @@ test('published report card and standalone report render one unified catalog wit
   }
 });
 
+test('weekly report shows a single topic and evidence-free UTC dates on the chart', async () => {
+  const snapshot = globalThis.structuredClone(state);
+  const report = snapshot.rows[0].result;
+  report.topicIds = ['topic-ai'];
+  report.selectionReason = '两次独立试点提供了本周可比较的部署证据。';
+  report.windowStart = '2026-09-20T12:00:00Z';
+  report.windowEnd = '2026-09-27T12:00:00Z';
+  globalThis.__topicRenderTest = snapshot;
+  try {
+    const { InsightEdition } = await loadPages();
+    const html = renderToStaticMarkup(
+      await InsightEdition({ params: Promise.resolve({ id: 'topic-ai', edition: reportId }) }),
+    );
+    assert.match(html, /本专题的证据覆盖/);
+    assert.match(html, /本周选题理由/);
+    assert.ok(html.includes(report.selectionReason));
+    assert.match(html, /包含零条的日期/);
+    assert.match(html, /<strong>0<\/strong><time dateTime="2026-09-24"/i);
+  } finally {
+    delete globalThis.__topicRenderTest;
+  }
+});
+
 test('tracking topics require non-root leaves and ten distinct public signals, then fold beyond six', async () => {
   const signalOnlyTopics = Array.from({ length: 8 }, (_, index) => ({
     frontMatter: {
@@ -482,7 +505,7 @@ test('a structured finding links facts to signals, implications and conditions; 
     assert.match(finding, /href="\/signals\/signal-two"/);
     assert.ok(html.indexOf('核心结论') < html.indexOf('报告摘要'));
     const coverage = html.match(/<figure[^>]*>[\s\S]*?各专题的证据覆盖[\s\S]*?<\/figure>/)?.[0];
-    assert.match(coverage, /本次分析样本共 3 条/);
+    assert.match(coverage, /本次分析共纳入 3 条信号/);
     const rows = [...coverage.matchAll(/<details[^>]*>([\s\S]*?)<\/details>/g)].map(
       (match) => match[1],
     );

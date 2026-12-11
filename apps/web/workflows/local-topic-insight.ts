@@ -16,6 +16,7 @@ const preflightFailures = new Set([
   'revision_conflict',
   'profile_not_ready',
   'insight_insufficient_evidence',
+  'insight_evidence_unavailable',
   'insight_topic_not_leaf',
   'insight_topic_not_tracked',
   'insight_input_too_large',
@@ -50,7 +51,8 @@ export async function runLocalTopicInsightStep(owner: string, id: string, token:
   await store.beginTopicInsightExecution({ pool: automationPool, owner, id, token });
   let completion: Awaited<ReturnType<typeof executeTopicInsight>> | undefined;
   try {
-    await assertTrackedInsightTopics(run.snapshot.topicIds);
+    if (run.snapshot.topicIds?.length !== 0)
+      await assertTrackedInsightTopics(run.snapshot.topicIds);
     completion = await executeTopicInsight(owner, run);
     const saved = await settleTopicInsightRun({
       pool: automationPool,

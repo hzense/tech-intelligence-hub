@@ -19,7 +19,7 @@ import { automaticPublicationAvailable } from '../automatic-publication';
 import { importsConfigured } from './import-service';
 import { generationConfigured, generationSummaries } from './signal-generation';
 import { currentInsight } from '../topic-insight-core';
-import { assertTrackedInsightTopics } from './insight-topics';
+import { assertTrackedInsightTopics, readTrackedInsightTopics } from './insight-topics';
 import { readTaskPublicSignals } from './task-public-signals';
 import { getTopicEntries } from '../content-runtime';
 import { assertDiscoveryConnection } from '../source-discovery-provider';
@@ -179,7 +179,11 @@ export async function saveAutomation(owner: string, request: store.SaveAutomatio
           request: { ...request, config },
         });
     }
-    await assertTrackedInsightTopics(config.topicIds);
+    if (config.topicIds.length) await assertTrackedInsightTopics(config.topicIds);
+    else if (!(await readTrackedInsightTopics()).length)
+      throw new store.AutomationError('insight_topic_not_tracked');
+    config.frequency = 'weekly';
+    config.topicIds = [];
   }
   // Both local task kinds require explicit scheduler opt-in; saving does not run them.
   if (
@@ -247,7 +251,7 @@ async function validateAutomationProfile(config: AutomationConfig) {
         throw new store.AutomationError('discovery_topic_invalid');
     }
   } else {
-    await assertTrackedInsightTopics(config.topicIds);
+    if (config.topicIds.length) await assertTrackedInsightTopics(config.topicIds);
     await aiStageAccess(config.profileId!, config.profileRevision!, 'analyze', false);
   }
 }

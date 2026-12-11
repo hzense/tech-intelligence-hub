@@ -34,8 +34,8 @@ export function InsightTopicCoverage({
   return (
     <figure className={styles.evidenceFigure}>
       <figcaption className={styles.coverageCaption}>
-        <h2>各专题的证据覆盖</h2>
-        <span>按条统计。本次分析样本共 {evidence.length} 条，一条信号可归入多个专题。</span>
+        <h2>{rows.length === 1 ? '本专题的证据覆盖' : '各专题的证据覆盖'}</h2>
+        <span>本次分析共纳入 {evidence.length} 条信号。展开可查看报告实际引用的信号。</span>
       </figcaption>
       <p className={styles.legend}>
         <span>
