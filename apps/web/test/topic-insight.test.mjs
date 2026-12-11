@@ -248,7 +248,7 @@ test('new conclusions bind each excerpt to the cited signal and require a testab
   const legacy = report(['a', 'b']);
   assert.deepEqual(currentInsight({ ...stored, report: legacy }, evidenceSignals)?.report, legacy);
 });
-test('generated conclusions fold only verified repeats of the same excerpt', () => {
+test('preserves distinct verified excerpts from a signal and folds only identical generated citations', () => {
   const [first, second] = conclusion.evidence;
   const validate = (extra, mode = 'generated') =>
     validateInsightReport(
@@ -265,8 +265,27 @@ test('generated conclusions fold only verified repeats of the same excerpt', () 
     field: 'conclusions.evidence.signalId',
     reason: 'duplicate_signal',
   });
-  assert.throws(() => validate({ ...first, fact: '实验室已部署两套样机' }), {
-    field: 'conclusions.evidence.signalId',
+  const otherFact = { ...first, fact: '实验室已部署两套样机' };
+  const generated = validate(otherFact);
+  assert.deepEqual(generated.conclusions[0].evidence, [first, otherFact, second]);
+  const saved = {
+    kind: 'topic_insight',
+    topicIds: ['topic-ai'],
+    selectionReason: '现场试点披露了新的结果。',
+    windowStart: '2026-09-14T00:00:00Z',
+    windowEnd: '2026-09-21T00:00:00Z',
+    generatedAt: '2026-09-21T01:00:00Z',
+    inputs: evidenceSignals.map(insightInput),
+    report: generated,
+  };
+  assert.deepEqual(currentInsight(saved, evidenceSignals)?.report, generated);
+  assert.equal(currentInsight(saved, evidenceSignals.slice(1)), null);
+  const repeatedAfterOtherFact = {
+    ...generated,
+    conclusions: [{ ...conclusion, evidence: [first, otherFact, second, repeated] }],
+  };
+  assert.deepEqual(validateInsightReport(repeatedAfterOtherFact, evidenceSignals), generated);
+  assert.throws(() => validateInsightReport(repeatedAfterOtherFact, evidenceSignals, 'stored'), {
     reason: 'duplicate_signal',
   });
   assert.throws(() => validate({ ...first, fact: '已经实现批量部署。' }), {
@@ -328,6 +347,7 @@ test('only an unambiguous in-topic excerpt can recover an unknown generated conc
 });
 test('a signal may support multiple judgments but never counts as two distinct sources', () => {
   const first = conclusion.evidence[0];
+  const otherFact = { ...first, fact: '仍在试点阶段。' };
   const validate = (sectionIds) =>
     validateInsightResponse(
       {
@@ -336,7 +356,7 @@ test('a signal may support multiple judgments but never counts as two distinct s
         report: {
           ...report(sectionIds),
           conclusions: [
-            { ...conclusion, evidence: [first, first] },
+            { ...conclusion, evidence: [first, otherFact, first] },
             { ...conclusion, claim: '规模化仍取决于后续验收结果。', evidence: [first] },
           ],
         },
@@ -346,7 +366,7 @@ test('a signal may support multiple judgments but never counts as two distinct s
     );
   assert.deepEqual(
     validate(['b']).report.conclusions.map((item) => item.evidence),
-    [[first], [first]],
+    [[first, otherFact], [first]],
   );
   assert.throws(() => validate(['a']), { field: 'sections.signalIds', reason: 'invalid_count' });
 });

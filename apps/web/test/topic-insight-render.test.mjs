@@ -481,6 +481,7 @@ test('a structured finding links facts to signals, implications and conditions; 
       evidence: [
         { signalId: 'signal-two', fact: '仅在实验室测试。' },
         { signalId: 'signal-one', fact: '覆盖线上流量。' },
+        { signalId: 'signal-two', fact: '实验室样本量为十组。' },
       ],
       implication: '采用前需要对照测量。',
       limitation: '目前只有单个地点的数据。',
@@ -502,7 +503,13 @@ test('a structured finding links facts to signals, implications and conditions; 
       '在第二个地点复测并比较。',
     ])
       assert.ok(finding.includes(value));
-    assert.match(finding, /href="\/signals\/signal-two"/);
+    const sources = [...finding.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => match[1]);
+    assert.equal(sources.length, 2);
+    assert.match(sources[0], /仅在实验室测试。/);
+    assert.match(sources[0], /实验室样本量为十组。/);
+    assert.equal(sources[0].match(/href="\/signals\/signal-two"/g)?.length, 1);
+    assert.match(sources[1], /覆盖线上流量。/);
+    assert.match(sources[1], /href="\/signals\/signal-one"/);
     assert.ok(html.indexOf('核心结论') < html.indexOf('报告摘要'));
     const coverage = html.match(/<figure[^>]*>[\s\S]*?各专题的证据覆盖[\s\S]*?<\/figure>/)?.[0];
     assert.match(coverage, /本次分析共纳入 3 条信号/);
