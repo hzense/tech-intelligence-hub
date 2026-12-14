@@ -193,6 +193,14 @@ test(
             json: { error: options.triggerError ?? 'dispatch_unknown' },
           });
         if (body.action === 'publish') {
+          if (options.overlapConfirmation && body.confirm && !body.overlapConfirmation)
+            return route.fulfill({
+              status: 409,
+              json: {
+                error: 'insight_publication_overlap',
+                overlapConfirmation: options.overlapConfirmation,
+              },
+            });
           props.initial.runs.find((row) => row.id === body.id).publication_status = body.confirm
             ? 'published'
             : 'withdrawn';
@@ -425,6 +433,80 @@ test(
           await f.close();
         });
       }
+      await t.test(
+        'overlapping reports stay private until the overlap warning is explicitly accepted',
+        async () => {
+          const overlapConfirmation = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+          const f = await setup({ kind: 'topic_insight', overlapConfirmation });
+          const id = 'topic-overlap';
+          f.props.initial.runs = [
+            {
+              id,
+              snapshot: { name: '重复证据测试', kind: 'topic_insight' },
+              status: 'completed',
+              phase: 'completed',
+              publication_status: 'private',
+              created_at: '2026-10-29T00:00:00Z',
+              charged_microusd: 1000,
+              result: {
+                kind: 'topic_insight',
+                topicIds: ['ai'],
+                report: {
+                  title: '更新后的判断',
+                  summary: '对同样证据的新研判',
+                  sections: [{ heading: '证据', body: '公开证据', signalIds: ['a', 'b'] }],
+                  uncertainties: [],
+                },
+              },
+            },
+          ];
+          await f.page.reload();
+          await f.page.getByRole('button', { name: '阅读私有报告', exact: true }).click();
+          const publish = f.page.getByRole('button', { name: '确认公开', exact: true });
+          const prompts = [];
+          f.page.on('dialog', (dialog) => {
+            prompts.push(dialog.message());
+            return prompts.length === 2 ? dialog.dismiss() : dialog.accept();
+          });
+          await publish.click();
+          await expect(
+            f.page.getByText('已取消公开，报告状态未变。', { exact: true }),
+          ).toBeVisible();
+          assert.match(prompts[1], /80%.*同专题/);
+          assert.equal(f.props.initial.runs[0].publication_status, 'private');
+          assert.equal(f.posts.length, 1);
+          await publish.click();
+          await expect(f.page.getByText('专题洞察已确认公开。', { exact: true })).toBeVisible();
+          assert.equal(prompts[3], prompts[1]);
+          const request = { action: 'publish', id, confirm: true };
+          assert.deepEqual(f.posts, [request, request, { ...request, overlapConfirmation }]);
+          await f.close();
+        },
+      );
+      await t.test('no new evidence and simultaneous runs appear as unpaid skips', async () => {
+        const f = await setup({ kind: 'topic_insight' });
+        f.props.initial.runs = ['insight_no_new_evidence', 'insight_generation_busy'].map(
+          (error_code) => ({
+            id: error_code,
+            snapshot: { name: error_code, kind: 'topic_insight' },
+            status: 'failed',
+            phase: 'failed',
+            error_code,
+            publication_status: 'private',
+            created_at: '2026-10-29T00:00:00Z',
+            charged_microusd: 0,
+            cost_source: 'estimate',
+            result: null,
+          }),
+        );
+        await f.page.reload();
+        await expect(f.page.locator('[data-status="skipped"]')).toHaveCount(2);
+        await expect(f.page.getByText('调用前停止，未计费', { exact: true })).toHaveCount(2);
+        await f.page.getByRole('button', { name: '查看跳过原因' }).first().click();
+        await expect(f.page.getByText(/已跳过.*未调用 AI/)).toBeVisible();
+        assert.equal(f.posts.length, 0);
+        await f.close();
+      });
       await t.test(
         'mock local topic mode can review, publish and withdraw an existing report without AI',
         async () => {
@@ -659,6 +741,7 @@ test(
             ['insight_unexpected_tool_call', '不支持的工具调用'],
             ['insight_sensitive_output', '未通过敏感信息检查'],
             ['insight_provider_timeout', '专题模型响应超时'],
+            ['insight_duplicate_evidence', '结论未引用新增证据'],
           ];
           const f = await setup({ kind: 'topic_insight', legacy: false });
           f.props.initial.runs = diagnostics.map(([error_code], index) => ({
@@ -671,7 +754,10 @@ test(
             created_at: '2026-10-29T00:00:00Z',
             charged_microusd: 1200,
             cost_source: 'provider',
-            result: null,
+            result:
+              error_code === 'insight_duplicate_evidence'
+                ? { providerDiagnostic: { code: error_code, reason: 'no_new_evidence' } }
+                : null,
           }));
           await f.page.reload();
           for (const [index, [, explanation]] of diagnostics.entries()) {
@@ -690,6 +776,9 @@ test(
               f.page.getByRole('region', { name: `专题诊断 ${index + 1}任务详情`, exact: true }),
             ).toContainText(explanation);
           }
+          await expect(
+            f.page.getByText('校验原因：结论未引用新增证据', { exact: true }),
+          ).toBeVisible();
           const truncated = f.page.getByRole('region', { name: '专题诊断 1任务详情', exact: true });
           await expect(truncated).toContainText('未保存完整报告');
           await expect(truncated).toContainText('选择支持更长输出的模型');

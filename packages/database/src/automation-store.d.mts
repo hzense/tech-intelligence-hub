@@ -198,12 +198,24 @@ export function authorizeTopicInsightBudget(input: {
   calculation?: InsightBudgetCalculation;
   limits: Pick<AutomationLimits, 'batch' | 'daily'>;
 }): Promise<AutomationDiscoveryBudget>;
+export interface TopicInsightHistoryEntry {
+  topicIds: string[];
+  inputs: { id: string; digest: string; version: number | null; revision: number | null }[];
+  citedSignalIds: string[];
+  publishedTitle: string | null;
+}
+export function readTopicInsightHistory(input: {
+  pool: unknown;
+  owner: string;
+  topicIds: string[];
+}): Promise<TopicInsightHistoryEntry[]>;
+/** False means a competing execution was active and this attempt settled at zero cost. */
 export function beginTopicInsightExecution(input: {
   pool: unknown;
   owner: string;
   id: string;
   token: string;
-}): Promise<void>;
+}): Promise<void | false>;
 export function readCollectedSourceUrls(input: { pool: unknown; owner: string }): Promise<string[]>;
 export function updateAutomationRun(input: {
   pool: unknown;
@@ -248,4 +260,5 @@ export function publishAutomationInsight(input: {
   owner: string;
   id: string;
   confirm: boolean;
+  overlapConfirmation?: string;
 }): Promise<AutomationRun>;

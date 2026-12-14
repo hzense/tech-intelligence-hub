@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { projectEditorialEntityLinks } from '../lib/editorial-entity-links.ts';
+import { activeInsightHistory, insightCoverage } from '../lib/topic-insight-coverage.ts';
 import {
   insightInput,
   selectInsightSignals,
@@ -8,6 +9,7 @@ import {
   validateInsightResponse,
   validateInsightReport,
   currentInsight,
+  createInsightSnapshot,
   createCurrentInsightValidator,
   InsightReportValidationError,
   insightReportSchema,
@@ -48,6 +50,66 @@ const conclusion = {
   watchFor: '若采购方披露批量订单和验收数量，将上调对商业部署的判断。',
 };
 const newReport = (ids) => ({ ...report(ids), conclusions: [conclusion] });
+test('only current same-scope reports and drafts cover evidence, even outside a shorter window', () => {
+  const third = signal('c', '2026-09-10');
+  const [a, b, c] = [...evidenceSignals, third].map(insightInput);
+  const topic = ['topic-ai'];
+  const draft = {
+    topicIds: topic,
+    inputs: [a, c],
+    citedSignalIds: ['a', 'c'],
+    publishedTitle: null,
+  };
+  const prior = {
+    ...draft,
+    inputs: [b, c],
+    citedSignalIds: ['b', 'c'],
+    publishedTitle: '公开报告',
+  };
+  const snapshot = createInsightSnapshot([...evidenceSignals, third]);
+  const history = activeInsightHistory([draft, prior], snapshot);
+  assert.equal(insightCoverage(history, topic, ['b', 'a']), null);
+  assert.deepEqual(insightCoverage([draft], topic, ['a', 'b']), { newSignalIds: ['b'] });
+  assert.deepEqual(insightCoverage([prior], topic, ['a', 'b']), {
+    newSignalIds: ['a'],
+    latestPublished: { title: '公开报告', citedSignalIds: ['b'] },
+  });
+  assert.deepEqual(insightCoverage(history, ['topic-other'], ['a', 'b']), {});
+  assert.deepEqual(
+    insightCoverage([{ ...draft, topicIds: ['topic-ai', 'topic-other'] }], topic, ['a', 'b']),
+    {},
+  );
+  assert.deepEqual(activeInsightHistory(history, createInsightSnapshot(evidenceSignals)), []);
+  for (const stale of [
+    null,
+    b,
+    { ...c, version: 2 },
+    { ...c, revision: 2 },
+    { ...c, digest: 'changed' },
+  ]) {
+    assert.deepEqual(activeInsightHistory([{ ...prior, inputs: [b, stale] }], snapshot), []);
+  }
+});
+test('follow-ups must cite fresh evidence in conclusions, not just list it in a section', () => {
+  const fresh = signal('c', '2026-09-21', { summary: '已经完成验收。' });
+  const signals = [...evidenceSignals, fresh];
+  const candidates = [{ id: 'topic-ai', signalIds: ['a', 'b', 'c'], newSignalIds: ['c'] }];
+  const value = {
+    topicId: 'topic-ai',
+    selectionReason: '现场新增验收结果。',
+    report: newReport(['a', 'b', 'c']),
+  };
+  const expected = { message: 'insight_duplicate_evidence', reason: 'no_new_evidence' };
+  assert.throws(() => validateInsightResponse(value, signals, candidates), expected);
+  assert.throws(() => validateInsightResponse(value.report, signals, undefined, ['c']), expected);
+  const updated = globalThis.structuredClone(value);
+  updated.report.conclusions[0].evidence.push({ signalId: 'c', fact: fresh.summary });
+  assert.deepEqual(validateInsightResponse(updated, signals, candidates).report, updated.report);
+  assert.deepEqual(
+    validateInsightResponse(updated.report, signals, undefined, ['c']).report,
+    updated.report,
+  );
+});
 test('only current published signals in the 30-day event window become analysis inputs', () => {
   const result = selectInsightSignals(
     [

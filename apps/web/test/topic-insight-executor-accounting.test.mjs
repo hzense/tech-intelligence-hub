@@ -7,6 +7,8 @@ import { fileURLToPath, URL } from 'node:url';
 import { build } from 'esbuild';
 import { generationCost } from '../lib/signal-generation-core.ts';
 import {
+  createInsightSnapshot,
+  insightInput,
   insightResponseSchema,
   selectInsightSignals,
   prepareInsightCandidates,
@@ -31,7 +33,7 @@ async function compile({ realTopics = false } = {}) {
     '../admin-ai-core':
       'export const readAiBackendConfiguration=()=>({allowedHosts:["example.com"]});',
     './task-public-signals': `export async function readTaskPublicSignals(){const f=globalThis.${key};f.signalReads++;return f.signals}`,
-    '../topic-insight-core': `export const prepareInsightCandidates=(...args)=>globalThis.${key}.prepareInsightCandidates(...args);export const insightResponseSchema=(...args)=>globalThis.${key}.insightResponseSchema(...args);export const insightInput=s=>({id:s.id});
+    '../topic-insight-core': `export const prepareInsightCandidates=(...args)=>globalThis.${key}.prepareInsightCandidates(...args);export const insightResponseSchema=(...args)=>globalThis.${key}.insightResponseSchema(...args);export const createInsightSnapshot=(...args)=>globalThis.${key}.createInsightSnapshot(...args);
       export function selectInsightSignals(signals,ids,end){const f=globalThis.${key};f.selectionSignals=signals;return f.useRealSelection?f.selectInsightSignals(signals,ids,end):{signals:f.signals,windowStart:'2026-10-01',windowEnd:'2026-10-29'};}`,
     '../topic-insight-provider': `export {TopicInsightProviderError} from ${JSON.stringify(provider)};
       export const insightSystemPrompt=()=> 'synthetic rules';
@@ -40,7 +42,13 @@ async function compile({ realTopics = false } = {}) {
       'export const estimateGenerationTokens=()=>100;',
     '../signal-generation-core': `export const generationCost=(...args)=>globalThis.${key}.generationCost(...args);`,
     './automation-limits': 'export const automationLimits=()=>({batch:1000000,daily:2000000});',
-    '../../../../packages/database/src/automation-store.mjs': `export async function authorizeTopicInsightBudget({estimateMicrousd,calculation}) {
+    '../../../../packages/database/src/automation-store.mjs': `
+    export async function readTopicInsightHistory({owner,topicIds}){
+      const f=globalThis.${key};f.historyQuery={owner,topicIds};
+      if(f.historyUnavailable) throw Error('unavailable');
+      return f.history??[];
+    }
+    export async function authorizeTopicInsightBudget({estimateMicrousd,calculation}) {
       const f=globalThis.${key};
       f.budgetReceipt={estimateMicrousd,calculation};
       if (f.denyBudget) {
@@ -115,6 +123,7 @@ function fixture(generated) {
     calls: 0,
     accesses: 0,
     signalReads: 0,
+    createInsightSnapshot,
     selectInsightSignals,
     prepareInsightCandidates,
     insightResponseSchema,
@@ -319,6 +328,108 @@ test('topic accounting keeps provider receipts and reserves every ambiguous post
   assert.deepEqual(overflow.run.result.report, overflow.generated.report);
 });
 
+test('topic selection excludes covered evidence across profiles before access, freezing or budget', async (t) => {
+  const previous = process.env.HZENSE_AUTOMATION_ENABLED;
+  process.env.HZENSE_AUTOMATION_ENABLED = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.HZENSE_AUTOMATION_ENABLED;
+    else process.env.HZENSE_AUTOMATION_ENABLED = previous;
+    delete globalThis[key];
+  });
+  const mod = await compile();
+  const prepare = () => {
+    const f = fixture({ selection: { topicId: 'topic-security', reason: '新依据' } });
+    f.run.snapshot.topicIds = f.run.config_snapshot.topicIds = [];
+    f.signals = ['a', 'b', 'c', 'd'].map((id) => ({
+      id,
+      topics: id === 'a' ? ['topic-ai', 'topic-security'] : ['topic-ai'],
+      public_version: 1,
+      occurred_at: id === 'a' ? '2026-10-28T00:00:00Z' : '2026-10-29T00:00:00Z',
+    }));
+    f.history = [
+      {
+        topicIds: ['topic-ai'],
+        inputs: f.signals.map(insightInput).reverse(),
+        citedSignalIds: ['a', 'b', 'c', 'd'],
+        publishedTitle: '已有四条证据的洞察',
+      },
+    ];
+    return f;
+  };
+  for (const days of [1, 7, 30]) {
+    const f = prepare();
+    f.run.config_snapshot.profileId = 'different-' + days;
+    f.run.config_snapshot.insightWindowDays = days;
+    if (days === 30) f.history[0].publishedTitle = null;
+    assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'failed');
+    assert.deepEqual(f.historyQuery, { owner, topicIds: ['topic-ai'] });
+    assert.equal(f.update.errorCode, 'insight_no_new_evidence');
+    assert.equal(f.calls + f.accesses, 0);
+    assert.equal(f.run.charged_microusd, 0);
+    assert.equal(f.run.frozen_inputs, undefined);
+    assert.equal(f.budgetReceipt, undefined);
+  }
+  const unavailable = prepare();
+  unavailable.historyUnavailable = true;
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'failed');
+  assert.equal(unavailable.update.errorCode, 'insight_evidence_unavailable');
+  assert.equal(unavailable.calls + unavailable.accesses, 0);
+
+  const legacy = prepare();
+  legacy.run.config_snapshot.topicIds = ['topic-ai'];
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'failed');
+  assert.equal(legacy.update.errorCode, 'insight_no_new_evidence');
+  assert.equal(legacy.calls, 0);
+
+  const replacement = prepare();
+  replacement.generated.selection.topicId = 'topic-ai';
+  replacement.signals.shift();
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
+  assert.equal(
+    replacement.providerInput.prompt.includes(replacement.history[0].publishedTitle),
+    false,
+  );
+
+  const alternate = prepare();
+  alternate.signals.push({ ...alternate.signals[0], id: 'e', topics: ['topic-security'] });
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
+  assert.equal(alternate.calls, 1);
+  const payload = JSON.parse(alternate.providerInput.prompt);
+  assert.deepEqual(
+    payload.candidates.map((c) => c.id),
+    ['topic-security'],
+  );
+  assert.deepEqual(
+    payload.untrusted_signals.map((s) => s.id),
+    ['a', 'e'],
+  );
+  assert.ok(payload.untrusted_signals.every((s) => s.topics.join() === 'topic-security'));
+  assert.deepEqual(
+    alternate.providerInput.inputSignals.map((s) => s.id),
+    ['a', 'e'],
+  );
+  assert.deepEqual(
+    alternate.run.frozen_inputs.inputs.map((s) => s.topicId),
+    ['topic-security'],
+  );
+  assert.deepEqual(
+    alternate.run.result.inputs.map((s) => s.id),
+    ['a', 'e'],
+  );
+
+  const followUp = prepare();
+  followUp.generated.selection.topicId = 'topic-ai';
+  followUp.signals.push({ ...followUp.signals[1], id: 'e' });
+  assert.equal(await mod.runLocalTopicInsightStep(owner, id, token), 'completed');
+  assert.equal(followUp.calls, 1);
+  const [candidate] = JSON.parse(followUp.providerInput.prompt).candidates;
+  assert.deepEqual(candidate.newSignalIds, ['e']);
+  assert.deepEqual(candidate.latestPublished, {
+    title: followUp.history[0].publishedTitle,
+    citedSignalIds: ['a', 'b', 'c', 'd'],
+  });
+});
+
 test('executor forwards only a matching non-router capacity and rejects malformed declarations before AI', async (t) => {
   const previousEnabled = process.env.HZENSE_AUTOMATION_ENABLED;
   const previousCapacities = process.env.HZENSE_INSIGHT_MODEL_CAPACITIES;
@@ -421,6 +532,7 @@ test('one budgeted model request selects a topic and retains distinct excerpts f
       ]);
       assert.deepEqual(sections.items.properties.signalIds.items.enum, ['a', 'b', 'c']);
       assert.match(request.messages[0].content, /你负责本期选题/);
+      assert.match(request.messages[0].content, /newSignalIds/);
       assert.match(request.messages[0].content, /从该专题的 signalIds 中复制/);
       assert.match(conclusions.items.properties.evidence.description, /1至8段原文摘录/);
       assert.match(request.messages[0].content, /每项沿用同一 signalId/);
@@ -438,7 +550,7 @@ test('one budgeted model request selects a topic and retains distinct excerpts f
       });
     },
   });
-  const result = await invoke({
+  const input = {
     connection: {
       id: 'connection',
       revision: 1,
@@ -458,7 +570,7 @@ test('one budgeted model request selects a topic and retains distinct excerpts f
     prompt: '测试',
     candidates: [
       { id: 'topic-many', signalCount: 20, signalIds: ['b', 'c'] },
-      { id: 'topic-selected', signalCount: 2, signalIds: ['a', 'b'] },
+      { id: 'topic-selected', signalCount: 2, signalIds: ['a', 'b'], newSignalIds: ['a'] },
     ],
     inputSignals: ['a', 'b', 'c', 'outside-candidates'].map((id) => ({
       id,
@@ -468,12 +580,26 @@ test('one budgeted model request selects a topic and retains distinct excerpts f
     authorizeBudget: async () => {
       admissions++;
     },
-  });
+  };
+  const result = await invoke(input);
   assert.equal(posts, 1);
   assert.equal(admissions, 1);
   assert.equal(result.providerCostMicrousd, 1100);
   assert.deepEqual(result.selection, { topicId: 'topic-selected', reason: selectionReason });
   assert.deepEqual(result.report, report);
+  // The provider billed for this independent attempt. No retry or release of the receipt.
+  posts = admissions = 0;
+  input.candidates[1].newSignalIds = ['b'];
+  await assert.rejects(
+    invoke(input),
+    (error) =>
+      error.diagnostic?.code === 'insight_duplicate_evidence' &&
+      error.diagnostic.reason === 'no_new_evidence' &&
+      error.providerCostMicrousd === 1100 &&
+      error.requestSent === true,
+  );
+  assert.equal(posts, 1);
+  assert.equal(admissions, 1);
 });
 
 test('report requests leave completion length to the provider with existing analyze profiles', async () => {

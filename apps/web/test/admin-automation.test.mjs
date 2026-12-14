@@ -94,6 +94,9 @@ test('leaf and per-topic evidence refusal codes are exposed without raw errors',
     'insight_topic_not_leaf',
     'insight_topic_not_tracked',
     'insight_insufficient_evidence',
+    'insight_no_new_evidence',
+    'insight_generation_busy',
+    'insight_duplicate_evidence',
   ]) {
     for (const action of ['save', 'trigger', 'publish']) {
       const handler = createAutomationHandler({
@@ -109,6 +112,42 @@ test('leaf and per-topic evidence refusal codes are exposed without raw errors',
       assert.deepEqual(await response.json(), { error: code });
     }
   }
+});
+test('publication overlap requires an explicit confirmation for the reported conflict', async () => {
+  const overlapConfirmation = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const calls = [];
+  const handler = createAutomationHandler({
+    ...deps(),
+    publish: async (owner, id, confirm, key) => {
+      calls.push({ owner, id, confirm, key });
+      if (key !== overlapConfirmation)
+        throw Object.assign(new AutomationError('insight_publication_overlap'), {
+          overlapConfirmation,
+          otherReports: ['must stay private'],
+        });
+      return { id, publication_status: 'published' };
+    },
+  });
+  const body = { action: 'publish', id: 'run', confirm: true };
+  const conflict = await handler(request('POST', body));
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), {
+    error: 'insight_publication_overlap',
+    overlapConfirmation,
+  });
+  for (const invalid of [
+    { ...body, overlapConfirmation: true },
+    { ...body, overlapConfirmation: 'any' },
+    { ...body, overlapConfirmation, confirm: false },
+    { ...body, overlapConfirmation, owner: 'other' },
+  ])
+    assert.equal((await handler(request('POST', invalid))).status, 400);
+  const response = await handler(request('POST', { ...body, overlapConfirmation }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls, [
+    { owner: 'operator', id: 'run', confirm: true, key: undefined },
+    { owner: 'operator', id: 'run', confirm: true, key: overlapConfirmation },
+  ]);
 });
 test('an unavailable public insight reader is exposed as a safe service error', async () => {
   const handler = createAutomationHandler({

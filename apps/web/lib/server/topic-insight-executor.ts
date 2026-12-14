@@ -4,17 +4,21 @@ import { assertTrackedInsightTopics, readTrackedInsightTopics } from './insight-
 import { readAiBackendConfiguration } from '../admin-ai-core';
 import { readTaskPublicSignals } from './task-public-signals';
 import {
-  insightInput,
+  createInsightSnapshot,
   insightResponseSchema,
   selectInsightSignals,
   prepareInsightCandidates,
   type TopicInsightResult,
 } from '../topic-insight-core';
 import { insightSystemPrompt, invokeTopicInsight } from '../topic-insight-provider';
+import { activeInsightHistory, insightCoverage } from '../topic-insight-coverage';
 import { estimateGenerationTokens } from '../../../../packages/ingestion/src/signal-generation-contract.mjs';
 import { generationCost } from '../signal-generation-core';
 import { readInsightModelCapacity } from '../topic-insight-capacity';
-import { authorizeTopicInsightBudget } from '../../../../packages/database/src/automation-store.mjs';
+import {
+  authorizeTopicInsightBudget,
+  readTopicInsightHistory,
+} from '../../../../packages/database/src/automation-store.mjs';
 import { automationLimits } from './automation-limits';
 import { automationPool, freezeAutomationInputs } from './automation-store-access';
 
@@ -47,15 +51,38 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     : await readTrackedInsightTopics(signals).catch(() => {
         throw new Error('insight_evidence_unavailable');
       });
-  const selectionInput = legacy
+  const selection = legacy
     ? null
     : prepareInsightCandidates(signals, tracked, end, config.insightWindowDays);
-  const input = selectionInput ?? selectInsightSignals(signals, config.topicIds, end);
+  const input = selection ?? selectInsightSignals(signals, config.topicIds, end);
   if (
     input.signals.length < 2 ||
     config.topicIds.some((id) => !input.signals.some((s) => s.topics.includes(id)))
   )
     throw new Error('insight_insufficient_evidence');
+  const previous = await readTopicInsightHistory({
+    pool: automationPool,
+    owner,
+    topicIds: selection?.candidates.map((topic) => topic.id) ?? config.topicIds,
+  }).catch(() => {
+    throw new Error('insight_evidence_unavailable');
+  });
+  const snapshot = createInsightSnapshot(signals);
+  const history = activeInsightHistory(previous, snapshot);
+  const candidates = selection?.candidates.flatMap((topic) => {
+    const coverage = insightCoverage(history, [topic.id], topic.signalIds);
+    return coverage ? [{ ...topic, ...coverage }] : [];
+  });
+  const scoped = legacy
+    ? insightCoverage(
+        history,
+        config.topicIds,
+        input.signals.map((s) => s.id),
+      )
+    : undefined;
+  if (candidates?.length === 0 || scoped === null) throw new Error('insight_no_new_evidence');
+  const retained = candidates && new Set(candidates.flatMap((topic) => topic.signalIds));
+  const evidence = input.signals.filter((s) => !retained || retained.has(s.id));
   const access = await aiStageAccess(config.profileId, config.profileRevision, 'analyze', true);
   const stage = access.profile.stages.analyze;
   const declaredMaxOutputTokens =
@@ -68,15 +95,15 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
           stage.model_id,
         )
       : undefined;
-  const topicSignals = selectionInput?.candidates.map((topic) => ({
+  const topicSignals = candidates?.map((topic) => ({
     id: topic.id,
     signalIds: new Set(topic.signalIds),
   }));
   const prompt = JSON.stringify({
     windowStart: input.windowStart,
     windowEnd: input.windowEnd,
-    ...(selectionInput ? { candidates: selectionInput.candidates } : { topicIds: config.topicIds }),
-    untrusted_signals: input.signals.map((s) => ({
+    ...(candidates ? { candidates } : { topicIds: config.topicIds, ...scoped }),
+    untrusted_signals: evidence.map((s) => ({
       id: s.id,
       title: s.title,
       summary: s.summary,
@@ -91,8 +118,8 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
     })),
   });
   const framing =
-    insightSystemPrompt(stage.prompt, !!selectionInput) +
-    JSON.stringify(insightResponseSchema(input.signals, selectionInput?.candidates));
+    insightSystemPrompt(stage.prompt, !!candidates) +
+    JSON.stringify(insightResponseSchema(evidence, candidates));
   const inputTokens = estimateGenerationTokens(prompt) + estimateGenerationTokens(framing) + 2048;
   // Tokenizers differ by provider. Budget the serialized text by UTF-8 bytes
   // plus message overhead; keep the normal token estimate for context selection.
@@ -103,9 +130,9 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
   if (inputTokens > 100000) throw new Error('insight_input_too_large');
   if (!access.apiKey) throw new Error('connection_unavailable');
   if (!run.lease_token) throw new Error('stale_attempt');
-  const frozenInputs = input.signals.map(insightInput);
+  const frozenInputs = evidence.map(snapshot.fingerprint);
   const byId = new Map(frozenInputs.map((s) => [s.id, s]));
-  const options = selectionInput?.candidates.map((topic) => ({
+  const options = candidates?.map((topic) => ({
     topicId: topic.id,
     inputs: topic.signalIds.map((id) => byId.get(id)!),
   }));
@@ -156,12 +183,13 @@ export async function executeTopicInsight(owner: string, run: InsightRun) {
       reserved = decision.estimatedMicrousd;
     },
     ...(declaredMaxOutputTokens !== undefined ? { declaredMaxOutputTokens } : {}),
-    inputSignals: input.signals,
-    ...(selectionInput && { candidates: selectionInput.candidates }),
+    inputSignals: evidence,
+    ...(candidates && { candidates }),
+    ...(scoped?.newSignalIds && { newSignalIds: scoped.newSignalIds }),
   });
   const choice = generated.selection;
   const chosen = options?.find((item) => item.topicId === choice?.topicId);
-  if (selectionInput && !chosen) throw new Error('invalid_insight');
+  if (candidates && !chosen) throw new Error('invalid_insight');
   const result: TopicInsightResult = {
     kind: 'topic_insight',
     topicIds: chosen ? [chosen.topicId] : config.topicIds,

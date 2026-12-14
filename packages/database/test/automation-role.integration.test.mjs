@@ -16,6 +16,7 @@ import {
   beginSourceDiscovery,
   authorizeTopicInsightBudget,
   beginTopicInsightExecution,
+  readTopicInsightHistory,
   freezeAutomationInputs,
   updateAutomationRun,
   readCollectedSourceUrls,
@@ -210,8 +211,7 @@ suite('automation role isolation and publication boundary', () => {
     return readAutomationRun(attempt);
   }
 
-  async function withTopicFixture(work) {
-    const operator = `topic-${randomUUID()}`;
+  async function withTopicFixture(work, operator = `topic-${randomUUID()}`) {
     const config = await save(operator, {
       kind: 'topic_insight',
       topicIds: ['topic-ai'],
@@ -233,6 +233,40 @@ suite('automation role isolation and publication boundary', () => {
       await owner.query('DELETE FROM public.automation_runs WHERE config_id=$1', [config.id]);
       await owner.query('DELETE FROM public.automation_configs WHERE id=$1', [config.id]);
     }
+  }
+
+  async function completeInsight(attempt, topicId, ids) {
+    const inputs = [...ids, 'unused'].map((id) => ({
+      id,
+      version: 1,
+      revision: null,
+      digest: createHash('sha256').update(id).digest('hex'),
+    }));
+    await beginTopicInsightExecution(attempt);
+    await freezeAutomationInputs({ ...attempt, snapshot: { inputs } });
+    const evidence = [
+      { signalId: ids.at(-1), fact: 'one' },
+      { signalId: ids.at(-1), fact: 'two' },
+    ];
+    const result = {
+      kind: 'topic_insight',
+      topicIds: [topicId],
+      inputs,
+      report: {
+        title: 'Topic report',
+        sections: [{ signalIds: ids.slice(0, -1) }],
+        conclusions: [{ evidence }],
+      },
+    };
+    await updateAutomationRun({
+      ...attempt,
+      phase: 'ready_for_review',
+      status: 'completed',
+      result,
+      costMicrousd: 0,
+      costSource: 'estimate',
+    });
+    return inputs;
   }
 
   function url(role) {
@@ -613,6 +647,135 @@ suite('automation role isolation and publication boundary', () => {
       }
       await beginTopicInsightExecution(attempt);
       expect((await readAutomationRun(attempt)).phase).toBe('preparing_topic');
+    });
+  });
+
+  it('admits only one of two concurrent topic configurations and settles the other without cost', async () => {
+    await withTopicFixture(async (first) => {
+      await withTopicFixture(async (second) => {
+        const other = new pg.Pool({ connectionString: url(roleNames[0]), max: 1 });
+        try {
+          const outcomes = await Promise.all([
+            beginTopicInsightExecution(first),
+            beginTopicInsightExecution({ ...second, pool: other }),
+          ]);
+          expect(outcomes.filter((outcome) => outcome === false)).toHaveLength(1);
+          const [busy, admitted] = outcomes[0] === false ? [first, second] : [second, first];
+          expect(await readAutomationRun(busy)).toMatchObject({
+            status: 'failed',
+            error_code: 'insight_generation_busy',
+            cost_source: 'estimate',
+            reserved_microusd: 0,
+            charged_microusd: 0,
+            lease_token: null,
+            lease_until: null,
+          });
+          await expect(beginTopicInsightExecution(busy)).rejects.toThrow('stale_attempt');
+          expect(await readAutomationRun(admitted)).toMatchObject({
+            status: 'running',
+            phase: 'preparing_topic',
+            lease_token: admitted.token,
+          });
+        } finally {
+          await other.end();
+        }
+      }, first.owner);
+    });
+  });
+
+  it('reads recent topic fingerprints, distinct citations and public titles without disclosing drafts', async () => {
+    await withTopicFixture(async (attempt) => {
+      const topic = `topic-${randomUUID()}`;
+      const history = (operator = attempt.owner, topicIds = [topic]) =>
+        readTopicInsightHistory({ pool, owner: operator, topicIds });
+      const inputs = await completeInsight(attempt, topic, ['a', 'b', 'c']);
+      const entry = {
+        topicIds: [topic],
+        inputs,
+        citedSignalIds: ['a', 'b', 'c'],
+        publishedTitle: null,
+      };
+      expect(await history()).toEqual([entry]);
+      expect(await history('another-owner')).toEqual([]);
+      expect(await history(attempt.owner, ['unrelated'])).toEqual([]);
+      await publishAutomationInsight({ ...attempt, confirm: true });
+      expect(await history('another-owner')).toEqual([
+        { ...entry, publishedTitle: 'Topic report' },
+      ]);
+      await owner.query(
+        "UPDATE public.automation_runs SET finished_at=now()-interval '91 days' WHERE id=$1",
+        [attempt.id],
+      );
+      expect(await history()).toEqual([]);
+      await owner.query('UPDATE public.automation_runs SET finished_at=now() WHERE id=$1', [
+        attempt.id,
+      ]);
+      await publishAutomationInsight({ ...attempt, confirm: false });
+      expect(await history()).toEqual([]);
+    });
+  });
+
+  it('requires a conflict-bound confirmation for 80% same-topic citation overlap across owners', async () => {
+    await withTopicFixture(async (prior) => {
+      const topic = `topic-${randomUUID()}`;
+      await completeInsight(prior, topic, ['a', 'b', 'c', 'd', 'e']);
+      await publishAutomationInsight({ ...prior, confirm: true });
+      await withTopicFixture(async (next) => {
+        await completeInsight(next, topic, ['a', 'b', 'c', 'e', 'f']);
+        const publish = (overlapConfirmation) =>
+          publishAutomationInsight({ ...next, confirm: true, overlapConfirmation });
+        const rejection = await publish().catch((error) => error);
+        expect(rejection).toMatchObject({
+          code: 'insight_publication_overlap',
+          overlapConfirmation: expect.any(String),
+        });
+        await expect(publish(randomUUID())).rejects.toThrow('insight_publication_overlap');
+        expect((await readAutomationRun(next)).publication_status).toBe('private');
+        expect((await publish(rejection.overlapConfirmation)).publication_status).toBe('published');
+        expect((await publish()).publication_status).toBe('published');
+        await publishAutomationInsight({ ...next, confirm: false });
+      });
+      for (const [id, ids] of [
+        [topic, ['a', 'b', 'c', 'f', 'g']],
+        ['other-topic', ['a', 'b', 'c', 'd', 'e']],
+      ]) {
+        await withTopicFixture(async (next) => {
+          await completeInsight(next, id, ids);
+          expect(
+            (await publishAutomationInsight({ ...next, confirm: true })).publication_status,
+          ).toBe('published');
+        });
+      }
+    });
+  });
+
+  it('does not let concurrent publications both bypass the overlap check', async () => {
+    await withTopicFixture(async (first) => {
+      await withTopicFixture(async (second) => {
+        const topic = `topic-${randomUUID()}`;
+        await completeInsight(first, topic, ['a', 'b', 'c']);
+        await completeInsight(second, topic, ['a', 'b', 'c']);
+        const other = new pg.Pool({ connectionString: url(roleNames[0]), max: 1 });
+        try {
+          const outcomes = await Promise.allSettled([
+            publishAutomationInsight({ ...first, confirm: true }),
+            publishAutomationInsight({ ...second, pool: other, confirm: true }),
+          ]);
+          expect(outcomes.map((item) => item.status).sort()).toEqual(['fulfilled', 'rejected']);
+          expect(outcomes.find((item) => item.status === 'rejected').reason.code).toBe(
+            'insight_publication_overlap',
+          );
+          const [published, blocked] =
+            outcomes[0].status === 'fulfilled' ? [first, second] : [second, first];
+          const saved = await readAutomationRun(published);
+          expect(saved.publication_status).toBe('published');
+          expect((await readAutomationRun(blocked)).publication_status).toBe('private');
+          const replay = await publishAutomationInsight({ ...published, confirm: true });
+          expect(replay.published_at).toEqual(saved.published_at);
+        } finally {
+          await other.end();
+        }
+      });
     });
   });
 

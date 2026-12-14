@@ -373,7 +373,12 @@ export async function dispatchDueAutomations() {
     }
   return { dispatched, failed };
 }
-export async function publishAutomationInsight(owner: string, id: string, confirm: boolean) {
+export async function publishAutomationInsight(
+  owner: string,
+  id: string,
+  confirm: boolean,
+  overlapConfirmation?: string,
+) {
   const local = process.env.HZENSE_LOCAL_DEVELOPMENT === '1';
   if (local && !isLocalDevelopment()) throw new store.AutomationError('execution_disabled');
   const pool = local ? automationConfigPool : automationPool;
@@ -396,5 +401,11 @@ export async function publishAutomationInsight(owner: string, id: string, confir
     )
       throw new store.AutomationError('insight_insufficient_evidence');
   }
-  return store.publishAutomationInsight({ pool, owner, id, confirm });
+  return store.publishAutomationInsight({
+    pool,
+    owner,
+    id,
+    confirm,
+    ...(overlapConfirmation !== undefined && { overlapConfirmation }),
+  });
 }

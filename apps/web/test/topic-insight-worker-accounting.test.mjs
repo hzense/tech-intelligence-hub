@@ -11,7 +11,7 @@ async function compile() {
     'node:fs/promises': `export async function readFile(){return JSON.stringify({owner:'owner',id:'run',env:{}})} export async function unlink(){}`,
     '../lib/server/automation-store-access': 'export const automationPool={};',
     '../../../packages/database/src/automation-store.mjs': `
-      export async function beginTopicInsightExecution(){const f=globalThis.${key};if(f.fenceError)throw Error(f.fenceError);}
+      export async function beginTopicInsightExecution(){const f=globalThis.${key};if(f.fenceError)throw Error(f.fenceError);if(f.busy)return false;}
       export async function readAutomationRun(){return {status:'running',snapshot:{kind:'topic_insight'},lease_token:'lease'}}
       export async function updateAutomationRun(args){const f=globalThis.${key};f.updates.push(args);if(args.status==='completed'&&f.commitError)throw Error(f.commitError);}`,
     '../lib/server/topic-insight-executor': `
@@ -75,6 +75,7 @@ test('cloud insight worker charges zero for explicit scope/evidence refusal and 
     'insight_topic_not_leaf',
     'insight_topic_not_tracked',
     'insight_insufficient_evidence',
+    'insight_no_new_evidence',
   ]) {
     const f = await run({ executionError });
     assert.equal(f.executions, 1);
@@ -90,6 +91,7 @@ test('cloud insight worker charges zero for explicit scope/evidence refusal and 
     'insight_topic_not_leaf',
     'insight_topic_not_tracked',
     'insight_insufficient_evidence',
+    'insight_no_new_evidence',
   ]) {
     const f = await run({ commitError });
     assert.equal(f.updates.length, 2);
@@ -104,6 +106,9 @@ test('cloud insight worker charges zero for explicit scope/evidence refusal and 
   const duplicate = await run({ fenceError: 'stale_attempt' });
   assert.equal(duplicate.executions, 0);
   assert.deepEqual(duplicate.updates, []);
+  const busy = await run({ busy: true });
+  assert.equal(busy.executions, 0);
+  assert.deepEqual(busy.updates, []);
   for (const executionError of [
     'stale_attempt',
     'insight_batch_budget_exceeded',
@@ -114,6 +119,24 @@ test('cloud insight worker charges zero for explicit scope/evidence refusal and 
   const unknown = await run({ executionError: 'database_unavailable' });
   assert.equal(unknown.updates[0].status, 'unknown');
   assert.equal(unknown.updates[0].costSource, 'reserve');
+});
+
+test('a report rejected for reusing old citations keeps the provider charge or reserve', async (t) => {
+  t.after(() => delete globalThis[key]);
+  const run = await compile();
+  const diagnostic = { code: 'insight_duplicate_evidence' };
+  for (const receipt of [73, null]) {
+    const f = await run({ providerError: [receipt, true, diagnostic] });
+    assert.equal(f.executions, 1);
+    assert.equal(f.updates.length, 1);
+    const [update] = f.updates;
+    assert.equal(update.status, receipt === null ? 'unknown' : 'failed');
+    assert.equal(update.errorCode, diagnostic.code);
+    assert.equal(update.costSource, receipt === null ? 'reserve' : 'provider');
+    assert.equal(update.costMicrousd, receipt ?? undefined);
+    assert.deepEqual(update.result.providerDiagnostic, diagnostic);
+    assert.equal(update.result.report, undefined);
+  }
 });
 
 test('cloud insight worker preserves truncated-response diagnostics and reconciles only known costs', async (t) => {

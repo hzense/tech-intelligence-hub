@@ -62,6 +62,7 @@ export const insightReportFailureReasons = [
   'unknown_signal',
   'off_topic_signal',
   'duplicate_signal',
+  'no_new_evidence',
   'placeholder',
 ] as const;
 export class InsightReportValidationError extends Error {
@@ -70,7 +71,10 @@ export class InsightReportValidationError extends Error {
   constructor(
     field: (typeof insightReportFields)[number],
     reason: (typeof insightReportFailureReasons)[number],
-    code: 'invalid_insight' | 'invalid_insight_citation' = 'invalid_insight',
+    code:
+      | 'invalid_insight'
+      | 'invalid_insight_citation'
+      | 'insight_duplicate_evidence' = 'invalid_insight',
   ) {
     super(code);
     this.name = 'InsightReportValidationError';
@@ -143,6 +147,7 @@ export interface InsightTopicCandidate {
   title: string;
   signalCount: number;
   signalIds: string[];
+  newSignalIds?: string[];
 }
 
 export function prepareInsightCandidates(
@@ -472,12 +477,31 @@ export function validateInsightReport(
     uncertainties: row.uncertainties.map((v) => text(v, 800, 'uncertainties.item')),
   };
 }
+function requireNewEvidence(report: InsightReport, newSignalIds?: readonly string[]) {
+  if (
+    newSignalIds &&
+    !report.conclusions?.some((conclusion) =>
+      conclusion.evidence.some((item) => newSignalIds.includes(item.signalId)),
+    )
+  )
+    throw new InsightReportValidationError(
+      'conclusions.evidence.signalId',
+      'no_new_evidence',
+      'insight_duplicate_evidence',
+    );
+}
+
 export function validateInsightResponse(
   value: unknown,
   signals: readonly CitableSignal[],
   candidates?: readonly InsightTopicCandidate[],
+  scopedNewSignalIds?: readonly string[],
 ) {
-  if (!candidates) return { report: validateInsightReport(value, signals) };
+  if (!candidates) {
+    const report = validateInsightReport(value, signals);
+    requireNewEvidence(report, scopedNewSignalIds);
+    return { report };
+  }
   const row = object(value);
   if (Object.keys(row).sort().join(',') !== 'report,selectionReason,topicId')
     throw new InsightReportValidationError('report', 'invalid_fields');
@@ -490,24 +514,39 @@ export function validateInsightResponse(
     ...(report.conclusions ?? []).flatMap((c) => c.evidence.map((e) => e.signalId)),
   ]);
   if (cited.size < 2) throw new InsightReportValidationError('sections.signalIds', 'invalid_count');
+  requireNewEvidence(report, topic.newSignalIds);
   return { report, selection: { topicId: topic.id, reason: selectionReason } };
 }
 /** Share only within a single public snapshot, including when several reports cite the same Signal. */
-export function createCurrentInsightValidator(current: readonly SignalEntry[]) {
+export function createInsightSnapshot(current: readonly SignalEntry[]) {
   const signals = new Map(
     current
       .filter((entry) => entry.public_version || isEditorialSignal(entry))
       .map((entry) => [entry.id, entry]),
   );
   const inputs = new Map<string, InsightInput>();
-  return (value: unknown) =>
-    validateCurrentInsight(value, signals, (signal) => {
-      const cached = inputs.get(signal.id);
-      if (cached) return cached;
-      const input = insightInput(signal);
-      inputs.set(signal.id, input);
-      return input;
-    });
+  function fingerprint(signal: SignalEntry) {
+    const cached = inputs.get(signal.id);
+    if (cached) return cached;
+    const input = insightInput(signal);
+    inputs.set(signal.id, input);
+    return input;
+  }
+  function match(input: Partial<Record<keyof InsightInput, unknown>>) {
+    const signal = typeof input?.id === 'string' ? signals.get(input.id) : undefined;
+    if (!signal) return null;
+    const now = fingerprint(signal);
+    return now.digest === input.digest &&
+      now.version === input.version &&
+      now.revision === input.revision
+      ? { signal, input: now }
+      : null;
+  }
+  return { fingerprint, match };
+}
+export function createCurrentInsightValidator(current: readonly SignalEntry[]) {
+  const snapshot = createInsightSnapshot(current);
+  return (value: unknown) => validateCurrentInsight(value, snapshot);
 }
 
 export function currentInsight(
@@ -520,8 +559,7 @@ export function currentInsight(
 /** Validate before rendering; stale/withdrawn dependencies never expose a stored report. */
 function validateCurrentInsight(
   value: unknown,
-  signals: ReadonlyMap<string, SignalEntry>,
-  fingerprint: (signal: SignalEntry) => InsightInput,
+  snapshot: ReturnType<typeof createInsightSnapshot>,
 ): TopicInsightResult | null {
   try {
     const row = object(value);
@@ -538,18 +576,10 @@ function validateCurrentInsight(
       return null;
     const citedSignals: SignalEntry[] = [];
     const inputs = row.inputs.map((value) => {
-      const input = object(value);
-      const signal = typeof input.id === 'string' ? signals.get(input.id) : undefined;
-      if (!signal) throw new Error('stale_insight');
-      const now = fingerprint(signal);
-      if (
-        now.digest !== input.digest ||
-        now.version !== input.version ||
-        now.revision !== input.revision
-      )
-        throw new Error('stale_insight');
-      citedSignals.push(signal);
-      return now;
+      const current = snapshot.match(object(value));
+      if (!current) throw new Error('stale_insight');
+      citedSignals.push(current.signal);
+      return current.input;
     });
     if (new Set(inputs.map((i) => i.id)).size !== inputs.length) return null;
     const dates = ['windowStart', 'windowEnd', 'generatedAt'].map((key) => text(row[key], 40));

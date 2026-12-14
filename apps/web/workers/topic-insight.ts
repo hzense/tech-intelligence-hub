@@ -16,7 +16,13 @@ async function main() {
   const run = await readAutomationRun({ pool: automationPool, owner, id });
   if (run.status !== 'running' || run.snapshot.kind !== 'topic_insight' || !run.lease_token) return;
   try {
-    await beginTopicInsightExecution({ pool: automationPool, owner, id, token: run.lease_token });
+    const admitted = await beginTopicInsightExecution({
+      pool: automationPool,
+      owner,
+      id,
+      token: run.lease_token,
+    });
+    if (admitted === false) return;
   } catch (error) {
     if (error instanceof Error && error.message === 'stale_attempt') return;
     throw error;
@@ -54,6 +60,7 @@ async function main() {
         'insight_topic_not_leaf',
         'insight_topic_not_tracked',
         'insight_insufficient_evidence',
+        'insight_no_new_evidence',
         'insight_evidence_unavailable',
         'insight_input_too_large',
         'budget_exceeded',

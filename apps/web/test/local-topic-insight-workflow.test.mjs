@@ -58,6 +58,10 @@ async function compile() {
       export async function beginTopicInsightExecution({owner,id,token}){
         const f=globalThis.${key},r=f.run;f.fences++;
         if(r.id!==id||r.owner_id!==owner||r.lease_token!==token||r.phase!=='preparing'||r.status!=='running')throw Error('stale_attempt');
+        if(f.busy){
+          Object.assign(r,{phase:'failed',status:'failed',error_code:'insight_generation_busy',charged_microusd:0,lease_token:null});
+          return false;
+        }
         r.phase='preparing_topic';
       }
       export async function updateAutomationRun(args){
@@ -201,6 +205,15 @@ test('local topic workflow has one fenced paid step, preserves receipts and neve
   assert.equal(f.executions, 1);
 
   f = fixture();
+  f.busy = true;
+  assert.equal(await mod.automationWorkflow(owner, id), 'failed');
+  assert.equal(f.fences, 1);
+  assert.equal(f.executions, 0);
+  assert.deepEqual(f.updates, []);
+  assert.equal(f.run.error_code, 'insight_generation_busy');
+  assert.equal(f.run.charged_microusd, 0);
+
+  f = fixture();
   f.rejectTopics = true;
   await assert.rejects(mod.automationWorkflow(owner, id), /insight_topic_not_leaf/);
   assert.equal(f.claims + f.executions + f.fences + f.sandboxes, 0);
@@ -276,11 +289,24 @@ test('local topic workflow has one fenced paid step, preserves receipts and neve
   }
   for (const [error, status, cost, source] of [
     [Error('insight_insufficient_evidence'), 'failed', 0, 'estimate'],
+    [Error('insight_no_new_evidence'), 'failed', 0, 'estimate'],
     [Error('not_found'), 'failed', 0, 'estimate'],
     [Error('revision_conflict'), 'failed', 0, 'estimate'],
     [Error('ai_not_configured'), 'failed', 0, 'estimate'],
     [Error('invalid_configuration'), 'failed', 0, 'estimate'],
     [new mod.TopicInsightProviderError(19, true), 'failed', 19, 'provider'],
+    [
+      new mod.TopicInsightProviderError(19, true, { code: 'insight_duplicate_evidence' }),
+      'failed',
+      19,
+      'provider',
+    ],
+    [
+      new mod.TopicInsightProviderError(null, true, { code: 'insight_duplicate_evidence' }),
+      'unknown',
+      10000,
+      'reserve',
+    ],
     [new mod.TopicInsightProviderError(50_000_001, true), 'unknown', 10000, 'reserve'],
     [new mod.TopicInsightProviderError(null, true), 'unknown', 10000, 'reserve'],
     [new mod.TopicInsightProviderError(null, false), 'failed', 0, 'estimate'],
@@ -292,6 +318,8 @@ test('local topic workflow has one fenced paid step, preserves receipts and neve
     assert.equal(f.executions, 1);
     assert.equal(f.run.charged_microusd, cost);
     assert.equal(f.run.cost_source, source);
+    if (error.message === 'insight_no_new_evidence')
+      assert.equal(f.updates.at(-1).errorCode, 'insight_no_new_evidence');
     if (error instanceof mod.TopicInsightProviderError)
       assert.deepEqual(f.run.result.providerDiagnostic, error.diagnostic);
     if (source === 'provider') assert.equal(f.run.result.providerCostMicrousd, cost);
@@ -388,6 +416,15 @@ test('provider validation and SDK failures retain known charges without raw erro
         reason: 'invalid_citation',
       },
     ],
+    [
+      { followUp: true },
+      {
+        code: 'insight_duplicate_evidence',
+        finishReason: 'stop',
+        field: 'conclusions.evidence.signalId',
+        reason: 'no_new_evidence',
+      },
+    ],
     [{ sdkFailure: true, providerCost: null }, { code: 'insight_provider_failed' }],
     [{ finishReason: 'length' }, { code: 'insight_output_truncated', finishReason: 'length' }],
     [
@@ -422,7 +459,17 @@ test('provider validation and SDK failures retain known charges without raw erro
   ]) {
     const f = fixture();
     Object.assign(f, patch);
-    await assert.rejects(mod.createInsightInvoker()(input), (error) => {
+    const request = f.followUp
+      ? {
+          ...input,
+          inputSignals: [
+            ...input.inputSignals,
+            { id: 'new', title: 'Update', summary: 'Full rollout.' },
+          ],
+          newSignalIds: ['new'],
+        }
+      : input;
+    await assert.rejects(mod.createInsightInvoker()(request), (error) => {
       assert.ok(error instanceof mod.TopicInsightProviderError);
       assert.equal(error.providerCostMicrousd, f.providerCost);
       assert.equal(error.requestSent, true);
