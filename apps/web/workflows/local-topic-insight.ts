@@ -16,6 +16,7 @@ const preflightFailures = new Set([
   'revision_conflict',
   'profile_not_ready',
   'insight_insufficient_evidence',
+  'insight_no_new_evidence',
   'insight_evidence_unavailable',
   'insight_topic_not_leaf',
   'insight_topic_not_tracked',
@@ -48,7 +49,13 @@ export async function runLocalTopicInsightStep(owner: string, id: string, token:
 
   // Only one invocation can cross this fence. A replay after a lost step
   // acknowledgement never calls AI or overwrites another worker's outcome.
-  await store.beginTopicInsightExecution({ pool: automationPool, owner, id, token });
+  const admitted = await store.beginTopicInsightExecution({
+    pool: automationPool,
+    owner,
+    id,
+    token,
+  });
+  if (admitted === false) return 'failed';
   let completion: Awaited<ReturnType<typeof executeTopicInsight>> | undefined;
   try {
     if (run.snapshot.topicIds?.length !== 0)

@@ -127,6 +127,12 @@ const errors: Record<string, string> = {
   insight_topic_not_tracked:
     '专题未达跟踪条件：须为非一级的最细分专题，并累计至少 10 条直接关联的公开信号。请重新选择；旧配置可停用或删除，原报告及其归属保留。',
   insight_insufficient_evidence: '本期没有专题具备足够的公开信号。本次检查未调用 AI。',
+  insight_no_new_evidence: '本期专题没有新增证据，已跳过生成，未调用 AI。',
+  insight_generation_busy:
+    '已有洞察任务正在生成，本次已跳过，未调用 AI。请等待该任务完成后再查看结果。',
+  insight_duplicate_evidence:
+    'AI 返回的结论未引用新增证据，未保存为可发布报告。本次调用可能产生费用。',
+  insight_publication_overlap: '这份报告引用的信号中，至少 80% 与同专题的一份已公开报告重合。',
   insight_evidence_unavailable:
     '本期公开信号或专题目录读取失败，请在数据恢复后重新启动。此次未调用 AI。',
   insight_input_too_large: '专题证据超出模型输入上限，未调用 AI；请核对本期样本及模型容量。',
@@ -154,6 +160,13 @@ const errors: Record<string, string> = {
     '专题模型响应超时，调用结果及费用需核对；请保留原任务，系统不会自动重试。',
   dispatch_unknown: '任务已保存，但派发结果未知；请先刷新核对。',
 };
+class InsightOverlapError extends Error {
+  readonly confirmation: string;
+  constructor(confirmation: string) {
+    super(errors.insight_publication_overlap);
+    this.confirmation = confirmation;
+  }
+}
 async function api<T>(body?: unknown, signal?: AbortSignal, id?: string): Promise<T> {
   const response = await fetch(
     `/api/admin/automation${id ? `?id=${encodeURIComponent(id)}` : ''}`,
@@ -168,6 +181,12 @@ async function api<T>(body?: unknown, signal?: AbortSignal, id?: string): Promis
     },
   );
   const result = await response.json();
+  if (
+    response.status === 409 &&
+    result.error === 'insight_publication_overlap' &&
+    typeof result.overlapConfirmation === 'string'
+  )
+    throw new InsightOverlapError(result.overlapConfirmation);
   if (!response.ok) throw new Error(errors[result.error] ?? '操作结果未确认，请刷新列表核对。');
   return result;
 }
@@ -222,6 +241,8 @@ function RunCost({
     row.cost_source === 'estimate' &&
     ((row.snapshot.kind === 'topic_insight' &&
       [
+        'insight_no_new_evidence',
+        'insight_generation_busy',
         'insight_model_capacity_unknown',
         'invalid_insight_configuration',
         'insight_batch_budget_exceeded',
@@ -363,6 +384,7 @@ function TopicReport({
   );
 }
 const insightDiagnosticCodes = new Set([
+  'insight_duplicate_evidence',
   'insight_output_truncated',
   'insight_structured_output_invalid',
   'invalid_insight_citation',
@@ -406,6 +428,7 @@ const insightDiagnosticReasons: Record<string, string> = {
   unknown_signal: '引用编号未匹配到本次提供给模型的任何信号',
   off_topic_signal: '引用的信号不在入选专题的证据清单中',
   duplicate_signal: '同一组证据多次引用了同一信号',
+  no_new_evidence: '结论未引用新增证据',
 };
 const insightFinishReasons = new Set([
   'stop',
@@ -807,10 +830,17 @@ const runStatusLabels: Record<string, string> = {
   running: '执行中',
   completed: '已完成',
   failed: '失败',
+  skipped: '已跳过',
   unknown: '待核对',
   cancelled: '已取消',
 };
 function runStatus(row: RunView): string {
+  if (
+    row.snapshot.kind === 'topic_insight' &&
+    row.status === 'failed' &&
+    ['insight_no_new_evidence', 'insight_generation_busy'].includes(row.error_code ?? '')
+  )
+    return 'skipped';
   if (row.snapshot.kind !== 'source_collection') return row.status;
   if (sourceAutomationAllSourcesRejected(row)) return 'failed';
   const sources = automationSourceOutcomeCounts(row.result);
@@ -932,10 +962,11 @@ function AutomationRunRow({
       errors[row.error_code] ??
       row.error_code)
     : null;
+  const status = runStatus(row);
   const statusLabel =
     row.snapshot.kind === 'source_collection'
       ? sourceAutomationLabel(row)
-      : (runStatusLabels[row.status] ?? row.status);
+      : (runStatusLabels[status] ?? status);
   return (
     <Fragment>
       <tr>
@@ -948,12 +979,16 @@ function AutomationRunRow({
           </span>
         </th>
         <td className={styles.statusCell}>
-          <span className={tables.status} data-status={runStatus(row)} title={statusLabel}>
+          <span className={tables.status} data-status={status} title={statusLabel}>
             <span className={styles.statusLabel}>{statusLabel}</span>
           </span>
           {errorMessage ? (
             <small className={styles.shortError} title={errorMessage}>
-              需核对 · 查看详情
+              {status === 'skipped'
+                ? row.error_code === 'insight_generation_busy'
+                  ? '已有任务执行中'
+                  : '暂无新增证据'
+                : '需核对 · 查看详情'}
             </small>
           ) : null}
         </td>
@@ -966,7 +1001,7 @@ function AutomationRunRow({
         </td>
         <td className={tables.cost}>
           <RunCost row={row} compact />
-          {row.snapshot.kind === 'topic_insight' && row.status === 'failed' ? (
+          {row.snapshot.kind === 'topic_insight' && status === 'failed' ? (
             <small>{insightFailureEstimateLabel(row)}</small>
           ) : null}
         </td>
@@ -985,13 +1020,15 @@ function AutomationRunRow({
                 : row.snapshot.kind === 'topic_insight'
                   ? row.status === 'unknown' && row.result
                     ? '查看待核对结果'
-                    : row.status === 'failed'
-                      ? '查看失败详情'
-                      : row.status === 'completed' && row.result
-                        ? row.publication_status === 'published'
-                          ? '查看报告详情'
-                          : '阅读私有报告'
-                        : '任务详情'
+                    : status === 'skipped'
+                      ? '查看跳过原因'
+                      : row.status === 'failed'
+                        ? '查看失败详情'
+                        : row.status === 'completed' && row.result
+                          ? row.publication_status === 'published'
+                            ? '查看报告详情'
+                            : '阅读私有报告'
+                          : '任务详情'
                   : '查看采集详情'}
           </button>
           {row.snapshot.kind === 'topic_insight' && row.status === 'completed' && row.result ? (
@@ -1089,7 +1126,9 @@ function AutomationRunRow({
                       打开公开报告
                     </Link>
                   ) : null}
-                  {detail.snapshot.kind === 'topic_insight' && !legacyOutputBudgetFailure ? (
+                  {detail.snapshot.kind === 'topic_insight' &&
+                  !legacyOutputBudgetFailure &&
+                  status !== 'skipped' ? (
                     <BudgetDetails
                       kind="topic_insight"
                       snapshot={detail.result?.insightBudget}
@@ -1453,7 +1492,17 @@ export function AdminAutomation({
     setBusy(true);
     setMessage('');
     try {
-      await api({ action: 'publish', id: row.id, confirm });
+      const request = { action: 'publish', id: row.id, confirm };
+      try {
+        await api(request);
+      } catch (error) {
+        if (!confirm || !(error instanceof InsightOverlapError)) throw error;
+        if (!window.confirm(`${error.message}请核对是否有新的研判，仍要公开吗？`)) {
+          setMessage('已取消公开，报告状态未变。');
+          return;
+        }
+        await api({ ...request, overlapConfirmation: error.confirmation });
+      }
       await refresh();
       setMessage(confirm ? '专题洞察已确认公开。' : '专题洞察已撤回。');
     } catch (error) {
@@ -1467,14 +1516,14 @@ export function AdminAutomation({
   const runList = useTaskList({
     items: runs,
     searchText: (row) =>
-      `${row.snapshot.name} ${row.id} ${row.phase} ${row.error_code ?? ''} ${row.snapshot.kind === 'source_collection' ? sourceAutomationLabel(row) : runStatusLabels[row.status]}`,
+      `${row.snapshot.name} ${row.id} ${row.phase} ${row.error_code ?? ''} ${row.snapshot.kind === 'source_collection' ? sourceAutomationLabel(row) : runStatusLabels[runStatus(row)]}`,
     statusValue: runStatus,
     sortValues: {
       name: (row) => row.snapshot.name,
       status: (row) =>
         row.snapshot.kind === 'source_collection'
           ? sourceAutomationLabel(row)
-          : runStatusLabels[row.status],
+          : runStatusLabels[runStatus(row)],
       result: (row) =>
         row.snapshot.kind === 'source_collection'
           ? (row.generationProgress?.knownCandidates ?? null)
@@ -2017,6 +2066,7 @@ export function AdminAutomation({
             { value: 'running', label: '执行中' },
             { value: 'completed', label: '已完成' },
             ...(kind === 'source_collection' ? [{ value: 'partial', label: '部分完成' }] : []),
+            ...(kind === 'topic_insight' ? [{ value: 'skipped', label: '已跳过' }] : []),
             { value: 'failed', label: '失败' },
             { value: 'unknown', label: '待核对' },
             { value: 'cancelled', label: '已取消' },

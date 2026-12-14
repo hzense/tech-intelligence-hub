@@ -13,7 +13,12 @@ type Dependencies = {
   save(owner: string, request: unknown): Promise<unknown>;
   remove(owner: string, request: unknown): Promise<unknown>;
   trigger(owner: string, request: unknown): Promise<unknown>;
-  publish(owner: string, id: string, confirm: boolean): Promise<unknown>;
+  publish(
+    owner: string,
+    id: string,
+    confirm: boolean,
+    overlapConfirmation?: string,
+  ): Promise<unknown>;
 };
 const exposed = new Set([
   'automatic_publication_unavailable',
@@ -39,6 +44,10 @@ const exposed = new Set([
   'insight_topic_not_leaf',
   'insight_topic_not_tracked',
   'insight_insufficient_evidence',
+  'insight_no_new_evidence',
+  'insight_generation_busy',
+  'insight_duplicate_evidence',
+  'insight_publication_overlap',
   'dispatch_unknown',
   'database_unavailable',
   'commit_unknown',
@@ -114,11 +123,25 @@ export function createAutomationHandler(deps: Dependencies) {
         });
       }
       if (action === 'publish') {
-        const row = exact(value, ['action', 'id', 'confirm']);
+        const hasConfirmation = Object.hasOwn(value, 'overlapConfirmation');
+        const row = exact(value, [
+          'action',
+          'id',
+          'confirm',
+          ...(hasConfirmation ? ['overlapConfirmation'] : []),
+        ]);
         if (typeof row.id !== 'string' || typeof row.confirm !== 'boolean')
           throw new AutomationError();
+        if (hasConfirmation && !row.confirm) throw new AutomationError();
         return importResponse({
-          run: safeRun(await deps.publish(session.user.id, row.id, row.confirm)),
+          run: safeRun(
+            await deps.publish(
+              session.user.id,
+              row.id,
+              row.confirm,
+              hasConfirmation ? automationUuid(row.overlapConfirmation) : undefined,
+            ),
+          ),
         });
       }
       throw new AutomationError();
@@ -128,6 +151,14 @@ export function createAutomationHandler(deps: Dependencies) {
           ? error.code
           : 'unavailable';
       const safe = exposed.has(code) ? code : 'unavailable';
+      if (
+        safe === 'insight_publication_overlap' &&
+        error instanceof AutomationError &&
+        'overlapConfirmation' in error &&
+        typeof error.overlapConfirmation === 'string' &&
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(error.overlapConfirmation)
+      )
+        return importResponse({ error: safe, overlapConfirmation: error.overlapConfirmation }, 409);
       return importResponse(
         { error: safe },
         safe === 'invalid_request'

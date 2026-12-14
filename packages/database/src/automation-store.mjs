@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { defaultInsightWindowDays } from './insight-window.mjs';
+import { defaultInsightWindowDays, insightWindowDays } from './insight-window.mjs';
 import { validInsightBudgetCalculation } from './automation-budget-calculation.mjs';
 import { automationConfigDeletionAvailable } from './automation-role.mjs';
 import {
@@ -851,19 +851,76 @@ async function reserveAutomationBudget(
   if (outcome.errorCode) throw new AutomationBudgetError(outcome.errorCode, outcome.budget);
   return outcome.budget;
 }
+// One signal may support multiple excerpts and appear in both parts of a report.
+// Count it once; a frozen but unused input is not a citation.
+const insightCitationIdsSql = `(
+  SELECT COALESCE(jsonb_agg(DISTINCT value),'[]'::jsonb)
+  FROM jsonb_array_elements(
+    jsonb_path_query_array(result,'$.report.sections[*].signalIds[*]') ||
+    jsonb_path_query_array(result,'$.report.conclusions[*].evidence[*].signalId')
+  )
+  WHERE jsonb_typeof(value)='string' AND value<>'""'::jsonb
+)`;
+
+/** Match across configurations and models without disclosing other owners' drafts. */
+export async function readTopicInsightHistory({ pool, owner, topicIds }) {
+  owner = automationText(owner);
+  if (!Array.isArray(topicIds)) fail();
+  if (!topicIds.length) return [];
+  const topics = topicIds.map((id) => automationText(id, 100));
+  return transaction(pool, async (client) => {
+    const { rows } = await client.query(
+      `SELECT result->'topicIds' AS "topicIds",result->'inputs' AS inputs,
+         ${insightCitationIdsSql} AS "citedSignalIds",
+         CASE WHEN publication_status='published' THEN result #>> '{report,title}' END AS "publishedTitle"
+       FROM public.automation_runs
+       WHERE snapshot->>'kind'='topic_insight' AND result->>'kind'='topic_insight'
+         AND status='completed' AND finished_at>=statement_timestamp()-make_interval(days=>$3)
+         AND (publication_status='published' OR (owner_id=$1 AND publication_status IS DISTINCT FROM 'withdrawn'))
+         AND jsonb_typeof(result->'inputs')='array' AND jsonb_typeof(result->'topicIds')='array'
+         AND result->'topicIds' ?| $2::text[]
+       ORDER BY finished_at DESC,id`,
+      [owner, topics, Math.max(...insightWindowDays)],
+    );
+    return rows;
+  });
+}
+
 /** Atomic one-way admission before selecting inputs or making a paid insight call. */
 export async function beginTopicInsightExecution({ pool, owner, id, token }) {
-  automationText(owner);
+  owner = automationText(owner);
   automationUuid(id);
   automationUuid(token);
   return transaction(pool, async (client) => {
+    // Take the lock before checking other configurations. Once committed, the
+    // active lease covers the history read and model call without holding a DB lock.
+    await lock(client, `topic-insight-execution:${owner}`);
+    const busy =
+      (
+        await client.query(
+          `SELECT 1 FROM public.automation_runs
+         WHERE owner_id=$1 AND id<>$2 AND snapshot->>'kind'='topic_insight'
+           AND status='running' AND phase<>'preparing'
+           AND lease_token IS NOT NULL AND lease_until>clock_timestamp() LIMIT 1`,
+          [owner, id],
+        )
+      ).rows.length > 0;
+    const changes = busy
+      ? `status='failed',phase='failed',error_code='insight_generation_busy',
+         reserved_microusd=0,charged_microusd=0,cost_source='estimate',
+         finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL`
+      : "phase='preparing_topic'";
     const row = (
       await client.query(
-        "UPDATE public.automation_runs SET phase='preparing_topic' WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND phase='preparing' AND lease_until>clock_timestamp() AND snapshot->>'kind'='topic_insight' AND frozen_inputs IS NULL RETURNING id",
+        `UPDATE public.automation_runs SET ${changes}
+         WHERE id=$1 AND owner_id=$2 AND lease_token=$3 AND status='running' AND phase='preparing'
+           AND lease_until>clock_timestamp() AND snapshot->>'kind'='topic_insight'
+           AND frozen_inputs IS NULL RETURNING id`,
         [id, owner, token],
       )
     ).rows[0];
     if (!row) fail('stale_attempt');
+    if (busy) return false;
   });
 }
 /** A queued fallback covers both its actual source and the original event URL.
@@ -1002,11 +1059,50 @@ export async function freezeAutomationInputs({ pool, owner, id, token, snapshot 
     if (!row) fail('stale_attempt');
   });
 }
-export async function publishAutomationInsight({ pool, owner, id, confirm }) {
+export async function publishAutomationInsight({ pool, owner, id, confirm, overlapConfirmation }) {
   automationText(owner);
   automationUuid(id);
   if (typeof confirm !== 'boolean') fail();
+  if (overlapConfirmation !== undefined) {
+    if (!confirm) fail();
+    automationUuid(overlapConfirmation);
+  }
   return transaction(pool, async (client) => {
+    // Take the lock before reading so two confirmations cannot both see an empty history.
+    await lock(client, 'topic-insight-publication');
+    if (confirm) {
+      // Compare distinct citations against each report separately. A short subset of
+      // an older report is still a repeat, even if the older report was much longer.
+      const { rows } = await client.query(
+        `WITH candidate AS (
+           SELECT result->'topicIds' AS topics, ${insightCitationIdsSql} AS cited
+           FROM public.automation_runs
+           WHERE id=$1 AND owner_id=$2 AND status='completed' AND publication_status<>'published'
+             AND snapshot->>'kind'='topic_insight' AND result->>'kind'='topic_insight'
+           FOR UPDATE
+         ), published AS MATERIALIZED (
+           SELECT id, ${insightCitationIdsSql} AS cited
+           FROM public.automation_runs
+           WHERE id<>$1 AND status='completed' AND publication_status='published'
+             AND snapshot->>'kind'='topic_insight' AND result->>'kind'='topic_insight'
+             AND result->'topicIds' ?| ARRAY(SELECT jsonb_array_elements_text(topics) FROM candidate)
+         )
+         SELECT published.id FROM candidate CROSS JOIN published
+         WHERE jsonb_array_length(candidate.cited)>0 AND
+           5 * (SELECT count(*) FROM jsonb_array_elements_text(candidate.cited) AS signal(id)
+                WHERE published.cited ? signal.id) >= 4 * jsonb_array_length(candidate.cited)
+         ORDER BY published.id`,
+        [id, owner],
+      );
+      if (rows.length) {
+        // A confirmation applies only to this report and this set of conflicts.
+        const key = automationStableId([id, ...rows.map((entry) => entry.id)]);
+        if (key !== overlapConfirmation)
+          throw Object.assign(new AutomationError('insight_publication_overlap'), {
+            overlapConfirmation: key,
+          });
+      }
+    }
     const row = (
       await client.query(
         `UPDATE public.automation_runs SET publication_status=$3,published_at=CASE WHEN $3='published' THEN COALESCE(published_at,clock_timestamp()) ELSE published_at END WHERE id=$1 AND owner_id=$2 AND status='completed' AND snapshot->>'kind'='topic_insight' AND result->>'kind'='topic_insight' RETURNING ${runColumns}`,
