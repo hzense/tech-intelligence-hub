@@ -11,7 +11,26 @@ import {
   getRadarSnapshots,
   getSignalEntries,
   getSignalEntryById,
+  usesLiveSignalData,
 } from '../lib/seed-runtime.ts';
+
+test('resource tour refreshes database-backed signals but leaves static Seed offline', () => {
+  assert.equal(usesLiveSignalData({}), false);
+  assert.equal(
+    usesLiveSignalData({
+      HZENSE_SIGNAL_READ_MODE: 'legacy',
+      HZENSE_EDITORIAL_PUBLICATION_ENABLED: '0',
+    }),
+    false,
+  );
+  for (const env of [
+    { HZENSE_UNIFIED_SIGNAL_ENABLED: '1' },
+    { HZENSE_SIGNAL_READ_MODE: 'database' },
+    { HZENSE_EDITORIAL_PUBLICATION_ENABLED: '1' },
+    { HZENSE_LEGACY_SIGNAL_ARCHIVE_MODE: 'database' },
+  ])
+    assert.equal(usesLiveSignalData(env), true);
+});
 
 test('only exposes reviewed or accepted Signals in reverse chronological order', async () => {
   const signals = await getSignalEntries();

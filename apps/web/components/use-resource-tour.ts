@@ -95,7 +95,12 @@ export function useResourceTour(graph: ResourceGraph, focused: boolean, live: bo
     window.addEventListener('pointerup', release, options);
     window.addEventListener('pointercancel', release, options);
     element.addEventListener('wheel', inFigure(rest), options);
-    element.addEventListener('focusin', inFigure(hold), options);
+    // On touch screens focusin can follow pointerup. Only keyboard focus
+    // should cancel the pending return to automatic rotation.
+    const focus = inFigure((event: FocusEvent) => {
+      if (event.target instanceof Element && event.target.matches(':focus-visible')) hold();
+    });
+    element.addEventListener('focusin', focus, options);
     element.addEventListener('focusout', inFigure(rest), options);
     return () => {
       abort.abort();

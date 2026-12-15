@@ -241,6 +241,7 @@ async function expectGraphPaused(page: Page, diagram: Locator, signal: Locator) 
 
 test('Resource graph rotates and cycles signals until paused without selecting a node', async ({
   page,
+  isMobile,
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.clock.install();
@@ -281,6 +282,18 @@ test('Resource graph rotates and cycles signals until paused without selecting a
   const restored = (await signal.getAttribute('href'))!;
   await page.clock.fastForward(8050);
   await expect(signal).not.toHaveAttribute('href', restored);
+
+  // A touch-generated focusin after pointerup must not prevent resuming.
+  const beforeZoom = (await signal.getAttribute('href'))!;
+  const zoom = diagram.getByRole('button', { name: '放大', exact: true });
+  if (isMobile) await zoom.tap();
+  else await zoom.click();
+  await page.clock.fastForward(6100);
+  await expect(signal).toHaveAttribute('href', beforeZoom);
+  const zoomed = await graphLabelPositions(diagram);
+  await expect.poll(() => graphLabelPositions(diagram)).not.toEqual(zoomed);
+  await page.clock.fastForward(8100);
+  await expect(signal).not.toHaveAttribute('href', beforeZoom);
 });
 
 test('Resource graph keeps every node in the 3D scene while following signal evidence', async ({
