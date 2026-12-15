@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   ResourceGraph,
   ResourceGraphResource,
@@ -11,6 +11,7 @@ import type {
 import { buildResourceNetworkLayout } from '@/lib/resource-network-layout';
 import { ResourceNetworkExplorer } from './resource-network-explorer';
 import { ResourceNetworkFigure } from './resource-network-figure';
+import { useResourceTour } from './use-resource-tour';
 import styles from './resource-network.module.css';
 
 const kinds = { organization: '组织', person: '人物', domain: '领域' } as const;
@@ -205,7 +206,63 @@ function RelationDetail({
 
 const kindList = Object.keys(kinds) as Kind[];
 
-export function ResourceNetwork({ graph }: { graph: ResourceGraph }) {
+function LatestSignal({
+  tour,
+  nodes,
+}: {
+  tour: ReturnType<typeof useResourceTour>;
+  nodes: Map<string, GraphNode>;
+}) {
+  const { signal, position, count, spotlightIds, step, setReading } = tour;
+  if (!signal) return null;
+  const related = spotlightIds.map((id) => nodes.get(id)).filter((node) => node !== undefined);
+  return (
+    <section
+      className={styles.latest}
+      aria-label="最新信号"
+      onPointerEnter={(e) => {
+        if (tour.enabled && e.pointerType === 'mouse') setReading(true);
+      }}
+      onPointerLeave={(e) => setReading(Boolean(e.currentTarget.querySelector(':focus-visible')))}
+      onFocus={(e) => {
+        if (tour.enabled && e.target.matches(':focus-visible')) setReading(true);
+      }}
+      onBlur={() => setReading(false)}
+    >
+      <div className={styles.latestHead}>
+        <h2>最新信号</h2>
+        {count > 1 && (
+          <div className={styles.stepper}>
+            <button type="button" aria-label="上一条信号" onClick={() => step(-1)}>
+              ‹
+            </button>
+            <span>
+              {position + 1} / {count}
+            </span>
+            <button type="button" aria-label="下一条信号" onClick={() => step(1)}>
+              ›
+            </button>
+          </div>
+        )}
+      </div>
+      <time dateTime={signal.date}>{signal.date}</time>
+      <Link prefetch={false} href={'/signals/' + signal.id} title={signal.title}>
+        {signal.title} <span aria-hidden="true">↗</span>
+      </Link>
+      <div className={styles.tags} role="group" aria-label="关联资源与领域">
+        {related.slice(0, 4).map((node) => (
+          <button type="button" key={node.id} onClick={() => focusNode(node.id)}>
+            <i className={styles.dot} data-kind={node.kind} />
+            <span>{node.name}</span>
+          </button>
+        ))}
+        {related.length > 4 && <small>+{related.length - 4}</small>}
+      </div>
+    </section>
+  );
+}
+
+export function ResourceNetwork({ graph, live }: { graph: ResourceGraph; live: boolean }) {
   const hash = useSyncExternalStore(watchLocation, getHash, getServerHash);
   const [reset, setReset] = useState(0);
   const panel = useRef<HTMLElement>(null);
@@ -224,6 +281,7 @@ export function ResourceNetwork({ graph }: { graph: ResourceGraph }) {
   const [nodeId, neighborId] = hash.split('~');
   const group = kindList.find((k) => anchors[k] === nodeId);
   const focus = nodes.get(nodeId ?? '') ?? (group ? byKind[group][0] : undefined);
+  const tour = useResourceTour(graph, Boolean(focus), live);
   const neighbors = useMemo(() => {
     if (!focus) return [];
     return layout.edges
@@ -245,6 +303,12 @@ export function ResourceNetwork({ graph }: { graph: ResourceGraph }) {
       );
   }, [layout, focus, nodes]);
   const selected = neighbors.find((row) => row.node.id === neighborId)?.node;
+
+  useEffect(() => {
+    // The full-screen inspector has its own scroll position. Show the top of
+    // each new profile, and the latest headline when returning to the tour.
+    panel.current?.parentElement?.scrollTo(0, 0);
+  }, [hash]);
 
   function selectRelation(first: string, second: string) {
     // When exploring from a node, keep that endpoint first in the evidence panel.
@@ -324,16 +388,32 @@ export function ResourceNetwork({ graph }: { graph: ResourceGraph }) {
           }
         >
           <div className={styles.workspace}>
-            <section aria-label="关系网络" className={styles.map}>
+            <section ref={tour.map} aria-label="关系网络" className={styles.map}>
               <div className={styles.mapHeading}>
                 <h2>全局关系网络</h2>
                 <span>
                   {layout.nodes.length} 个节点 · {layout.edges.length} 条连线
                 </span>
+                {!focus && (
+                  <button type="button" className={styles.playback} onClick={tour.toggle}>
+                    <svg
+                      aria-hidden="true"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 12 12"
+                      fill="currentColor"
+                    >
+                      <path d={tour.enabled ? 'M2 1h3v10H2zM7 1h3v10H7z' : 'M2 1v10l9-5z'} />
+                    </svg>
+                    {tour.enabled ? '暂停轮播' : '开始轮播'}
+                  </button>
+                )}
               </div>
               <ResourceNetworkFigure
                 reset={reset}
                 layout={layout}
+                rotating={tour.active}
+                spotlightIds={tour.spotlightIds}
                 focusId={focus?.id}
                 selectedNeighborId={selected?.id}
                 onFocus={focusNode}
@@ -368,67 +448,74 @@ export function ResourceNetwork({ graph }: { graph: ResourceGraph }) {
                 )}
               </div>
             </section>
-            <aside ref={panel} tabIndex={-1} aria-label="节点与关系详情" className={styles.panel}>
-              {focus && selected ? (
-                <RelationDetail
-                  key={hash}
-                  graph={graph}
-                  nodes={nodes}
-                  source={focus}
-                  target={selected}
-                />
-              ) : focus ? (
-                <>
-                  <NodeProfile node={focus} />
-                  <div className={styles.connections}>
-                    <h3>关联节点 · {neighbors.length}</h3>
-                    {neighbors.length ? (
-                      <ul key={focus.id}>
-                        {neighbors.map(({ node, count, registered }) => (
+            <div className={styles.inspector}>
+              {!focus && <LatestSignal tour={tour} nodes={nodes} />}
+              <aside ref={panel} tabIndex={-1} aria-label="节点与关系详情" className={styles.panel}>
+                {focus && selected ? (
+                  <RelationDetail
+                    key={hash}
+                    graph={graph}
+                    nodes={nodes}
+                    source={focus}
+                    target={selected}
+                  />
+                ) : focus ? (
+                  <>
+                    <NodeProfile node={focus} />
+                    <div className={styles.connections}>
+                      <h3>关联节点 · {neighbors.length}</h3>
+                      {neighbors.length ? (
+                        <ul key={focus.id}>
+                          {neighbors.map(({ node, count, registered }) => (
+                            <li key={node.id}>
+                              <button
+                                type="button"
+                                data-neighbor-id={node.id}
+                                onClick={() => selectRelation(focus.id, node.id)}
+                              >
+                                <i className={styles.dot} data-kind={node.kind} />
+                                <span>{node.name}</span>
+                                <small>
+                                  {registered ? '已登记' : ''}
+                                  {registered && count ? ' · ' : ''}
+                                  {count > 0 ? count + ' 条' : ''}
+                                </small>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className={styles.description}>暂无与该节点相连的公开记录。</p>
+                      )}
+                    </div>
+                    <EvidenceList
+                      key={focus.id}
+                      signals={graph.signals.filter((s) => containsNode(s, focus))}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <h2>{byKind.domain.length ? '按领域探索' : '按资源探索'}</h2>
+                    <div className={styles.connections}>
+                      <ul>
+                        {(byKind.domain.length ? byKind.domain : inventory).map((node) => (
                           <li key={node.id}>
-                            <button
-                              type="button"
-                              data-neighbor-id={node.id}
-                              onClick={() => selectRelation(focus.id, node.id)}
-                            >
+                            <button type="button" onClick={() => focusNode(node.id)}>
                               <i className={styles.dot} data-kind={node.kind} />
                               <span>{node.name}</span>
-                              <small>
-                                {registered ? '已登记' : ''}
-                                {registered && count ? ' · ' : ''}
-                                {count > 0 ? count + ' 条' : ''}
-                              </small>
+                              <small>{node.signalCount} 条</small>
                             </button>
                           </li>
                         ))}
                       </ul>
-                    ) : (
-                      <p className={styles.description}>暂无与该节点相连的公开记录。</p>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <h2>{byKind.domain.length ? '按领域探索' : '按资源探索'}</h2>
-                  <div className={styles.connections}>
-                    <ul>
-                      {(byKind.domain.length ? byKind.domain : inventory).map((node) => (
-                        <li key={node.id}>
-                          <button type="button" onClick={() => focusNode(node.id)}>
-                            <i className={styles.dot} data-kind={node.kind} />
-                            <span>{node.name}</span>
-                            <small>{node.signalCount} 条</small>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                  <p className={styles.description}>
-                    数字为关联的公开信号数。未归入领域的资源也显示在图中。
-                  </p>
-                </>
-              )}
-            </aside>
+                    </div>
+                    <p className={styles.description}>
+                      数字为关联的公开信号数。未归入领域的资源也显示在图中。
+                    </p>
+                  </>
+                )}
+              </aside>
+            </div>
           </div>
         </ResourceNetworkExplorer>
       ) : (

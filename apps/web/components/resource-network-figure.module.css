@@ -151,6 +151,7 @@
   pointer-events: none;
 }
 .node[data-highlight='true'] .ring,
+.node[data-spotlight='true'] .ring,
 .node:hover .ring,
 .node:focus-visible .ring {
   visibility: visible;

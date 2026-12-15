@@ -20,7 +20,7 @@ export default async function ResourcesPage() {
   const graph = buildResourceGraph(directory.entities, directory.taxonomy.topics, relations);
   return (
     <SiteShell>
-      <ResourceNetwork graph={graph} />
+      <ResourceNetwork graph={graph} live={directory.live} />
     </SiteShell>
   );
 }

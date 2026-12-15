@@ -31,3 +31,17 @@ export interface ResourceGraph {
   signals: ResourceGraphSignal[];
   relations: { id: string; source: string; target: string; label: string }[];
 }
+
+/** Preserve the public graph's event order and skip signals the tour cannot locate. */
+export function latestResourceSignals(graph: ResourceGraph, limit = 10): ResourceGraphSignal[] {
+  if (!Number.isSafeInteger(limit) || limit < 1) return [];
+  const resources = new Set(graph.resources.map(({ id }) => id));
+  const latest = new Map<string, ResourceGraphSignal>();
+  for (const signal of graph.signals) {
+    if (!signal.title?.trim() || latest.has(signal.id)) continue;
+    if (!signal.resourceIds.some((id) => resources.has(id))) continue;
+    latest.set(signal.id, signal);
+    if (latest.size === limit) break;
+  }
+  return [...latest.values()];
+}

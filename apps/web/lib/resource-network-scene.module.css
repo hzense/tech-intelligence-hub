@@ -41,6 +41,14 @@
   color: #ece7ff;
   font-weight: 650;
 }
+.label[data-spotlight='true'] {
+  color: #efffff;
+  background: #103341;
+  box-shadow:
+    inset 0 0 0 1px #60e7d4,
+    0 0 13px #47e5d759;
+  font-weight: 650;
+}
 .label[aria-pressed='true'],
 .label:focus-visible {
   outline: 1px solid #8cc9ed;

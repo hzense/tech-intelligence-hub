@@ -221,11 +221,87 @@ test('Resource graph links organizations and people to their indexed profiles', 
   await expect(profile).toHaveAttribute('href', /^\/persons\/[^/]+$/);
 });
 
+function graphLabelPositions(diagram: Locator) {
+  return diagram
+    .locator('button[data-resource-node]')
+    .evaluateAll((labels) => labels.map((label) => label.style.transform));
+}
+
+async function expectGraphPaused(page: Page, diagram: Locator, signal: Locator) {
+  // Flush queued camera projections on either side of a full signal interval.
+  await page.clock.runFor(64);
+  const positions = await graphLabelPositions(diagram);
+  const href = (await signal.getAttribute('href'))!;
+  await page.clock.fastForward(8000);
+  await page.clock.runFor(64);
+  expect(await graphLabelPositions(diagram)).toEqual(positions);
+  await expect(signal).toHaveAttribute('href', href);
+  return { positions, href };
+}
+
+test('Resource graph rotates and cycles signals until paused without selecting a node', async ({
+  page,
+  isMobile,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.clock.install();
+  await page.goto('/resources');
+  const diagram = page.getByRole('figure', { name: '全局资源关系图' });
+  await expect(diagram).toHaveAttribute('data-renderer', '3d');
+  await diagram.scrollIntoViewIfNeeded();
+  const signal = page.getByRole('region', { name: '最新信号' }).getByRole('link');
+  const spotlight = diagram.locator('button[data-resource-node][data-spotlight="true"]');
+  await expect(spotlight.first()).toBeVisible();
+  await expect(signal).toHaveAttribute('href', /^\/signals\/[^/]+$/);
+  const first = (await signal.getAttribute('href'))!;
+  const original = await graphLabelPositions(diagram);
+  await expect.poll(() => graphLabelPositions(diagram)).not.toEqual(original);
+  await expect(signal).toHaveAttribute('href', first);
+
+  await page.clock.fastForward(8000);
+  await expect(signal).not.toHaveAttribute('href', first);
+  await expect(signal).toHaveAttribute('href', /^\/signals\/[^/]+$/);
+  await expect(spotlight.first()).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('combobox', { name: '聚焦节点' })).toHaveValue('');
+  await expect(page).toHaveURL(/\/resources$/);
+
+  await page.getByRole('button', { name: '暂停轮播' }).click();
+  const start = page.getByRole('button', { name: '开始轮播' });
+  await expect(start).toBeVisible();
+  const paused = await expectGraphPaused(page, diagram, signal);
+  await start.click();
+  await expect.poll(() => graphLabelPositions(diagram)).not.toEqual(paused.positions);
+  await page.clock.fastForward(8000);
+  await expect(signal).not.toHaveAttribute('href', paused.href);
+
+  // Reading a node should not leave a stale hover lock on the unmounted card.
+  await page.getByRole('group', { name: '关联资源与领域' }).getByRole('button').first().click();
+  await expect(signal).toBeHidden();
+  await page.getByRole('button', { name: '全部', exact: true }).click();
+  await expect(signal).toBeVisible();
+  const restored = (await signal.getAttribute('href'))!;
+  await page.clock.fastForward(8050);
+  await expect(signal).not.toHaveAttribute('href', restored);
+
+  // A touch-generated focusin after pointerup must not prevent resuming.
+  const beforeZoom = (await signal.getAttribute('href'))!;
+  const zoom = diagram.getByRole('button', { name: '放大', exact: true });
+  if (isMobile) await zoom.tap();
+  else await zoom.click();
+  await page.clock.fastForward(6100);
+  await expect(signal).toHaveAttribute('href', beforeZoom);
+  const zoomed = await graphLabelPositions(diagram);
+  await expect.poll(() => graphLabelPositions(diagram)).not.toEqual(zoomed);
+  await page.clock.fastForward(8100);
+  await expect(signal).not.toHaveAttribute('href', beforeZoom);
+});
+
 test('Resource graph keeps every node in the 3D scene while following signal evidence', async ({
   page,
   isMobile,
 }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install();
   await page.goto('/resources');
   const diagram = page.getByRole('figure', { name: '全局资源关系图' });
   await expect(diagram).toHaveAttribute('data-renderer', '3d');
@@ -257,11 +333,27 @@ test('Resource graph keeps every node in the 3D scene while following signal evi
   await expect(canvas).toHaveAttribute('data-node-count', String(allIds.length));
   await expect(canvas).toHaveAttribute('data-edge-count', counts[2]!);
 
-  const marker = diagram.locator('button[data-resource-node][data-kind="domain"]:visible').first();
+  const latest = page.getByRole('region', { name: '最新信号' });
+  const link = latest.getByRole('link');
+  const marker = diagram.locator('button[data-resource-node][data-spotlight="true"]').first();
+  await expect(marker).toBeVisible();
   const markerId = (await marker.getAttribute('data-resource-node'))!;
-  if (isMobile) await marker.tap();
-  else await marker.click();
+  await expect(page.getByRole('button', { name: '开始轮播' })).toBeVisible();
+  await expect(link).toHaveAttribute('href', /^\/signals\/[^/]+$/);
+  const { href: first } = await expectGraphPaused(page, diagram, link);
+  await latest.getByRole('button', { name: '下一条信号' }).click();
+  await expect(link).not.toHaveAttribute('href', first);
+  await latest.getByRole('button', { name: '上一条信号' }).click();
+  await expect(link).toHaveAttribute('href', first);
+  await expect(focus).toHaveValue('');
+  await expect(page).toHaveURL(/\/resources$/);
+
+  const highlighted = diagram.locator(`[data-resource-node="${markerId}"][data-spotlight="true"]`);
+  if (isMobile) await highlighted.tap();
+  else await highlighted.click();
   await expect(focus).toHaveValue(markerId);
+  await expect(latest).toBeHidden();
+  await expect(panel.locator(`a[href="${first}"]`)).toBeVisible();
   await expect(diagram.locator(`[data-resource-node="${markerId}"]`)).toHaveAttribute(
     'aria-pressed',
     'true',
@@ -311,6 +403,7 @@ test('Resource graph keeps every node in the 3D scene while following signal evi
 
   await page.getByRole('button', { name: '全部', exact: true }).click();
   await expect(focus).toHaveValue('');
+  await expect(latest).toBeVisible();
   await expect(panel.getByRole('heading', { name: '按领域探索' })).toBeVisible();
   await expect(diagram.locator('[data-resource-node][aria-pressed="true"]')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -431,8 +524,15 @@ test('Resource graph draws WebGL meshes and rotates, zooms and restores their pr
   await expect.poll(projectedChange).toBeLessThan(2);
 
   const box = (await canvas.boundingBox())!;
-  const x = box.x + box.width * 0.1;
-  const y = box.y + box.height * 0.5;
+  // The latest participants' clickable labels can cover any fixed drag origin.
+  const { x, y } = await canvas.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const x = box.x + box.width * 0.1;
+    for (let y = box.y + box.height * 0.25; y < box.y + box.height * 0.7; y += 12) {
+      if (document.elementFromPoint(x, y) === element) return { x, y };
+    }
+    throw new Error('No visible canvas area for the drag gesture');
+  });
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + box.width * 0.2, y + box.height * 0.15, { steps: 8 });
@@ -562,6 +662,9 @@ test('Resource graph fallback fits all nodes and supports zoom, pan and reset wi
   const diagram = page.getByRole('figure', { name: '全局资源关系图' });
   await expect(diagram).toHaveAttribute('data-renderer', 'fallback');
   const focus = page.getByRole('combobox', { name: '聚焦节点' });
+  await expect(
+    diagram.locator('[data-resource-node][data-spotlight="true"]').first(),
+  ).toBeVisible();
   const nodeIds = await focus
     .locator('optgroup option')
     .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value).sort());

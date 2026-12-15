@@ -30,6 +30,16 @@ function getSeedCatalog() {
   return seedPromise;
 }
 
+/** Only the pure Seed directory stays fixed for the lifetime of the page. */
+export function usesLiveSignalData(env: Readonly<Record<string, string | undefined>>) {
+  return (
+    unifiedSignalEnabled(env) ||
+    readSignalReadMode(env) === 'database' ||
+    env.HZENSE_EDITORIAL_PUBLICATION_ENABLED === '1' ||
+    readLegacySignalArchiveMode(env) === 'database'
+  );
+}
+
 // React scopes this memoization to one server render. Background/API calls
 // outside that scope still read current publications on each invocation.
 export const getSignalEntries = cache(async function getSignalEntries(): Promise<SignalEntry[]> {

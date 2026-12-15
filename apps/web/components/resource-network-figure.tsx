@@ -8,6 +8,8 @@ import styles from './resource-network-figure.module.css';
 
 export type ResourceFigureProps = {
   layout: ResourceNetworkLayout;
+  rotating: boolean;
+  spotlightIds: readonly string[];
   focusId?: string | undefined;
   selectedNeighborId?: string | undefined;
   onFocus: (id: string) => void;
@@ -26,6 +28,8 @@ export function ResourceNetworkFigure(props: ResourceFigureProps & { reset: numb
 
 function SpaceFigure({
   layout,
+  rotating,
+  spotlightIds,
   focusId,
   selectedNeighborId,
   onFocus,
@@ -40,6 +44,7 @@ function SpaceFigure({
   const openRelation = useEffectEvent(onSelectRelation);
   const fallback = useEffectEvent(onUnavailable);
   const applySelection = useEffectEvent(() => scene.current?.select(focusId, selectedNeighborId));
+  const applyTour = useEffectEvent(() => scene.current?.tour(rotating, spotlightIds));
 
   useEffect(() => {
     const element = host.current!;
@@ -66,6 +71,7 @@ function SpaceFigure({
         observer = new ResizeObserver(resize);
         observer.observe(element);
         applySelection();
+        applyTour();
         setReady(true);
       } catch {
         if (active) fallback();
@@ -83,6 +89,9 @@ function SpaceFigure({
   useEffect(() => {
     applySelection();
   }, [focusId, selectedNeighborId]);
+  useEffect(() => {
+    applyTour();
+  }, [rotating, spotlightIds]);
   useEffect(() => {
     if (reset) scene.current?.fit();
   }, [reset]);
