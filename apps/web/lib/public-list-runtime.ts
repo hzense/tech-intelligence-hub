@@ -27,5 +27,5 @@ export async function getPublicResourceDirectory() {
   const entities = buildPublicEntityDirectory(relations, catalog, new Date(), {
     includeCooccurrences: false,
   });
-  return { entities, taxonomy };
+  return { entities, taxonomy, live: unified };
 }

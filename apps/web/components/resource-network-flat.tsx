@@ -80,10 +80,13 @@ function placeLabels(
   origin: Point,
   scale: number,
   view: View,
+  spotlightIds: readonly string[],
   focusId?: string,
   neighborId?: string,
 ) {
-  const important = ranked.filter((node) => node.id === focusId || node.id === neighborId);
+  const important = ranked.filter((node) =>
+    focusId ? node.id === focusId || node.id === neighborId : spotlightIds.includes(node.id),
+  );
   const limit = Math.max(4, Math.ceil((size.width * size.height * view.zoom) / 18500));
   const labels: { node: GraphNode; x: number; y: number; width: number; text: string }[] = [];
   for (const node of [...important, ...ranked]) {
@@ -122,11 +125,13 @@ const Markers = memo(function Markers({
   focusId,
   neighborId,
   neighbors,
+  spotlightIds,
 }: {
   nodes: Layout['nodes'];
   focusId: string | undefined;
   neighborId: string | undefined;
   neighbors: Set<string>;
+  spotlightIds: readonly string[];
 }) {
   return (
     <g>
@@ -139,6 +144,7 @@ const Markers = memo(function Markers({
           data-kind={node.kind}
           data-muted={Boolean(focusId && node.id !== focusId && !neighbors.has(node.id))}
           data-highlight={node.id === focusId || node.id === neighborId}
+          data-spotlight={spotlightIds.includes(node.id)}
           role="button"
           tabIndex={(focusId ? node.id === focusId : i === 0) ? 0 : -1}
           aria-label={`${kindNames[node.kind]}，${node.name}，${node.signalCount} 条关联信号`}
@@ -166,6 +172,7 @@ function edgeDistance(edge: GraphEdge, p: Point) {
 
 export function ResourceNetworkFlat({
   layout,
+  spotlightIds,
   focusId,
   selectedNeighborId,
   onFocus,
@@ -198,7 +205,16 @@ export function ResourceNetworkFlat({
     () => new Set(incident.map((edge) => (edge.source === focusId ? edge.target : edge.source))),
     [incident, focusId],
   );
-  const labels = placeLabels(graph.ranked, size, origin, scale, view, focusId, selectedNeighborId);
+  const labels = placeLabels(
+    graph.ranked,
+    size,
+    origin,
+    scale,
+    view,
+    spotlightIds,
+    focusId,
+    selectedNeighborId,
+  );
 
   // A selection from the directory or URL can be outside a zoomed viewport. Check
   // only when the selection or viewport changes so dragging stays under user control.
@@ -459,6 +475,7 @@ export function ResourceNetworkFlat({
             focusId={focusId}
             neighborId={selectedNeighborId}
             neighbors={neighbors}
+            spotlightIds={spotlightIds}
           />
         </g>
         <g aria-hidden="true" className={styles.labels}>
@@ -469,7 +486,11 @@ export function ResourceNetworkFlat({
               y={y}
               dy="0.35em"
               data-kind={node.kind}
-              data-highlight={node.id === focusId || node.id === selectedNeighborId}
+              data-highlight={
+                node.id === focusId ||
+                node.id === selectedNeighborId ||
+                spotlightIds.includes(node.id)
+              }
             >
               {text}
             </text>

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { projectEditorialEntityLinks } from '../lib/editorial-entity-links.ts';
 import { buildPublicEntityDirectory } from '../lib/public-exploration-core.ts';
 import { buildResourceGraph } from '../lib/build-resource-graph.ts';
+import { latestResourceSignals } from '../lib/resource-graph.ts';
 
 const topics = [
   { id: 'ai', name: '人工智能', parentId: null },
@@ -90,6 +91,52 @@ test('retains the entire directory including isolated resources with unmapped to
     signals: [],
     relations: [],
   });
+});
+
+test('orders graph signals by event instant within a day and keeps date-only display values', () => {
+  const catalog = [entity('org', 'company'), entity('person', 'person')];
+  const graph = buildResourceGraph(
+    directory(
+      [
+        { ...signal('a', ['org'], ['chips']), occurred_at: '2026-12-08T19:00:00+08:00' },
+        { ...signal('z', ['org', 'person'], ['llm']), occurred_at: '2026-12-08T12:00:00Z' },
+        { ...signal('y', ['person'], ['ai']), occurred_at: '2026-12-08T12:00:00.001Z' },
+      ],
+      catalog,
+    ),
+    topics,
+  );
+  assert.deepEqual(
+    graph.signals.map(({ id, date }) => [id, date]),
+    ['y', 'z', 'a'].map((id) => [id, '2026-12-08']),
+  );
+  assert.deepEqual(latestResourceSignals(graph, 2), graph.signals.slice(0, 2));
+});
+
+test('selects up to ten distinct public headlines with visible resources for the tour', () => {
+  const entries = Array.from({ length: 11 }, (_, i) => ({
+    id: String(i),
+    date: '2026-12-08',
+    title: `公开信号 ${i}`,
+    resourceIds: ['missing', 'org'],
+    domainIds: [],
+  }));
+  const graph = {
+    resources: [entity('org', 'company')],
+    domains: [],
+    relations: [],
+    signals: [
+      { ...entries[0], title: undefined },
+      { ...entries[0], title: '   ' },
+      { ...entries[0], resourceIds: ['missing'] },
+      entries[0],
+      { ...entries[0], title: '重复' },
+      ...entries.slice(1),
+    ],
+  };
+  assert.deepEqual(latestResourceSignals(graph), entries.slice(0, 10));
+  assert.deepEqual(latestResourceSignals(graph, 0), []);
+  assert.deepEqual(latestResourceSignals({ ...graph, resources: [] }), []);
 });
 
 test('preserves registered relationship direction and never counts a registration as a shared signal', () => {

@@ -22,7 +22,7 @@ export function buildResourceGraph(
   registeredRelations: readonly SeedRelation[] = [],
 ): ResourceGraph {
   const resources: ResourceGraphResource[] = [];
-  const signals = new Map<string, ResourceGraphSignal>();
+  const signals = new Map<string, { eventTime: number; entry: ResourceGraphSignal }>();
   const domainCounts = new Map<string, number>();
   const resolveDomains = createTopicDomainResolver(topics);
 
@@ -35,7 +35,7 @@ export function buildResourceGraph(
     for (const signal of entity.signals) {
       if (seen.has(signal.id)) continue;
       seen.add(signal.id);
-      let entry = signals.get(signal.id);
+      let entry = signals.get(signal.id)?.entry;
       if (!entry) {
         const domainIds = resolveDomains(signal.topics);
         for (const id of domainIds) domainCounts.set(id, (domainCounts.get(id) ?? 0) + 1);
@@ -46,7 +46,8 @@ export function buildResourceGraph(
           resourceIds: [],
           domainIds,
         };
-        signals.set(signal.id, entry);
+        // Keep sub-day ordering without sending another timestamp to the browser.
+        signals.set(signal.id, { eventTime: Date.parse(signal.occurred_at), entry });
       }
       entry.resourceIds.push(entity.id);
     }
@@ -85,8 +86,8 @@ export function buildResourceGraph(
     resources,
     domains,
     relations,
-    signals: [...signals.values()].sort(
-      (a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id),
-    ),
+    signals: [...signals.values()]
+      .sort((a, b) => b.eventTime - a.eventTime || a.entry.id.localeCompare(b.entry.id))
+      .map(({ entry }) => entry),
   };
 }

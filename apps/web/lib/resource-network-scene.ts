@@ -17,6 +17,7 @@ type SceneEvents = {
 };
 export interface ResourceScene {
   select(focusId?: string, neighborId?: string): void;
+  tour(rotate: boolean, ids: readonly string[]): void;
   resize(width: number, height: number): void;
   zoom(factor: number): void;
   fit(): void;
@@ -110,17 +111,20 @@ function createGeometry(space: Space) {
   };
   const mutedEdge = new THREE.Color('#273447');
   const ink = new THREE.Color(),
+    white = new THREE.Color('#ffffff'),
     dark = new THREE.Color(background),
     object = new THREE.Object3D();
-  function highlight(focus?: SpaceNode, peer?: SpaceNode) {
+  function highlight(focus?: SpaceNode, peer?: SpaceNode, featured?: Set<SpaceNode>) {
     for (const node of space.nodes) {
       const active = node === focus || node === peer;
+      const spotlight = !focus && featured?.has(node);
       const visible = !focus || active || (!peer && space.neighbors[focus.index]!.has(node.index));
       object.position.set(node.x, node.y, node.z);
-      object.scale.setScalar(node.radius * (active ? 1.38 : 1));
+      object.scale.setScalar(node.radius * (spotlight ? 1.65 : active ? 1.38 : 1));
       object.updateMatrix();
       markers.setMatrixAt(node.index, object.matrix);
       ink.set(palette[node.kind]);
+      if (spotlight) ink.lerp(white, 0.45);
       if (!visible) ink.lerp(dark, 0.8);
       markers.setColorAt(node.index, ink);
       const halo = domains.get(node.index);
@@ -136,8 +140,10 @@ function createGeometry(space: Space) {
         : edge.a.kind === 'domain' || edge.b.kind === 'domain'
           ? edgePalette.domain
           : edgePalette.shared;
-      const highlighted = incident && (!peer || edge.a === peer || edge.b === peer);
-      const color = !focus ? colors.base : highlighted ? colors.bright : mutedEdge;
+      const highlighted = focus
+        ? incident && (!peer || edge.a === peer || edge.b === peer)
+        : featured?.has(edge.a) && featured.has(edge.b);
+      const color = highlighted ? colors.bright : focus ? mutedEdge : colors.base;
       edgeColors.setXYZ(i * 2, color.r, color.g, color.b);
       edgeColors.setXYZ(i * 2 + 1, color.r, color.g, color.b);
     }
@@ -227,6 +233,8 @@ function mountScene(
   camera.far = 3500;
   const controls = graph.controls() as OrbitControls;
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  // The graph passes elapsed time to OrbitControls on its existing render loop.
+  controls.autoRotateSpeed = 0.75;
   controls.enablePan = true;
   controls.dampingFactor = 0.12;
   controls.rotateSpeed = 0.75;
@@ -261,6 +269,8 @@ function mountScene(
     fitDistance = 200,
     overviewCamera = true;
   let selected: SpaceNode | undefined, peer: SpaceNode | undefined, hovered: SpaceNode | undefined;
+  let tourIds: readonly string[] = [];
+  const featured = new Set<SpaceNode>();
   let dead = false,
     visible = true,
     playing = true,
@@ -307,14 +317,17 @@ function mountScene(
     if (dead || !visible || !width || !height) return;
     project();
     const priority = [selected, peer, hovered].filter((n) => n !== undefined);
+    if (!selected) priority.push(...featured);
     const occupied: { x: number; y: number; width: number }[] = [],
       shown = new Set<string>();
     const overviewLabelCount =
       width < 500 ? 5 : Math.min(14, Math.max(7, Math.floor((width * height) / 43000)));
     const zoomFactor = fitDistance / Math.max(1, camera.position.distanceTo(controls.target));
     const limit = Math.ceil(overviewLabelCount * Math.min(3, Math.max(1, Math.sqrt(zoomFactor))));
-    for (const n of [...priority, ...space.ranked]) {
+    // Rotation runs this every frame. Avoid copying the complete node ranking.
+    for (let i = 0; i < priority.length + space.ranked.length; i++) {
       if (shown.size >= limit) break;
+      const n = priority[i] ?? space.ranked[i - priority.length]!;
       if (shown.has(n.id)) continue;
       if (
         selected &&
@@ -356,7 +369,11 @@ function mountScene(
         labels.set(n.id, label);
       }
       label.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-      label.setAttribute('aria-pressed', String(n === selected || n === peer));
+      const pressed = String(n === selected || n === peer);
+      if (label.getAttribute('aria-pressed') !== pressed)
+        label.setAttribute('aria-pressed', pressed);
+      const spotlight = String(!selected && featured.has(n));
+      if (label.dataset.spotlight !== spotlight) label.dataset.spotlight = spotlight;
       occupied.push({ x, y, width: textWidth });
       shown.add(n.id);
     }
@@ -382,8 +399,10 @@ function mountScene(
       playing = true;
       graph.resumeAnimation();
     }
-    clearTimeout(idle);
-    idle = window.setTimeout(pause, 600);
+    if (!controls.autoRotate) {
+      clearTimeout(idle);
+      idle = window.setTimeout(pause, 600);
+    }
   }
   function changed() {
     dirty = true;
@@ -401,10 +420,29 @@ function mountScene(
     controls.removeEventListener('start', manual);
   });
   function updateMotion() {
-    controls.enableDamping = !motion.matches;
+    controls.enableDamping = !motion.matches && !controls.autoRotate;
   }
   motion.addEventListener('change', updateMotion, listener);
   updateMotion();
+  function tour(rotate: boolean, ids: readonly string[]) {
+    if (dead) return;
+    if (controls.autoRotate !== rotate) {
+      clearTimeout(idle);
+      controls.autoRotate = rotate;
+      updateMotion();
+      wake();
+    }
+    if (tourIds === ids) return;
+    tourIds = ids;
+    featured.clear();
+    for (const id of ids) {
+      const node = space.byId.get(id);
+      if (node) featured.add(node);
+    }
+    mesh.highlight(selected, peer, featured);
+    scheduleLabels();
+    wake();
+  }
   function cameraFit(target: THREE.Vector3, direction: THREE.Vector3, subset: SpaceNode[]) {
     const right = new THREE.Vector3().crossVectors(camera.up, direction).normalize(),
       up = new THREE.Vector3().crossVectors(direction, right);
@@ -445,13 +483,23 @@ function mountScene(
   }
   function resize(w: number, h: number) {
     if (dead || w <= 0 || h <= 0 || (w === width && h === height)) return;
+    const heading =
+      overviewCamera && width && height
+        ? camera.position.clone().sub(controls.target).normalize()
+        : initialDirection;
     width = w;
     height = h;
     graph.width(w).height(h);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    fitDistance = cameraFit(center, initialDirection, space.nodes);
-    if (overviewCamera) fit(false);
+    // Fit the whole orbit, not just the first projection. The 13% padding in
+    // cameraFit covers the arcs between the twelve samples.
+    fitDistance = 0;
+    for (let i = 0; i < 12; i++) {
+      const direction = initialDirection.clone().applyAxisAngle(camera.up, (i * Math.PI) / 6);
+      fitDistance = Math.max(fitDistance, cameraFit(center, direction, space.nodes));
+    }
+    if (overviewCamera) move(center, heading, fitDistance, false);
     else changed();
   }
   function select(id?: string, otherId?: string) {
@@ -462,7 +510,7 @@ function mountScene(
     selected = focus;
     peer = focus && other && space.neighbors[focus.index]!.has(other.index) ? other : undefined;
     hovered = undefined;
-    mesh.highlight(selected, peer);
+    mesh.highlight(selected, peer, featured);
     if (selected) {
       overviewCamera = false;
       const target = world[selected.index]!.clone(),
@@ -473,10 +521,7 @@ function mountScene(
         distance = Math.max(distance * 0.8, cameraFit(target, direction, [selected, peer]));
       }
       move(target, direction, Math.max(controls.minDistance, distance), true);
-    } else {
-      wake();
-      scheduleLabels();
-    }
+    } else fit();
   }
   function zoom(factor: number) {
     if (dead || !Number.isFinite(factor) || factor <= 0) return;
@@ -665,6 +710,7 @@ function mountScene(
   resize(host.clientWidth, host.clientHeight);
   return {
     select,
+    tour,
     resize,
     fit,
     zoom,
