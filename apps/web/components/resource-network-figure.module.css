@@ -1,5 +1,5 @@
 .figure {
-  --paper: color-mix(in srgb, var(--surface) 78%, var(--surface-soft));
+  --paper: var(--page);
   margin: 0;
   min-width: 0;
   position: relative;
@@ -224,8 +224,8 @@
   margin: 0;
   min-width: 0;
   overflow: hidden;
-  background: #030817;
-  color: #ebf4ff;
+  background: var(--page);
+  color: var(--ink);
   container-type: inline-size;
 }
 .spaceToolbar {
@@ -237,14 +237,14 @@
   padding: 8px 14px 0;
 }
 .spaceHint {
-  color: #adc1d4;
+  color: var(--muted);
   font-size: 0.75rem;
 }
 .spaceTools {
   display: inline-flex;
   align-items: stretch;
   margin-inline-start: auto;
-  border: 1px solid #2d4364;
+  border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
 }
@@ -252,7 +252,7 @@
   min-width: 38px;
   min-height: 36px;
   border: 0;
-  background: #0c1930;
+  background: var(--surface);
   color: inherit;
   font: inherit;
   font-size: 1.15rem;
@@ -260,17 +260,17 @@
 }
 .spaceTools button:last-child {
   padding: 0 11px;
-  border-inline-start: 1px solid #40516a;
+  border-inline-start: 1px solid var(--line);
   font-size: 0.8rem;
 }
 .spaceTools button:hover {
-  background: #243d57;
+  background: var(--surface-soft);
 }
 .spaceTools button:disabled {
   opacity: 0.5;
 }
 .spaceTools button:focus-visible {
-  outline: 2px solid #a7e4ff;
+  outline: 2px solid var(--brand-bright);
   outline-offset: -3px;
 }
 .spaceViewport {
@@ -289,7 +289,7 @@
   top: 50%;
   inset-inline: 0;
   text-align: center;
-  color: #adc1d4;
+  color: var(--muted);
   font-size: 0.85rem;
 }
 @container (max-width: 480px) {

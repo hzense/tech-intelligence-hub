@@ -3,11 +3,14 @@
   --graph-domain: #7958b7;
   --graph-person: #ad652c;
   --graph-org: #147c95;
+  --graph-signal: #00796f;
 }
 :global(:root[data-theme='dark']) .directory {
-  --graph-domain: #ae99ff;
-  --graph-person: #ffbb7a;
-  --graph-org: #59cbe8;
+  color-scheme: dark;
+  --graph-domain: #b196ff;
+  --graph-person: #ffab63;
+  --graph-org: #44e1ff;
+  --graph-signal: #5bffdd;
 }
 .header,
 .controls,
@@ -156,6 +159,7 @@
   border-radius: 14px;
 }
 .map {
+  background: var(--page);
   overflow: hidden;
 }
 .mapHeading,
@@ -202,7 +206,8 @@
   cursor: pointer;
 }
 .playback {
-  color: var(--brand);
+  color: var(--graph-signal);
+  border-color: color-mix(in srgb, var(--graph-signal) 36%, var(--line));
   padding: 6px 10px;
   margin-block: -4px;
 }
@@ -618,7 +623,7 @@
   color: var(--ink);
 }
 .explorer::backdrop {
-  background: var(--page, #0a1322);
+  background: var(--page);
 }
 :global(html):has(.explorer[data-fullscreen='true']),
 :global(body):has(.explorer[data-fullscreen='true']) {
@@ -790,35 +795,4 @@
     padding: 3px 0;
     font-size: 0.76rem;
   }
-}
-
-.explorer[data-fullscreen='true']:has([data-renderer='3d']),
-.map:has([data-renderer='3d']) {
-  color-scheme: dark;
-  --line: #203150;
-  --page: #040918;
-  --ink: #eef6ff;
-  --surface: #0a1429;
-  --surface-soft: #111f37;
-  --muted: #afc3df;
-  --brand: #76f1da;
-  --brand-bright: #69dbff;
-  --graph-domain: #b196ff;
-  --graph-person: #ffab63;
-  --graph-org: #44e1ff;
-  color: var(--ink);
-}
-.explorer[data-fullscreen='true']:has([data-renderer='3d']) .latest {
-  border-color: #286173;
-  box-shadow: inset 0 0 32px rgb(52 183 197 / 6%);
-}
-.map:has([data-renderer='3d']) {
-  --surface: #030817;
-}
-.map:has([data-renderer='3d']) .playback {
-  border-color: #305968;
-  background: #102637;
-}
-.map:has([data-renderer='3d']) .playback:hover {
-  border-color: currentColor;
 }

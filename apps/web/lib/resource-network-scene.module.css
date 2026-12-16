@@ -12,7 +12,11 @@
 .container canvas:active {
   cursor: grabbing;
 }
+.container {
+  background: var(--page);
+}
 .labels {
+  z-index: 1;
   pointer-events: none;
 }
 .label {
@@ -27,8 +31,8 @@
   overflow: hidden;
   border: none;
   border-radius: 4px;
-  background: rgb(10 19 34 / 82%);
-  color: #ccdfed;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  color: var(--ink);
   font:
     500 11px/16px system-ui,
     sans-serif;
@@ -38,36 +42,22 @@
   pointer-events: auto;
 }
 .label[data-kind='domain'] {
-  color: #ece7ff;
+  color: color-mix(in srgb, var(--graph-domain) 60%, var(--ink));
   font-weight: 650;
 }
 .label[data-spotlight='true'] {
   padding: 2px 6px;
-  color: #e4fffc;
+  color: var(--ink);
   font-size: 12px;
-  background: #082438;
+  background: color-mix(in srgb, var(--graph-signal) 10%, var(--surface));
   box-shadow:
-    inset 0 0 0 1px #60e7d4,
-    0 0 15px #47e5d74d;
+    inset 0 0 0 1px var(--graph-signal),
+    0 0 15px color-mix(in srgb, var(--graph-signal) 28%, transparent);
   font-weight: 650;
 }
 .label[aria-pressed='true'],
 .label:focus-visible {
-  outline: 1px solid #8cc9ed;
-  color: white;
-}
-.container {
-  background: #030817;
-}
-.container::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(ellipse at 30% 52%, rgb(20 100 155 / 13%), transparent 57%),
-    radial-gradient(ellipse at 75% 47%, rgb(72 38 160 / 12%), transparent 55%);
-}
-.labels {
-  z-index: 1;
+  outline: 1px solid var(--brand-bright);
+  background: var(--surface);
+  color: var(--ink);
 }

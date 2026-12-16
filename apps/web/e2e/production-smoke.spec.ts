@@ -227,6 +227,39 @@ function graphLabelPositions(diagram: Locator) {
     .evaluateAll((labels) => labels.map((label) => label.style.transform));
 }
 
+function pageBackground(page: Page) {
+  return page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+}
+
+test('Resource graph follows the page theme on the same 3D canvas', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  await page.goto('/resources');
+  const figure = page.getByRole('figure', { name: '全局资源关系图' });
+  await expect(figure).toHaveAttribute('data-renderer', '3d');
+  const canvas = (await figure.locator('canvas').elementHandle())!;
+  const toggle = page.getByRole('button', { name: '切换亮色或暗色主题' });
+  const clearColor = () =>
+    canvas.evaluate((node) => {
+      const gl = (node as HTMLCanvasElement).getContext('webgl2')!;
+      const rgba = gl.getParameter(gl.COLOR_CLEAR_VALUE) as Float32Array;
+      const rgb = Array.from(rgba.slice(0, 3), (channel) => Math.round(channel * 255));
+      return `rgb(${rgb.join(', ')})`;
+    });
+  const expectTheme = async (theme: string, previous?: string) => {
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    if (previous) await expect(page.locator('body')).not.toHaveCSS('background-color', previous);
+    const background = await pageBackground(page);
+    await expect(figure).toHaveCSS('background-color', background);
+    await expect.poll(clearColor).toBe(background);
+    return background;
+  };
+  const light = await expectTheme('light');
+  await toggle.click();
+  const dark = await expectTheme('dark', light);
+  await toggle.click();
+  expect(await expectTheme('light', dark)).toBe(light);
+});
+
 // Observe the time sent to the shader independently of camera motion and frame rate.
 function observeSignalClock(page: Page) {
   return page.addInitScript(() => {
@@ -578,6 +611,9 @@ test('Resource graph draws WebGL meshes and rotates, zooms and restores their pr
 });
 
 async function expectGraphToFillViewport(workspace: Locator) {
+  const background = await pageBackground(workspace.page());
+  await expect(workspace).toHaveCSS('background-color', background);
+  await expect(workspace.getByRole('figure')).toHaveCSS('background-color', background);
   await expect
     .poll(() =>
       workspace.evaluate((element) => {
