@@ -240,6 +240,34 @@ test('body-end structured news needs the exact rendered headline and one article
   assert.deepEqual(collectSourcePublicationDates(mismatched), []);
 });
 
+test('JSON-LD inside a story must agree with the heading of that story, even on a multi-story page', () => {
+  const metadata = (headline) =>
+    `<script type="application/ld+json">${JSON.stringify({ '@type': 'TechArticle', headline, datePublished: '2026-12-11' })}</script>`;
+  for (const tag of ['main', 'article']) {
+    const body = `<${tag}><h1>Battery development</h1><p>NASA launched a mission.</p>`;
+    const unrelated = publicationSource(body + metadata('An unrelated report') + `</${tag}>`);
+    assert.deepEqual(collectSourcePublicationDates(unrelated), []);
+    assert.equal(
+      unrelated.fragments.some((f) => f.text.includes('2026-12-11')),
+      false,
+    );
+    const related = publicationSource(body + metadata('Battery development') + `</${tag}>`);
+    assert.equal(collectSourcePublicationDates(related)[0].date, '2026-12-11');
+  }
+  const page = publicationSource(
+    '<article><h1>First</h1><p>First article.</p>' +
+      metadata('Second') +
+      '</article>' +
+      '<article><h1>Second</h1><p>Second article.</p>' +
+      metadata('Second') +
+      '</article>',
+  );
+  assert.deepEqual(
+    collectSourcePublicationDates(page).map((hint) => hint.fragment_ids),
+    [['fragment-2']],
+  );
+});
+
 test('unrelated entities, updated header properties, event and retrieval dates supply no hints', () => {
   const source = publicationSource(
     '<head><meta name="date" content="2026-12-14"><meta name="lastModified" content="2026-12-14">' +

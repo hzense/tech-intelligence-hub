@@ -28,7 +28,10 @@ import {
   missingGenerationResources,
   normalizePrivateSource,
 } from '../../../../packages/ingestion/src/signal-generation-contract.mjs';
-import { sourcePublicationDateEvidence } from '../../../../packages/ingestion/src/source-publication-date.mjs';
+import {
+  createClaimSourceMatcher,
+  sourcePublicationDateEvidence,
+} from '../../../../packages/ingestion/src/source-publication-date.mjs';
 import { completeGenerationResources } from '../../../../packages/ingestion/src/generation-resource-completion.mjs';
 import {
   organizationNameKey,
@@ -150,6 +153,20 @@ async function material(owner: string, runId: string, index: number) {
     sourceUrls: [],
   };
   const resources = prefill?.resources ?? candidate.resources ?? original.candidate.resources;
+  // Verify previously generated references as well as additions. Supplemental
+  // resources have their own source URLs and are not indexed against this page.
+  let automaticEvidenceIssue: string | undefined;
+  if (source) {
+    const sameArticle = createClaimSourceMatcher(original.candidate, source);
+    if (candidate.event_date_evidence.some((ref) => !sameArticle(ref, 'date')))
+      automaticEvidenceIssue = '发布日期证据与主张无法定位到同一篇原文，请人工核对。';
+    else if (
+      prefill?.resources === undefined &&
+      (candidate.persons.some((person) => person.evidence.some((ref) => !sameArticle(ref))) ||
+        resources?.some((resource) => resource.evidence.some((ref) => !sameArticle(ref))))
+    )
+      automaticEvidenceIssue = '人物或组织证据与主张无法定位到同一篇原文，请人工核对。';
+  }
   // Recompute against both the immutable candidate and the current enrichment.
   // A short resource list must never silently erase a declared participant.
   const missingResourceDetails =
@@ -198,6 +215,7 @@ async function material(owner: string, runId: string, index: number) {
     ...(loadedRevision === undefined ? {} : { loadedRevision }),
     content,
     warnings,
+    ...(automaticEvidenceIssue ? { automaticEvidenceIssue } : {}),
     ...(publicationDateSuggestion ? { publicationDateSuggestion } : {}),
     sourceOptions: [...new Set([...originalSourceOptions, ...(prefill?.sourceOptions ?? [])])],
     ...(resources === undefined

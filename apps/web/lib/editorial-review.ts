@@ -73,6 +73,7 @@ export type EditorialDashboard = {
   resourceOptions?: EditorialResourceOption[];
   resourceSourceOptions?: EditorialResourceSourceOption[];
   resourcePublicationReady?: boolean;
+  automaticEvidenceIssue?: string;
   publicationDateSuggestion?: {
     date: string;
     evidence: Array<{ fragment_id: string; quote: string }>;

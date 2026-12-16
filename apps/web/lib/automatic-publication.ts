@@ -137,6 +137,7 @@ export function automaticPublicationPreview(
     if (name) organizations.add(name);
   }
   if (!dashboard.configured) reasons.push('发布服务尚未就绪。');
+  if (dashboard.automaticEvidenceIssue) reasons.push(dashboard.automaticEvidenceIssue);
   if (dashboard.warnings.length) reasons.push('补全或补证资料读取尚未确认，请恢复读取后再发布。');
   if (content.dateBasis !== 'source_published') reasons.push('未绑定原文发布日期规则。');
   if (policy.collection) {

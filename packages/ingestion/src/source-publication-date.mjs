@@ -128,6 +128,7 @@ function articleMetadataScopes(source) {
   for (const { metadata, body } of articles.values()) {
     const dates = new Set();
     const labels = new Map();
+    let readingTimes = 0;
     let evidence = null,
       invalid = false;
     for (const fragment of metadata) {
@@ -149,6 +150,12 @@ function articleMetadataScopes(source) {
     for (const fragment of body) {
       const parts = paragraphs(fragment.text);
       for (const [index, part] of parts.entries()) {
+        // A single byline can include a reading estimate. Repeated footers
+        // indicate a list even if each story omits its own publication date.
+        if (readingTime.test(part.text)) {
+          readingTimes++;
+          if (readingTimes > 1 || metadataDate(parts[index + 1]?.text ?? '')) invalid = true;
+        }
         const match = publicationLabel.exec(part.text);
         if (!match) continue;
         if (!labels.has(fragment.id)) labels.set(fragment.id, []);
@@ -166,12 +173,6 @@ function articleMetadataScopes(source) {
         )
           evidence ??= { fragment_id: fragment.id, quote: part.text };
       }
-      if (
-        parts.some(
-          (part, i) => readingTime.test(part.text) && metadataDate(parts[i + 1]?.text ?? ''),
-        )
-      )
-        invalid = true;
     }
     if (!metadata.length && !labels.size) continue;
     for (const fragment of body) boundFragments.add(fragment.id);
@@ -181,6 +182,7 @@ function articleMetadataScopes(source) {
       evidence,
       kind: 'article_metadata',
       fragmentIds: new Set(body.map(({ id }) => id)),
+      metadataIds: metadata.map(({ id }) => id),
       labels,
     });
   }
@@ -282,9 +284,10 @@ export function collectSourcePublicationDates(source) {
   }));
 }
 
-function referenceScope(reference, index) {
-  const { text, ranges, whole } = index.get(reference.fragment_id) ?? {};
+function referenceScope(reference, index, date = false) {
+  const { text, ranges, whole, dateOnly } = index.get(reference.fragment_id) ?? {};
   if (!text || !reference.quote) return null;
+  if (dateOnly) return date && text.includes(reference.quote) ? dateOnly : null;
   if (!ranges.length) return whole && text.includes(reference.quote) ? whole : null;
   let from = 0,
     scope = null;
@@ -294,14 +297,17 @@ function referenceScope(reference, index) {
     const end = start + reference.quote.length;
     const attached = ranges.filter((hint) =>
       hint.kind === 'article_metadata'
-        ? !hint.labels
+        ? date ||
+          !hint.labels
             .get(reference.fragment_id)
             ?.some((part) => start >= part.start && end <= part.end)
-        : start >= hint.start &&
-          end <= hint.end &&
-          (hint.kind === 'news_card'
-            ? start < hint.bodyEnd
-            : !(start >= hint.labelStart && end <= hint.labelEnd)),
+        : date
+          ? start >= (hint.labelStart ?? hint.start) && end <= hint.end
+          : start >= hint.start &&
+            end <= hint.end &&
+            (hint.kind === 'news_card'
+              ? start < hint.bodyEnd
+              : !(start >= hint.labelStart && end <= hint.labelEnd)),
     );
     // Repeated quotes outside a dated card, or quotes spanning unrelated cards,
     // cannot establish which news item the claim belongs to.
@@ -316,9 +322,11 @@ function publicationIndex(source) {
   const hints = scopes(source);
   if (!hints.length) return;
   const index = new Map(source.fragments.map(({ id, text }) => [id, { text, ranges: [] }]));
-  for (const hint of hints)
+  for (const hint of hints) {
+    for (const id of hint.metadataIds ?? []) index.get(id).dateOnly = hint;
     for (const id of hint.fragmentIds ?? [hint.evidence.fragment_id])
       index.get(id).ranges.push(hint);
+  }
   return index;
 }
 
@@ -337,31 +345,43 @@ function claimScope(candidate, index) {
   return hint;
 }
 
-// For participant evidence only. A card boundary or a semantic article remains
+// A card boundary or a semantic article remains
 // meaningful even when the publication date is unknown or disputed.
 export function createClaimSourceMatcher(candidate, source) {
   const index = publicationIndex(source) ?? new Map();
   const plain = [];
+  const sections = [];
+  const footerCounts = new Map();
   for (const { id, text, locator } of source.fragments) {
     const region = locator?.region ?? '';
     if (region.startsWith('html ancillary;') || region.endsWith('; publication metadata')) continue;
-    const article = articleRegion.exec(region);
+    const article = articleRegion.exec(region)?.[1];
     const parts = paragraphs(text);
-    const ranges = [];
     const footers = parts.flatMap((part, i) => (readingTime.test(part.text) ? [i] : []));
+    footerCounts.set(article, (footerCounts.get(article) ?? 0) + footers.length);
+    sections.push({ id, text, article, parts, footers });
+  }
+  for (const { id, text, article, parts, footers } of sections) {
+    const ranges = [];
     for (const i of footers) {
       if (i < 2) continue;
       // One reading-time byline followed by prose is not a card list.
-      if (footers.length === 1 && parts[i + 1] && !metadataDate(parts[i + 1].text)) continue;
-      const end = parts[i - 1].end;
-      ranges.push({ kind: 'news_card', start: parts[i - 2].start, end, bodyEnd: end });
+      const dated = metadataDate(parts[i + 1]?.text ?? '');
+      if (footerCounts.get(article) === 1 && parts[i + 1] && !dated) continue;
+      const bodyEnd = parts[i - 1].end;
+      ranges.push({
+        kind: 'news_card',
+        start: parts[i - 2].start,
+        end: dated ? parts[i + 1].end : bodyEnd,
+        bodyEnd,
+      });
     }
     if (ranges.length) index.set(id, { text, ranges });
     else if (!index.get(id)?.ranges.length) {
       const labels = parts.filter((part) => publicationLabel.test(part.text));
       if (labels.length > 1) continue;
       if (!article && !labels.length) plain.push({ id, text });
-      else index.set(id, { text, ranges, whole: article?.[1] ?? id });
+      else index.set(id, { text, ranges, whole: article ?? id });
     }
   }
   // Only an ordinary unsegmented document can join unmarked fragments.
@@ -369,7 +389,8 @@ export function createClaimSourceMatcher(candidate, source) {
   for (const { id, text } of plain)
     index.set(id, { text, ranges: [], whole: unsegmented ? 'document' : id });
   const target = claimScope(candidate, index);
-  return (reference) => Boolean(target && target === referenceScope(reference, index));
+  return (reference, kind) =>
+    Boolean(target && target === referenceScope(reference, index, kind === 'date'));
 }
 
 function candidateEvidence(candidate, index) {

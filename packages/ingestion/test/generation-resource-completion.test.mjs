@@ -129,6 +129,51 @@ test('requires a single corroborated subject for an empty organization list and 
   assert.deepEqual(ambiguous.completed.organizations, []);
 });
 
+test('a repeated description of an organization never establishes a proper name', () => {
+  for (const name of [
+    '初创公司',
+    '美国公司',
+    '本土公司',
+    '科技初创公司',
+    '本地大学',
+    '知名大学',
+    '民营公司',
+    '海外公司',
+    '多家海外初创公司',
+    '美国知名科技公司',
+    '国内公立大学',
+    '一家大型公司',
+  ]) {
+    const text = `${name}发布了新的人工智能芯片。`;
+    for (const organizations of [[], [name]]) {
+      const { original, completed } = fixture(text, {
+        title: text,
+        summary: text,
+        claims: [{ text, evidence: [ref(text)] }],
+        organizations,
+      });
+      assert.equal(completed, original, name);
+      assert.deepEqual(completed.resources, []);
+      if (organizations.length) assert.ok(completed.issues.includes('needs_resource_details'));
+    }
+  }
+  for (const name of ['华中科技大学', '中国科学院', '星图科技有限公司']) {
+    const text = `${name}发布了新的人工智能芯片。`;
+    assert.deepEqual(fixture(text, { title: text }).completed.organizations, [name]);
+  }
+});
+
+test('derived references use trimmed, independently locatable quotes without changing the claim', () => {
+  const sentence = 'NASA launched a new mission.';
+  const quote = `  ${sentence}\n`;
+  const fields = { organizations: ['NASA'] };
+  const { completed } = fixture(`${quote}More details.`, fields, quote);
+  assert.deepEqual(completed.resources, [resource('NASA', 'institution', ref(sentence))]);
+  assert.deepEqual(completed.claims[0].evidence, [ref(quote)]);
+  const repeated = fixture(`${quote}More details. ${sentence}`, fields, quote);
+  assert.deepEqual(repeated.completed.resources, []);
+});
+
 test('only separates co-participants at an unambiguous boundary of declared names', () => {
   const organizations = [
     'Wuhan University of Technology',

@@ -77,6 +77,9 @@ test('the four dated news cards fill null publication dates from their own claim
     assert.ok(original.text.includes(evidence.quote));
     assert.equal(evidence.quote, '3 min read\n\nOct 23, 2026');
     assert.equal(evidence.fragment_id, candidate.claims[0].evidence[0].fragment_id);
+    const same = createClaimSourceMatcher(candidate, source);
+    assert.ok(same(evidence, 'date'));
+    assert.equal(same(evidence), false);
   }
   assert.deepEqual({ source, result }, before);
   assert.deepEqual(completeSourcePublicationDates(completed, source), completed);
@@ -347,6 +350,7 @@ test('participant matching permits other sections of the same article without bo
     ]);
     const same = createClaimSourceMatcher(draft([ref('fragment-1', first)]), source);
     assert.equal(same(ref('fragment-2', second)), true);
+    if (dates.length) assert.ok(same(ref('fragment-3', dates[0]), 'date'));
     for (const fragment of source.fragments.slice(2))
       assert.equal(same(ref(fragment.id, fragment.text)), false);
   }
@@ -385,6 +389,24 @@ test('article labels reject conflicting metadata, ambiguous times and publicatio
     const result = assess(source, [draft([ref('fragment-2', body)])]);
     assert.deepEqual(collectSourcePublicationDates(source), []);
     assert.deepEqual(completeSourcePublicationDates(result, source), result);
+  }
+});
+
+test('a news list without dated footers cannot inherit the page date across packing boundaries', () => {
+  const lead = 'Latest news\n\nPublished: Dec 14, 2026';
+  const first = 'First story\n\nNASA launched a mission.\n\n3 min read';
+  const second = 'Second story\n\nAWS launched a new service.\n\n4 min read';
+  for (const body of [[lead, first, second], [[lead, first, second].join('\n\n')]]) {
+    const source = articleSource(body, ['datePublished: 2026-12-14']);
+    const claim = draft([ref(`fragment-${body.length}`, 'AWS launched a new service.')]);
+    assert.deepEqual(collectSourcePublicationDates(source), []);
+    assert.equal(sourcePublicationDateEvidence(claim, source), undefined);
+    const same = createClaimSourceMatcher(claim, source);
+    assert.equal(
+      same(ref(`fragment-${body.length + 1}`, 'datePublished: 2026-12-14'), 'date'),
+      false,
+    );
+    assert.equal(same(ref(`fragment-${body.length === 1 ? 1 : 2}`, 'NASA')), false);
   }
 });
 

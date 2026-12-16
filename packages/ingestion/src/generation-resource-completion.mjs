@@ -151,6 +151,21 @@ function corroboratedName(name, candidate, claim) {
   );
 }
 
+// A location, industry or other description can be repeated verbatim in every
+// generated field. Require a distinctive name beyond the generic qualifiers.
+function genericOrganization(name) {
+  const label = name.normalize('NFKC').replace(/\s+/gu, ' ').trim();
+  if (
+    /^(?:某|该|这家|若干|[一二三四五六七八九十两几多各数\d]+[家所个]|(?:A|An|The) )/iu.test(label)
+  )
+    return true;
+  const stem = label.replace(/(?:(?:股份)?(?:有限)?公司|大学|研究院|研究所|协会|基金会)$/u, '');
+  if (stem === label) return false;
+  return /^(?:美国|中国|日本|英国|德国|法国|韩国|欧洲|国内|国外|海外|本地|当地|本土|全球|国际|民营|国有|私营|私立|公立|外资|上市|子|母|知名|著名|领先|顶尖|头部|大型|中小型|小型|初创|新创|创业|科技|技术|人工智能|互联网|软件|芯片|半导体|云计算|自动驾驶|航天|AI| )*$/iu.test(
+    stem,
+  );
+}
+
 /** For validated drafts only. Never change assessment or hash inputs on historical reads. */
 export function completeGenerationResources(
   candidate,
@@ -191,17 +206,17 @@ export function completeGenerationResources(
       !resourceNameMention(name, evidence.quote)
     )
       return;
-    resources.push({ name, type, introduction: null, event_role, evidence: [evidence] });
+    // The editorial store trims quotes. Reject a reference if that would
+    // make its location ambiguous, without changing the saved claim itself.
+    const quote = evidence.quote.trim();
+    const reference = quote === evidence.quote ? evidence : { ...evidence, quote };
+    if (reference !== evidence && !supports(reference)) return;
+    resources.push({ name, type, introduction: null, event_role, evidence: [reference] });
     used.add(key(name));
   }
   function propose(name, type, evidence) {
     if (!name || [...name].length > 200 || people.has(key(name)) || used.has(key(name))) return;
-    if (
-      /^(?:某|该|这家|若干|[一二三四五六七八九十两几多各数\d]+[家所个]|(?:A|The) )|^(?:大学|研究院|研究所|协会|基金会|(?:科技|人工智能|互联网|软件|上市|子|母)?公司)$/u.test(
-        name,
-      )
-    )
-      return;
+    if (genericOrganization(name)) return;
     const known = resolveOrganizationType(name);
     if (known === null || (known && type && known !== type)) {
       proposals.set(key(name), { type: 'ambiguous' });
@@ -271,6 +286,7 @@ export function completeGenerationResources(
       if (
         resource.type !== 'person' &&
         organizations.length < limits.organizations.maxItems &&
+        !genericOrganization(resource.name) &&
         resource.evidence.every(sameArticle)
       )
         organizations.push(resource.name);

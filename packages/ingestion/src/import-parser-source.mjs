@@ -97,7 +97,7 @@ class HTMLText(HTMLParser):
   super().__init__(convert_charrefs=True); self.skip=0; self.parts=[]; self.items=[]; self.heading=False; self.pre=0
   self.articles=[]; self.article_count=0; self.article_headings={}; self.mains=[]; self.main_count=0; self.main_headings={}; self.context=[]
   self.excluded=[]; self.item_scopes=[]; self.dates=[]; self.headers=[]; self.jsonld=None; self.jsonld_scope=0; self.jsonld_articles=0
-  self.titles=[]
+  self.titles={}
  def scope(self):
   if self.excluded: return 'ancillary'
   return self.articles[-1] if self.articles else -self.mains[-1] if self.mains else None
@@ -133,7 +133,7 @@ class HTMLText(HTMLParser):
   text=text.strip()
   if text:
    self.items.append((len(self.items)+1,text,self.heading)); self.item_scopes.append(self.scope())
-   if self.heading and self.context and self.context[-1][0]=='h1' and not self.excluded: self.titles.append(text)
+   if self.heading and self.context and self.context[-1][0]=='h1' and not self.excluded: self.titles.setdefault(self.scope(),[]).append(text)
    for header in self.headers:
     if header['size']<=8192: header['text'].append('\n')
   self.parts=[]; self.heading=False
@@ -222,12 +222,12 @@ class HTMLText(HTMLParser):
   flush()
   seen=set()
   for key,value,scope,headline in self.dates:
-   # A body script outside the article needs an exact rendered headline match.
-   # A differing JSON-LD headline in the page head may describe another story.
-   if scope==0 and self.titles==[headline]: scope=None
-   if scope is None and headline and self.titles!=[headline]: scope=0
-   if scope is None and (global_article or main_is_article): scope=1
-   else: scope=resolved(scope)
+   # Even a script inside an article may describe another story. Compare
+   # against the heading of that container, never a sibling's heading.
+   if scope is None or (scope==0 and headline):
+    scope=1 if global_article else -1 if main_is_article else None
+   if headline is not None and (not scope or self.titles.get(scope)!=[headline]): continue
+   scope=resolved(scope)
    identity=(key,value,scope)
    if identity in seen: continue
    seen.add(identity)

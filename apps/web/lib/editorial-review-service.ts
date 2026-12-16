@@ -32,6 +32,7 @@ type Material = {
   missingResourceDetails?: EditorialMaterial['missingResourceDetails'];
   resourceCatalog?: EditorialMaterial['resourceCatalog'];
   publicationDateSuggestion?: EditorialDashboard['publicationDateSuggestion'];
+  automaticEvidenceIssue?: string;
   resourceSourceOptions?: Array<{
     name: string;
     type: 'person' | 'company' | 'institution';
@@ -243,6 +244,9 @@ export function createEditorialReviewService(deps: {
               missingResourceDetails: material.missingResourceDetails ?? [],
             }),
         warnings,
+        ...(material.automaticEvidenceIssue
+          ? { automaticEvidenceIssue: material.automaticEvidenceIssue }
+          : {}),
         requestId: saved?.request_id ?? null,
         publicId: saved?.action === 'publish' ? editorialPublicId(runId, index) : null,
         ...(content.dateBasis === 'source_published' &&
@@ -330,7 +334,8 @@ export function createEditorialReviewService(deps: {
       // Automatic preview and persistence read independently. A failed refresh
       // must not silently replace reviewed supplementary material with the
       // original candidate. Manual edits retain the explicit-confirmation path.
-      if (options?.automatic && material.warnings.length) fail('material_changed');
+      if (options?.automatic && (material.warnings.length || material.automaticEvidenceIssue))
+        fail('material_changed');
       if (request.materialHash !== material.materialHash) fail('material_changed');
       // The store rechecks ownership, immutable material, live topic catalog,
       // readiness, explicit consent, request idempotency and revision in one transaction.
@@ -341,7 +346,13 @@ export function createEditorialReviewService(deps: {
         ...(options?.automatic
           ? {
               automaticEventDate:
-                material.publicationDateSuggestion?.date ?? material.content.eventDate,
+                material.content.eventDate &&
+                material.publicationDateSuggestion &&
+                material.content.eventDate !== material.publicationDateSuggestion.date
+                  ? null
+                  : (material.content.eventDate ??
+                    material.publicationDateSuggestion?.date ??
+                    null),
             }
           : {}),
         ...(material.content.dateBasis === undefined

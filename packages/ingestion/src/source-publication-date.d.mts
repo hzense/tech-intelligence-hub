@@ -25,11 +25,11 @@ export function sourcePublicationDateEvidence(
   candidate: GeneratedCandidate,
   source: GenerationSource,
 ): { date: string; evidence: GenerationReference[] } | undefined;
-/** Match participant evidence to one article or card without requiring a date. */
+/** Only date evidence may reference the publication metadata or date footer. */
 export function createClaimSourceMatcher(
   candidate: GeneratedCandidate,
   source: GenerationSource,
-): (ref: GenerationReference) => boolean;
+): (ref: GenerationReference, kind?: 'date') => boolean;
 /** Complete only new, validated source-publication candidates with matching claim evidence. */
 export function completeSourcePublicationDates(
   result: GeneratedCandidates,

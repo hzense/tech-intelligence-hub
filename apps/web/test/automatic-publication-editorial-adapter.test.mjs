@@ -87,6 +87,7 @@ function fixture() {
     writes: [],
     enrichmentReads: 0,
     enrichmentFailAfter: Infinity,
+    enrichmentAfterPreview: null,
     race: null,
     previewEditorialResources,
     pool: {
@@ -146,9 +147,11 @@ async function compile() {
       }
     `,
     './candidate-enrichment': `
-      export async function listCandidateEnrichmentDtos(){
+      export async function listCandidateEnrichmentDtos(owner,runId,index,materialHash){
         const f=globalThis.__automaticEditorialAdapter;
         if(++f.enrichmentReads>f.enrichmentFailAfter)throw Error('Supplement read unavailable');
+        if(f.enrichmentReads>1 && f.enrichmentAfterPreview)
+          return [{status:'completed',material_hash:materialHash,result:{candidate:structuredClone(f.enrichmentAfterPreview)}}];
         return [];
       }
     `,
@@ -312,6 +315,113 @@ test('historical review uses the full pinned article date and exact participant 
   assert.equal(state.writes[0].request.content.eventDate, '2026-10-25');
   assert.equal(state.writes[0].request.content.resources[0].entity_id, 'institution-nasa');
   assert.deepEqual(state.run, original);
+});
+
+for (const field of ['person', 'date']) {
+  test(`automatic completion rejects a ${field} quoted from another news card`, async (t) => {
+    const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
+    articleWithSeparateMetadata(state);
+    const { run } = state;
+    const candidate = run.result.candidates[0];
+    const otherStory = 'Sam Example presented the drug results.';
+    const text = [
+      'Research news',
+      candidate.claims[0].evidence[0].quote,
+      '3 min read',
+      // The person case has two same-day stories. In the date case only the
+      // unrelated story is dated, so no direct date conflict hides the error.
+      ...(field === 'person' ? ['Oct 25, 2026'] : []),
+      'Another study',
+      otherStory,
+      '4 min read',
+      'Oct 25, 2026',
+    ].join('\n\n');
+    run.snapshot.source.fragments = [{ id: 'fragment-1', text, locator: { paragraph: 1 } }];
+    run.source_hash = signalGenerationSourceHash(run.snapshot.source);
+    if (field === 'person') {
+      const name = 'Sam Example';
+      const evidence = [{ fragment_id: 'fragment-1', quote: otherStory }];
+      candidate.persons = [{ name, role: 'researcher', organization: null, evidence }];
+      candidate.resources = [
+        { name, type: 'person', introduction: null, event_role: null, evidence },
+      ];
+    } else {
+      candidate.event_date = '2026-10-25';
+      candidate.event_date_evidence = [{ fragment_id: 'fragment-1', quote: 'Oct 25, 2026' }];
+    }
+    const preview = (await editorialDashboard(owner, runId, 0)).automaticPublication;
+    const result = await publishGeneratedSignals(owner, runId);
+    for (const check of [preview, result.candidates[0]]) {
+      assert.equal(check.status, 'needs_attention');
+      assert.match(check.reasons.join(' '), /核对/);
+    }
+    assert.equal(state.writes.length, 0);
+    assert.equal(state.saved, null);
+  });
+}
+
+test('a conflicting enrichment date arriving after preview prevents an automatic write', async (t) => {
+  const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
+  articleWithSeparateMetadata(state);
+  const { run } = state;
+  const candidate = run.result.candidates[0];
+  const quote = 'The launch was on 2026-10-24.';
+  run.snapshot.source.fragments[0].text += ` ${quote}`;
+  run.source_hash = signalGenerationSourceHash(run.snapshot.source);
+  // Keep the resources identical and both dates inside the collection window.
+  candidate.resources = [
+    {
+      name: 'NASA',
+      type: 'institution',
+      introduction: null,
+      event_role: null,
+      evidence: candidate.claims[0].evidence,
+    },
+  ];
+  state.enrichmentAfterPreview = {
+    ...candidate,
+    event_date: '2026-10-24',
+    event_date_evidence: [{ fragment_id: 'fragment-1', quote }],
+  };
+  const result = await publishGeneratedSignals(owner, runId);
+  assert.equal(state.enrichmentReads, 2);
+  assert.equal(result.candidates[0].status, 'needs_attention');
+  assert.equal(state.writes.length, 0);
+  assert.equal(state.saved, null);
+  const current = await editorialDashboard(owner, runId, 0);
+  assert.equal(current.content.eventDate, '2026-10-24');
+  assert.equal(current.publicationDateSuggestion.date, '2026-10-25');
+  assert.match(current.automaticPublication.reasons.join(' '), /不一致/);
+});
+
+test('a draft retains a completed resource when saving trims its source quotation', async (t) => {
+  const { state, editorialDashboard, writeEditorialReview } = await setup(t);
+  articleWithSeparateMetadata(state);
+  const { run } = state;
+  const ref = run.result.candidates[0].claims[0].evidence[0];
+  ref.quote += '\n';
+  run.snapshot.source.fragments[0].text = `${ref.quote}More details.`;
+  run.source_hash = signalGenerationSourceHash(run.snapshot.source);
+  const before = await editorialDashboard(owner, runId, 0);
+  assert.equal(before.content.resources[0].entity_id, 'institution-nasa');
+  await writeEditorialReview(owner, {
+    requestId: '33333333-3333-4333-8333-333333333333',
+    runId,
+    candidateIndex: 0,
+    materialHash: before.materialHash,
+    expectedRevision: 0,
+    action: 'draft',
+    consent: false,
+    content: before.content,
+  });
+  const saved = state.saved.content.resources;
+  assert.equal(saved[0].evidence[0].quote, 'NASA launched a new mission.');
+  const restored = await editorialDashboard(owner, runId, 0);
+  assert.deepEqual(restored.content.resources, saved);
+  assert.deepEqual(restored.missingResourceDetails, []);
+  assert.deepEqual(restored.warnings, []);
+  assert.equal(restored.materialHash, before.materialHash);
+  assert.equal(state.writes.length, 1);
 });
 
 test('a saved draft keeps its exact source-only resources when enrichment is temporarily unavailable', async (t) => {
