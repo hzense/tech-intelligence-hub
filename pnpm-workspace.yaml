@@ -29,6 +29,9 @@ overrides:
   '@tailwindcss/node>source-map-js': '1.2.2'
   # Patch Express's qs 6 comma-array serialization DoS (GHSA-6pq8-jhm2-2vcw).
   'express@5>qs': '6.16.1'
+  # Patch range parsing (GHSA-rfgr-cjwv-66j6) without changing major APIs.
+  # Workflow core and next pin semver 7.7.4 exactly.
+  'semver@7.7.4': '7.8.6'
   # gray-matter uses only js-yaml's library API, not its CLI. Omit the unused
   # argparse 1 -> sprintf-js chain (GHSA-hp3w-g68c-fv3c has no published fix).
   'js-yaml@3.15.2>argparse': '-'
