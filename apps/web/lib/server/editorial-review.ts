@@ -1,4 +1,5 @@
 import 'server-only';
+import { isDeepStrictEqual } from 'node:util';
 import { unifiedSignalEnabled } from '../unified-signal-mode';
 import {
   saveEditorialSignal,
@@ -23,8 +24,16 @@ import { readMaterialSupplement } from '../material-source-reader';
 import { readEditorialSourceOptions } from '../editorial-source-options';
 import { getResourceEntries } from '../seed-runtime';
 import { localFixtureSourceOptions } from '../local-generation';
-import { missingGenerationResources } from '../../../../packages/ingestion/src/signal-generation-contract.mjs';
-import { completeSourcePublicationDates } from '../../../../packages/ingestion/src/source-publication-date.mjs';
+import {
+  missingGenerationResources,
+  normalizePrivateSource,
+} from '../../../../packages/ingestion/src/signal-generation-contract.mjs';
+import { sourcePublicationDateEvidence } from '../../../../packages/ingestion/src/source-publication-date.mjs';
+import { completeGenerationResources } from '../../../../packages/ingestion/src/generation-resource-completion.mjs';
+import {
+  organizationNameKey,
+  reviewedOrganizationType,
+} from '../../../../packages/ingestion/src/organization-aliases.mjs';
 import {
   automaticPublicationAvailable,
   automaticPublicationPolicy,
@@ -35,14 +44,15 @@ import {
 async function material(owner: string, runId: string, index: number) {
   const run = await generationRecord(owner, runId);
   const original = buildCandidateReview(run, index);
-  const dated = completeSourcePublicationDates(
-    { classification: 'private', candidates: [original.candidate], reason: '日期建议' },
-    { classification: 'private', fragments: original.fragments },
-  ).candidates[0];
-  const publicationDateSuggestion =
-    original.candidate.event_date === null && dated && dated.event_date !== null
-      ? { date: dated.event_date, evidence: dated.event_date_evidence }
+  // buildCandidateReview has validated the full snapshot and its hash. The
+  // excerpts shown to reviewers deliberately omit unreferenced metadata.
+  const source =
+    original.candidate.date_basis === 'source_published'
+      ? normalizePrivateSource(run.snapshot.source)
       : undefined;
+  const publicationDateSuggestion = source
+    ? sourcePublicationDateEvidence(original.candidate, source)
+    : undefined;
   let candidate = original.candidate;
   const warnings: string[] = [];
   try {
@@ -69,6 +79,50 @@ async function material(owner: string, runId: string, index: number) {
     prefill = (await materialPublicationPreview(owner, runId, index, original))?.editorialPrefill;
   } catch {
     warnings.push('历史补证提案暂不可读取；不影响手动补充发布信息。');
+  }
+  const resourceCatalog =
+    candidate.resources === undefined && prefill?.resources === undefined
+      ? []
+      : (await getResourceEntries()).filter((resource) =>
+          ['person', 'company', 'institution'].includes(resource.type),
+        );
+  // Derive a proposal from the original's own citations only. Supplemental
+  // sources have independent provenance and may not borrow the original URL.
+  let loadedRevision: Awaited<ReturnType<typeof readEditorialSignal>> | undefined;
+  if (!prefill && source && candidate === original.candidate && candidate.resources !== undefined) {
+    const completed = completeGenerationResources(candidate, source, (name) => {
+      const key = organizationNameKey(name);
+      const matches = resourceCatalog.filter(
+        (entry) => entry.type !== 'person' && organizationNameKey(entry.name) === key,
+      );
+      const reviewed = reviewedOrganizationType(name);
+      if (!matches.length) return reviewed;
+      const type = matches[0]?.type;
+      if (matches.length !== 1 || (reviewed && reviewed !== type)) return null;
+      return type === 'company' || type === 'institution' ? type : null;
+    });
+    if (completed !== candidate) {
+      // Older drafts can already have an administrator's assertion for this
+      // name. Never replace that choice, or silently extend a saved revision.
+      loadedRevision = editorialPublicationEnabled()
+        ? await readEditorialSignal({ pool: editorialPool, owner, runId, candidateIndex: index })
+        : null;
+      const saved = loadedRevision;
+      const unchanged = completed.resources
+        ?.slice(candidate.resources.length)
+        .every((addition) =>
+          saved?.content.resources?.some(
+            (row) =>
+              !row.basis &&
+              row.name === addition.name &&
+              (row.type === 'person') === (addition.type === 'person') &&
+              row.introduction === addition.introduction &&
+              row.event_role === addition.event_role &&
+              isDeepStrictEqual(row.evidence, addition.evidence),
+          ),
+        );
+      if (saved ? unchanged : !warnings.length) candidate = completed;
+    }
   }
   const content: EditorialContent = {
     title: original.candidate.title,
@@ -141,6 +195,7 @@ async function material(owner: string, runId: string, index: number) {
           }));
   return {
     materialHash: original.materialHash,
+    ...(loadedRevision === undefined ? {} : { loadedRevision }),
     content,
     warnings,
     ...(publicationDateSuggestion ? { publicationDateSuggestion } : {}),
@@ -151,12 +206,7 @@ async function material(owner: string, runId: string, index: number) {
           resources,
           missingResourceDetails,
           resourceSourceOptions: resourceSourceOptions ?? [],
-          resourceCatalog: (await getResourceEntries()).filter(
-            (resource) =>
-              resource.type === 'person' ||
-              resource.type === 'company' ||
-              resource.type === 'institution',
-          ),
+          resourceCatalog,
         }),
     // Supplemental selections (including an intentional empty list) take precedence.
     ...(prefill?.topics === undefined && original.candidate.topic_ids !== undefined

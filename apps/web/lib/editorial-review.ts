@@ -14,6 +14,7 @@ export type EditorialResource = {
 };
 export type EditorialResourceOption = {
   name: string;
+  preferredId?: string;
   type: EditorialResource['type'];
   matches: Array<{ id: string; name: string; type: EditorialResource['type'] }>;
   status: 'new' | 'reuse' | 'ambiguous';

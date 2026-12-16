@@ -5,11 +5,106 @@ import {
   normalizeEditorialResources,
 } from '../src/editorial-signal-contract.mjs';
 import { previewEditorialResources } from '../src/editorial-signal-store.mjs';
+import { registerEditorialResources } from '../src/editorial-resource-store.mjs';
 import {
   editorialFixture,
   manualOrganizationFixture,
   resourceFixture,
 } from './fixtures/editorial-signal.mjs';
+
+describe('reviewed organization names at preview and commit', () => {
+  const entry = (id, name, type = 'institution', status = 'active') => ({
+    id,
+    name,
+    type,
+    status,
+    aliases: [],
+  });
+  const draft = (name, type = 'institution') => ({
+    name,
+    type,
+    introduction: null,
+    event_role: null,
+    evidence: [{ fragment_id: 'fragment-1', quote: name }],
+  });
+  const preview = async (resource, rows, catalog = []) =>
+    (
+      await previewEditorialResources({
+        pool: { connect: async () => ({ query: async () => ({ rows }), release() {} }) },
+        resources: [resource],
+        catalog,
+        allowManual: true,
+      })
+    )[0];
+  const agency = entry('institution-space', 'NASA');
+  const company = entry('company-space', 'NASA', 'company');
+
+  it('resolves reviewed whole names including seed entries without rewriting evidence or hiding other matches', async () => {
+    const option = await preview(draft('美国国家航空航天局'), [company, agency]);
+    expect(option.status).toBe('reuse');
+    expect(option.preferredId).toBe(agency.id);
+    expect(option.matches.map((row) => row.id)).toEqual([company.id, agency.id]);
+    const cisa = entry('institution-cisa', 'Cybersecurity and Infrastructure Security Agency');
+    expect(await preview(draft('CISA', 'company'), [], [cisa])).toMatchObject({
+      status: 'reuse',
+      matches: [{ id: cisa.id, type: 'institution' }],
+    });
+    expect(
+      (await preview(draft('ＭＩＴ'), [entry('mit', 'Massachusetts  Institute of Technology')]))
+        .status,
+    ).toBe('reuse');
+    expect((await preview(draft('NASA Ames'), [agency])).status).toBe('new');
+    expect((await preview(draft('NASA', 'person'), [agency])).status).toBe('new');
+    expect(
+      (await preview(draft('AWS', 'company'), [entry('parent', 'Amazon', 'company')])).status,
+    ).toBe('new');
+  });
+
+  it('does not auto-select conflicting identities, inactive matches or an alias of an unrelated entity', async () => {
+    for (const rows of [
+      [agency, entry('other', '美国宇航局')],
+      [company],
+      [agency, entry('old', 'NASA', 'institution', 'inactive')],
+      [company, { ...entry('someone-else', 'Other agency'), aliases: ['NASA'] }],
+      [{ ...entry('someone-else', 'Other agency'), aliases: ['NASA'] }],
+    ]) {
+      expect((await preview(draft('NASA'), rows)).status).toBe('ambiguous');
+    }
+    const manual = { ...draft('NASA'), basis: 'manual_confirmation', evidence: [] };
+    expect((await preview(manual, [agency, company])).status).toBe('ambiguous');
+    expect(
+      (
+        await preview(draft('Unlisted'), [
+          entry('one', 'Unlisted'),
+          entry('two', 'Unlisted', 'company'),
+        ])
+      ).status,
+    ).toBe('ambiguous');
+  });
+
+  it('re-resolves an existing ID under the catalog lock when an additional identity appeared', async () => {
+    const resource = draft('NASA');
+    const before = await preview(resource, [agency, company]);
+    const queries = [];
+    const client = {
+      query: async (sql) => {
+        queries.push(sql);
+        if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+        if (sql.includes('FROM public.entities'))
+          return { rows: [agency, company, entry('second-agency', '美国宇航局')] };
+        throw Error('unexpected write');
+      },
+    };
+    await expect(
+      registerEditorialResources({
+        client,
+        automatic: true,
+        resources: [{ ...resource, entity_id: before.preferredId }],
+      }),
+    ).rejects.toThrow('resource_identity_ambiguous');
+    expect(queries).toHaveLength(2);
+  });
+});
 
 describe('manual organization publication contract', () => {
   it('records administrator assertions with no fabricated evidence and requires explicit consent', () => {

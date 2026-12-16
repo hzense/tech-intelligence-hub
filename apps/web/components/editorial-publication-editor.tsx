@@ -622,8 +622,11 @@ export function EditorialPublicationEditor({
               ) : null}
             </label>
             {data.content.dateBasis === 'source_published' &&
-            !data.content.eventDate &&
-            data.publicationDateSuggestion ? (
+            data.publicationDateSuggestion &&
+            (!data.content.eventDate ||
+              (data.revision === 0 &&
+                data.action === null &&
+                data.content.eventDate !== data.publicationDateSuggestion.date)) ? (
               <section className={styles.dateSuggestion} aria-label="原文发布日期建议">
                 <p>原文发布日期建议：{data.publicationDateSuggestion.date}</p>
                 {data.publicationDateSuggestion.evidence.map((evidence, index) => (
@@ -749,16 +752,13 @@ export function EditorialPublicationEditor({
                   const hasSelectedSource = sources.some((url) =>
                     data.content.sourceUrls.includes(url),
                   );
-                  const typeLabel =
-                    resource.type === 'person'
-                      ? '人物'
-                      : resource.type === 'company'
-                        ? '公司'
-                        : '机构';
                   const selected = option?.matches.find(
                     (match) =>
                       match.id === resource.entity_id && editorialResourceSameKind(match, resource),
                   );
+                  const type = selected?.type ?? resource.type;
+                  const typeLabel =
+                    type === 'person' ? '人物' : type === 'company' ? '公司' : '机构';
                   return (
                     <article className={styles.resource} key={`${resource.type}:${resource.name}`}>
                       <h4>
@@ -766,6 +766,9 @@ export function EditorialPublicationEditor({
                       </h4>
                       {resource.basis === 'manual_confirmation' ? (
                         <p>管理员补录 · 人工确认</p>
+                      ) : null}
+                      {selected && selected.id === option?.preferredId ? (
+                        <p>已按组织名称和类型匹配。如有同名，请核对后选择。</p>
                       ) : null}
                       <p>
                         {resource.entity_id === '__new__'

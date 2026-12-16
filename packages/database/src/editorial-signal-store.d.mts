@@ -8,6 +8,7 @@ import type {
 export { EditorialSignalError } from './editorial-signal-contract.mjs';
 export interface EditorialResourcePreview {
   name: string;
+  preferredId?: string;
   type: EditorialResourceDraft['type'];
   matches: { id: string; name: string; type: EditorialResourceDraft['type'] }[];
   status: 'new' | 'reuse' | 'ambiguous';

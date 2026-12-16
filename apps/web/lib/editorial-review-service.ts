@@ -22,6 +22,8 @@ type Row = {
 };
 type Material = {
   materialHash: string;
+  /** Reuse the revision checked during source-only completion, including an empty result. */
+  loadedRevision?: Row | null;
   content: EditorialContent;
   warnings: string[];
   generatedTopicIds?: string[];
@@ -93,7 +95,11 @@ export function createEditorialReviewService(deps: {
       const material = await deps.material(owner, runId, index);
       const configured = deps.enabled();
       const [saved, topicOptions, resourcePublicationReady] = await Promise.all([
-        configured ? deps.read(owner, runId, index) : null,
+        !configured
+          ? null
+          : material.loadedRevision === undefined
+            ? deps.read(owner, runId, index)
+            : material.loadedRevision,
         deps.topics(),
         configured && material.resources !== undefined && deps.resourcePublicationReady
           ? deps.resourcePublicationReady()
@@ -180,10 +186,12 @@ export function createEditorialReviewService(deps: {
               const option = resourceOptions.find(
                 (entry) => entry.type === resource.type && entry.name === resource.name,
               );
-              const match = option?.status === 'reuse' ? option.matches[0] : undefined;
-              return match && option?.matches.length === 1
-                ? { ...resource, entity_id: match.id }
-                : resource;
+              if (option?.status !== 'reuse') return resource;
+              const match =
+                option.matches.length === 1
+                  ? option.matches[0]
+                  : option.matches.find((row) => row.id === option.preferredId);
+              return match ? { ...resource, entity_id: match.id } : resource;
             }),
           }
         : selected;
@@ -238,8 +246,9 @@ export function createEditorialReviewService(deps: {
         requestId: saved?.request_id ?? null,
         publicId: saved?.action === 'publish' ? editorialPublicId(runId, index) : null,
         ...(content.dateBasis === 'source_published' &&
-        content.eventDate === null &&
-        material.publicationDateSuggestion
+        material.publicationDateSuggestion &&
+        (content.eventDate === null ||
+          (!saved && content.eventDate !== material.publicationDateSuggestion.date))
           ? { publicationDateSuggestion: material.publicationDateSuggestion }
           : {}),
         ...(saved?.publication_basis ? { publicationBasis: saved.publication_basis } : {}),
@@ -329,6 +338,12 @@ export function createEditorialReviewService(deps: {
         materialHash: material.materialHash,
         title: material.content.title,
         summary: material.content.summary,
+        ...(options?.automatic
+          ? {
+              automaticEventDate:
+                material.publicationDateSuggestion?.date ?? material.content.eventDate,
+            }
+          : {}),
         ...(material.content.dateBasis === undefined
           ? {}
           : { dateBasis: material.content.dateBasis }),

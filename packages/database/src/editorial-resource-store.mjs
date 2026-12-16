@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import { isExcludedPublicPerson } from '@hzense/ingestion/person-resource-policy';
 import {
+  organizationNameKey,
+  reviewedOrganizationType,
+} from '../../ingestion/src/organization-aliases.mjs';
+import {
   editorialFail as fail,
   editorialResourceName,
   normalizeEditorialResources,
@@ -47,46 +51,60 @@ async function catalogEntries(client, catalog) {
       ];
     } else entries.set(row.id, { ...row, aliases: row.aliases ?? [], inDatabase: false });
   }
-  return entries;
+  const byName = new Map();
+  function index(row) {
+    if (!supportedTypes.has(row.type)) return;
+    for (const name of [row.name, ...(row.aliases ?? [])]) {
+      const lookup = identityKey(row.type, name);
+      if (!byName.has(lookup)) byName.set(lookup, new Set());
+      byName.get(lookup).add(row);
+    }
+  }
+  for (const row of entries.values()) index(row);
+  return { entries, byName, index };
 }
-function resolveResource(resource, entries) {
-  const name = editorialResourceName(resource.name);
-  // Company/institution disagreement is ambiguity, never an excuse to create
-  // a duplicate organization. Only an explicit selection may correct its type.
-  const sameKind = (row) =>
-    resource.type === 'person'
-      ? row.type === 'person'
-      : ['company', 'institution'].includes(row.type);
-  const named = [...entries.values()].filter(
-    (row) =>
-      sameKind(row) &&
-      [row.name, ...(row.aliases ?? [])].some((alias) => editorialResourceName(alias) === name),
-  );
+function identityKey(type, name) {
+  return type === 'person'
+    ? `person:${editorialResourceName(name)}`
+    : `organization:${organizationNameKey(name)}`;
+}
+function resolveResource(resource, byName) {
+  const lookup = identityKey(resource.type, resource.name);
+  const named = [...(byName.get(lookup) ?? [])];
   const matches = named
     .filter((row) => row.status === 'active' && !isExcluded(row))
     .sort((a, b) => a.id.localeCompare(b.id));
-  return { matches, blocked: named.length > 0 && matches.length === 0 };
+  // Keep every option for the editor. Only a reviewed organization can
+  // disambiguate a company/institution collision. An unrelated directory
+  // alias, a second same-type ID or an inactive record needs human review.
+  const reviewed =
+    resource.type !== 'person' && !resource.basis
+      ? reviewedOrganizationType(resource.name)
+      : undefined;
+  const eligible = matches.filter((row) => row.type === (reviewed ?? resource.type));
+  const trusted = reviewed && named.every((row) => identityKey(row.type, row.name) === lookup);
+  const reuse =
+    eligible.length === 1 &&
+    named.length === matches.length &&
+    (reviewed ? trusted : matches.length === 1)
+      ? eligible[0]
+      : undefined;
+  return { matches, reuse, blocked: named.length > 0 && matches.length === 0 };
 }
 export async function previewEditorialResources({ pool, resources, catalog, allowManual = false }) {
   const rows = normalizeEditorialResources(resources, { generated: true, allowManual });
   const client = await pool.connect();
   let discard = false;
   try {
-    const entries = await catalogEntries(client, catalog);
+    const { byName } = await catalogEntries(client, catalog);
     return rows.map((resource) => {
-      const { matches, blocked } = resolveResource(resource, entries);
+      const { matches, blocked, reuse } = resolveResource(resource, byName);
       return {
         name: resource.name,
         type: resource.type,
         matches: matches.map(({ id, name, type }) => ({ id, name, type })),
-        status:
-          blocked ||
-          matches.length > 1 ||
-          (matches.length === 1 && matches[0].type !== resource.type)
-            ? 'ambiguous'
-            : matches.length
-              ? 'reuse'
-              : 'new',
+        status: reuse ? 'reuse' : blocked || matches.length ? 'ambiguous' : 'new',
+        ...(reuse && matches.length > 1 ? { preferredId: reuse.id } : {}),
       };
     });
   } catch (error) {
@@ -114,13 +132,13 @@ export async function registerEditorialResources({
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
     'material-registration:catalog',
   ]);
-  const entries = await catalogEntries(client, catalog);
+  const { entries, byName, index } = await catalogEntries(client, catalog);
   const result = [];
   for (const resource of resources) {
     if (automatic && resource.basis === 'manual_confirmation')
       fail('automatic_publication_invalid');
     if (resource.type === 'person' && isExcludedPublicPerson(resource)) fail('excluded_person');
-    const { matches, blocked } = resolveResource(resource, entries);
+    const { matches, blocked, reuse } = resolveResource(resource, byName);
     const provenance = sourceOptions?.find(
       (row) =>
         editorialResourceName(row.name) === editorialResourceName(resource.name) &&
@@ -130,17 +148,22 @@ export async function registerEditorialResources({
     if (resource.entity_id !== null && resource.entity_id !== '__new__') {
       selected = matches.find((row) => row.id === resource.entity_id);
       if (!selected) fail('entity_reference_invalid');
+      if (automatic && reuse?.id !== selected.id) fail('resource_identity_ambiguous');
     } else if (resource.entity_id === null || automatic) {
       // A preview of no match is not consent to reuse a person discovered by
       // another concurrent publication. Require an explicit identity choice.
       if (blocked || matches.length) fail('resource_identity_ambiguous');
     }
     if (!selected) {
-      const id = stableId(resource, { runId, candidateIndex });
+      const type =
+        automatic && resource.type !== 'person'
+          ? (reviewedOrganizationType(resource.name) ?? resource.type)
+          : resource.type;
+      const id = stableId({ ...resource, type }, { runId, candidateIndex });
       const old = entries.get(id);
       if (
         old &&
-        (old.type !== resource.type ||
+        (old.type !== type ||
           editorialResourceName(old.name) !== editorialResourceName(resource.name) ||
           old.status !== 'active')
       )
@@ -148,7 +171,7 @@ export async function registerEditorialResources({
       selected = old ?? {
         id,
         name: resource.name,
-        type: resource.type,
+        type,
         status: 'active',
         aliases: [],
         inDatabase: false,
@@ -192,6 +215,7 @@ export async function registerEditorialResources({
       );
       selected.inDatabase = true;
       entries.set(selected.id, selected);
+      index(selected);
     }
     const table = selected.type === 'person' ? 'person_profiles' : 'organization_profiles';
     const profile = (

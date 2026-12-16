@@ -36,7 +36,7 @@ function parseDate(text) {
   const value = text.trim().replace(/[。.]$/, '');
   let match = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(value);
   if (match) return calendarDate(match[1], match[2], match[3]);
-  match = /^(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日$/.exec(value);
+  match = /^(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日$/.exec(value);
   if (match) return calendarDate(match[1], match[2], match[3]);
   match = /^([a-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$/i.exec(value);
   if (match && months.has(match[1].toLowerCase()))
@@ -63,31 +63,61 @@ function paragraphs(text) {
 
 const readingTime = /^(?:\d{1,3}\s+min(?:ute)?s?\.?\s+read|\d{1,3}\s*分钟阅读)$/i;
 const publicationLabel =
-  /^(?:published(?:\s+(?:on|at))?|publication\s+date|date\s+published|originally\s+published(?:\s+on)?|first\s+published(?:\s+on)?|发布日期|发布时间|首次发布时间|首次发布(?:于)?|首发(?:时间|日期|于)?|(?:本文|文章)?发表于)\s*[:：]?\s*(.+)$/i;
+  /^(?:(?:(?:originally|first)\s+)?published(?:\s+(?:on|at))?|(?:publication|publish)\s+date|date\s+published|(?:本文|文章)?(?:首次)?(?:发布|发表|發布|發表)(?:日期|时间|時間|于|於)|首次发布|首发(?:时间|日期|于)?)\s*[:：]?\s*(.+)$/i;
 const updateLabel =
   /^(?:(?:last\s+)?(?:updated|modified)\b|更新(?:时间|日期|于)?|最后更新|修订(?:时间|日期|于)?)/i;
 const dateMetadata = (text) => publicationLabel.test(text) || updateLabel.test(text);
 
+// Shared by the HTML parser and the evidence reader. Generic date, creation,
+// modification, crawl and event fields cannot identify first publication.
+export const publicationMetaKeys = Object.freeze([
+  'article:published_time',
+  'og:article:published_time',
+  'datepublished',
+  'pubdate',
+  'publishdate',
+  'publish_date',
+  'publish-date',
+  'publish_time',
+  'publishtime',
+  'published_time',
+  'published_at',
+  'publishedat',
+  'published_date',
+  'publication_date',
+  'publicationdate',
+  'publication-date',
+  'parsely-pub-date',
+  'dc.date.issued',
+  'dcterms.issued',
+  'citation_publication_date',
+]);
+
 function metadataDate(value) {
+  value = value.trim();
+  if (value.length > 500) return null;
   const plain = parseDate(value);
   if (plain) return plain;
+  // Preserve the date explicitly written by the publisher, not a timezone-shifted date.
+  // Match a whole clock suffix, never a partial date followed by prose or an update.
   const match =
-    /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/i.exec(
+    /^(.+?)(?:T|,?\s+(?:at\s+)?)(\d{1,2}):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:\s*([ap]\.?m\.?))?(?:\s*(?:Z|UTC|GMT|[ECMP][SD]?T|CET|CEST|[+-](?:(?:0\d|1[0-3]):?[0-5]\d|14:?00)))?$/i.exec(
       value,
     );
-  // Preserve the date explicitly written by the publisher, not a timezone-shifted date.
-  return match ? parseDate(match[1]) : null;
+  if (!match) return null;
+  const hour = Number(match[2]);
+  if (match[3] ? hour < 1 || hour > 12 : hour > 23) return null;
+  return parseDate(match[1]);
 }
+
+const articleRegion =
+  /^html article ([1-9]\d{0,5}); (publication metadata|paragraphs \d+-\d+|paragraph \d+ chars \d+-\d+)$/;
 
 function articleMetadataScopes(source) {
   const articles = new Map();
   for (const fragment of source.fragments) {
     const region = fragment.locator?.region;
-    const match =
-      typeof region === 'string' &&
-      /^html article ([1-9]\d{0,5}); (publication metadata|paragraphs \d+-\d+|paragraph \d+ chars \d+-\d+)$/.exec(
-        region,
-      );
+    const match = typeof region === 'string' && articleRegion.exec(region);
     if (!match) continue;
     const article = articles.get(match[1]) ?? { metadata: [], body: [] };
     article[match[2] === 'publication metadata' ? 'metadata' : 'body'].push(fragment);
@@ -96,16 +126,17 @@ function articleMetadataScopes(source) {
   const hints = [],
     boundFragments = new Set();
   for (const { metadata, body } of articles.values()) {
-    if (!metadata.length) continue;
-    for (const fragment of body) boundFragments.add(fragment.id);
     const dates = new Set();
+    const labels = new Map();
     let evidence = null,
       invalid = false;
     for (const fragment of metadata) {
-      const match = /^(?:article:published_time|datePublished|time\[datetime\]): ([^\r\n]+)$/.exec(
-        fragment.text,
-      );
-      const date = match ? metadataDate(match[1]) : null;
+      const match = /^([^\s]+): ([^\r\n]+)$/.exec(fragment.text);
+      const date =
+        match &&
+        (match[1] === 'time[datetime]' || publicationMetaKeys.includes(match[1].toLowerCase()))
+          ? metadataDate(match[2])
+          : null;
       if (!date || [...fragment.text].length > 500) {
         invalid = true;
         continue;
@@ -113,22 +144,44 @@ function articleMetadataScopes(source) {
       dates.add(date);
       evidence ??= { fragment_id: fragment.id, quote: fragment.text };
     }
-    // A contradictory visible publication label invalidates the metadata fallback.
+    // A leading, explicit publication line belongs to the same semantic article
+    // across packing boundaries. Later labels may contradict it but cannot supply it.
     for (const fragment of body) {
-      for (const part of paragraphs(fragment.text)) {
+      const parts = paragraphs(fragment.text);
+      for (const [index, part] of parts.entries()) {
         const match = publicationLabel.exec(part.text);
         if (!match) continue;
+        if (!labels.has(fragment.id)) labels.set(fragment.id, []);
+        labels.get(fragment.id).push(part);
         const date = metadataDate(match[1]);
-        if (date) dates.add(date);
-        else invalid = true;
+        if (!date || [...part.text].length > 500) {
+          invalid = true;
+          continue;
+        }
+        dates.add(date);
+        if (
+          fragment === body[0] &&
+          (index === 0 ||
+            (index === 1 && !dateMetadata(parts[0].text) && !metadataDate(parts[0].text)))
+        )
+          evidence ??= { fragment_id: fragment.id, quote: part.text };
       }
+      if (
+        parts.some(
+          (part, i) => readingTime.test(part.text) && metadataDate(parts[i + 1]?.text ?? ''),
+        )
+      )
+        invalid = true;
     }
+    if (!metadata.length && !labels.size) continue;
+    for (const fragment of body) boundFragments.add(fragment.id);
     if (invalid || dates.size !== 1 || !evidence || !body.length) continue;
     hints.push({
       date: [...dates][0],
       evidence,
       kind: 'article_metadata',
       fragmentIds: new Set(body.map(({ id }) => id)),
+      labels,
     });
   }
   return { hints, boundFragments };
@@ -138,7 +191,8 @@ function scopes(source) {
   const { hints: found, boundFragments } = articleMetadataScopes(source);
   for (const fragment of source.fragments) {
     // Conflicting article metadata cannot be bypassed by a narrower label fallback.
-    if (boundFragments.has(fragment.id)) continue;
+    if (boundFragments.has(fragment.id) || fragment.locator?.region?.startsWith('html ancillary;'))
+      continue;
     const parts = paragraphs(fragment.text);
     const hasCardFooter = parts.some((part) => readingTime.test(part.text));
     // A bare card-footer date cannot resolve mixed published/updated metadata.
@@ -184,7 +238,7 @@ function scopes(source) {
     if (hasCardFooter) continue;
     for (const [index, part] of parts.entries()) {
       const match = publicationLabel.exec(part.text);
-      const date = match ? parseDate(match[1]) : null;
+      const date = match ? metadataDate(match[1]) : null;
       // Only a compact article excerpt: [optional title], publication label,
       // one body paragraph. Extra paragraphs may be another undated article;
       // never make a fragment-wide fallback from a single publication label.
@@ -196,13 +250,13 @@ function scopes(source) {
         index > 1 ||
         (index === 1 &&
           (dateMetadata(parts[0].text) ||
-            parseDate(parts[0].text) ||
+            metadataDate(parts[0].text) ||
             readingTime.test(parts[0].text))) ||
         parts.length !== index + 2 ||
         body.text.length < 16 ||
         /^#{1,6}\s/.test(body.text) ||
         dateMetadata(body.text) ||
-        parseDate(body.text)
+        metadataDate(body.text)
       )
         continue;
       found.push({
@@ -228,69 +282,119 @@ export function collectSourcePublicationDates(source) {
   }));
 }
 
-function referenceDates(reference, fragments, hints) {
-  const text = fragments.get(reference.fragment_id);
+function referenceScope(reference, index) {
+  const { text, ranges, whole } = index.get(reference.fragment_id) ?? {};
   if (!text || !reference.quote) return null;
-  const matching = hints.filter((hint) =>
-    hint.kind === 'article_metadata'
-      ? hint.fragmentIds.has(reference.fragment_id)
-      : hint.evidence.fragment_id === reference.fragment_id,
-  );
-  if (!matching.length) return null;
-  const dates = new Map();
+  if (!ranges.length) return whole && text.includes(reference.quote) ? whole : null;
   let from = 0,
-    occurrences = 0;
+    scope = null;
   for (;;) {
     const start = text.indexOf(reference.quote, from);
     if (start === -1) break;
     const end = start + reference.quote.length;
-    const attached = matching.filter(
-      (hint) =>
-        hint.kind === 'article_metadata' ||
-        (start >= hint.start &&
+    const attached = ranges.filter((hint) =>
+      hint.kind === 'article_metadata'
+        ? !hint.labels
+            .get(reference.fragment_id)
+            ?.some((part) => start >= part.start && end <= part.end)
+        : start >= hint.start &&
           end <= hint.end &&
           (hint.kind === 'news_card'
             ? start < hint.bodyEnd
-            : !(start >= hint.labelStart && end <= hint.labelEnd))),
+            : !(start >= hint.labelStart && end <= hint.labelEnd)),
     );
     // Repeated quotes outside a dated card, or quotes spanning unrelated cards,
     // cannot establish which news item the claim belongs to.
-    if (!attached.length) return null;
-    for (const hint of attached) dates.set(hint.date, hint);
-    occurrences++;
+    if (attached.length !== 1 || (scope && scope !== attached[0])) return null;
+    scope = attached[0];
     from = start + 1;
   }
-  return occurrences && dates.size === 1 ? [...dates.values()][0] : null;
+  return scope;
 }
 
-/** Called only for newly generated, already validated candidates; no read-time repair. */
-export function completeSourcePublicationDates(result, source) {
+function publicationIndex(source) {
   const hints = scopes(source);
-  if (!hints.length) return result;
-  const fragments = new Map(source.fragments.map(({ id, text }) => [id, text]));
-  const candidates = result.candidates.map((candidate) => {
-    if (candidate.date_basis !== 'source_published' || candidate.event_date !== null)
-      return candidate;
-    const dates = new Map();
-    const articleScopes = new Set();
-    let hasLocalScope = false;
-    for (const claim of candidate.claims) {
-      if (!claim.evidence.length) return candidate;
-      for (const reference of claim.evidence) {
-        const hint = referenceDates(reference, fragments, hints);
-        if (!hint) return candidate;
-        if (hint.kind === 'article_metadata') articleScopes.add(hint.evidence.fragment_id);
-        else hasLocalScope = true;
-        dates.set(hint.date, hint);
-      }
+  if (!hints.length) return;
+  const index = new Map(source.fragments.map(({ id, text }) => [id, { text, ranges: [] }]));
+  for (const hint of hints)
+    for (const id of hint.fragmentIds ?? [hint.evidence.fragment_id])
+      index.get(id).ranges.push(hint);
+  return index;
+}
+
+function claimScope(candidate, index) {
+  // Two separate articles can share a calendar day. Require the exact same
+  // article or local excerpt for every claim, independently of date equality.
+  let hint = null;
+  for (const claim of candidate.claims) {
+    if (!claim.evidence.length) return;
+    for (const reference of claim.evidence) {
+      const scope = referenceScope(reference, index);
+      if (!scope || (hint && hint !== scope)) return;
+      hint = scope;
     }
-    if (dates.size !== 1 || articleScopes.size > 1 || (articleScopes.size && hasLocalScope))
-      return candidate;
-    const hint = [...dates.values()][0];
+  }
+  return hint;
+}
+
+// For participant evidence only. A card boundary or a semantic article remains
+// meaningful even when the publication date is unknown or disputed.
+export function createClaimSourceMatcher(candidate, source) {
+  const index = publicationIndex(source) ?? new Map();
+  const plain = [];
+  for (const { id, text, locator } of source.fragments) {
+    const region = locator?.region ?? '';
+    if (region.startsWith('html ancillary;') || region.endsWith('; publication metadata')) continue;
+    const article = articleRegion.exec(region);
+    const parts = paragraphs(text);
+    const ranges = [];
+    const footers = parts.flatMap((part, i) => (readingTime.test(part.text) ? [i] : []));
+    for (const i of footers) {
+      if (i < 2) continue;
+      // One reading-time byline followed by prose is not a card list.
+      if (footers.length === 1 && parts[i + 1] && !metadataDate(parts[i + 1].text)) continue;
+      const end = parts[i - 1].end;
+      ranges.push({ kind: 'news_card', start: parts[i - 2].start, end, bodyEnd: end });
+    }
+    if (ranges.length) index.set(id, { text, ranges });
+    else if (!index.get(id)?.ranges.length) {
+      const labels = parts.filter((part) => publicationLabel.test(part.text));
+      if (labels.length > 1) continue;
+      if (!article && !labels.length) plain.push({ id, text });
+      else index.set(id, { text, ranges, whole: article?.[1] ?? id });
+    }
+  }
+  // Only an ordinary unsegmented document can join unmarked fragments.
+  const unsegmented = plain.length === source.fragments.length;
+  for (const { id, text } of plain)
+    index.set(id, { text, ranges: [], whole: unsegmented ? 'document' : id });
+  const target = claimScope(candidate, index);
+  return (reference) => Boolean(target && target === referenceScope(reference, index));
+}
+
+function candidateEvidence(candidate, index) {
+  if (!index || candidate.date_basis !== 'source_published') return;
+  const hint = claimScope(candidate, index);
+  if (hint) return { date: hint.date, evidence: [{ ...hint.evidence }] };
+}
+
+/** Recheck pinned claim evidence independently of the date recorded on the candidate. */
+export function sourcePublicationDateEvidence(candidate, source) {
+  return candidateEvidence(candidate, publicationIndex(source));
+}
+
+/** Complete only missing dates on new candidates. Never modify pinned results. */
+export function completeSourcePublicationDates(result, source) {
+  const index = publicationIndex(source);
+  if (!index) return result;
+  const candidates = result.candidates.map((candidate) => {
+    if (candidate.event_date !== null) return candidate;
+    const publication = candidateEvidence(candidate, index);
+    if (!publication) return candidate;
     return {
       ...candidate,
-      event_date: hint.date,
-      event_date_evidence: [{ ...hint.evidence }],
+      event_date: publication.date,
+      event_date_evidence: publication.evidence,
       issues: candidate.issues.filter((issue) => issue !== 'needs_event_time'),
     };
   });

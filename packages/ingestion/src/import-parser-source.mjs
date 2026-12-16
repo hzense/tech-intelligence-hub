@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { publicationMetaKeys } from './source-publication-date.mjs';
 
 // Executed only inside an ephemeral, network-denied Sandbox. Never eval in web runtime.
 export const importParserSource = String.raw`
@@ -81,75 +82,92 @@ def archive(data):
   if i.flag_bits&1 or i.file_size>25*1024*1024 or i.file_size>max(1,i.compress_size)*200: fail('limit_exceeded')
  if len({i.filename for i in infos})!=len(infos): fail('unsupported_content')
  return z
+publication_keys=${JSON.stringify(publicationMetaKeys)}
+void_tags=('area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr')
+ancillary_name=re.compile(r'(?:(?:article|post|news)[-_]+)?(?:related(?:articles|posts|news)?|recommend(?:ed|ations)|read-more|more-(?:stories|articles)|article-card)(?:[-_][\w-]+)?',re.I)
+def article_type(kind):
+ return isinstance(kind,str) and re.fullmatch(r'(?:(?:https?://schema\.org/)|schema:)?(?:Article|NewsArticle|BlogPosting|ScholarlyArticle|TechArticle|ReportageNewsArticle|AnalysisNewsArticle|PressRelease)',kind)
+def semantic(tag,attrs):
+ if tag in ('article','main'): return tag
+ if tag in ('div','section'):
+  if any(article_type(kind) for kind in attrs.get('itemtype','').split()) or attrs.get('role')=='article': return 'article'
+  if attrs.get('role')=='main': return 'main'
 class HTMLText(HTMLParser):
  def __init__(self):
   super().__init__(convert_charrefs=True); self.skip=0; self.parts=[]; self.items=[]; self.heading=False; self.pre=0
   self.articles=[]; self.article_count=0; self.article_headings={}; self.mains=[]; self.main_count=0; self.main_headings={}; self.context=[]
   self.excluded=[]; self.item_scopes=[]; self.dates=[]; self.headers=[]; self.jsonld=None; self.jsonld_scope=0; self.jsonld_articles=0
+  self.titles=[]
  def scope(self):
-  if self.excluded: return None
+  if self.excluded: return 'ancillary'
   return self.articles[-1] if self.articles else -self.mains[-1] if self.mains else None
  def metadata_scope(self):
   scope=self.scope()
-  return scope if scope is not None else None if not self.excluded and any(t=='head' for t,a in self.context) else 0
- def publication(self,key,value,scope=None):
+  if scope is not None: return scope
+  # Include an implicit HTML head before the first body element.
+  return None if any(t=='head' for t,a in self.context) or (not self.items and all(t=='html' for t,a in self.context)) else 0
+ def publication(self,key,value,scope=None,headline=None):
   # Keep a bounded, literal key/value from source attributes, never URL or clock dates.
   if isinstance(value,str) and len(value)<=100 and not re.search(r'[\x00-\x1f\x7f]',value) and len(self.dates)<64:
-   self.dates.append((key,value,scope))
+   self.dates.append((key,value,scope,headline))
  def structured_dates(self,text):
   if len(text)>200000: return
   try: value=json.loads(text)
   except (ValueError,RecursionError): return
-  # Only top-level Article nodes and @graph; do not harvest related entities/events.
+  # Follow only explicit WebPage.mainEntity. Never descend into related entities.
   nodes=value if isinstance(value,list) else [value]
   nodes=[child for node in nodes for child in (node.get('@graph',[]) if isinstance(node,dict) and isinstance(node.get('@graph'),list) else [node])]
   for node in nodes[:128]:
    if not isinstance(node,dict): continue
    types=node.get('@type',[]); types=types if isinstance(types,list) else [types]
-   if not any(kind in ('Article','NewsArticle','BlogPosting','ScholarlyArticle') for kind in types): continue
+   if 'WebPage' in types and isinstance(node.get('mainEntity'),dict):
+    node=node['mainEntity']; types=node.get('@type',[]); types=types if isinstance(types,list) else [types]
+   if not any(article_type(kind) for kind in types): continue
    self.jsonld_articles+=1
-   self.publication('datePublished',node.get('datePublished'),self.jsonld_scope)
+   value=node.get('datePublished')
+   if isinstance(value,dict): value=value.get('@value')
+   self.publication('datePublished',value,self.jsonld_scope,node.get('headline'))
  def boundary(self):
   text=''.join(self.parts)
   if not self.pre: text=re.sub(r'\s+',' ',text)
   text=text.strip()
   if text:
    self.items.append((len(self.items)+1,text,self.heading)); self.item_scopes.append(self.scope())
+   if self.heading and self.context and self.context[-1][0]=='h1' and not self.excluded: self.titles.append(text)
    for header in self.headers:
     if header['size']<=8192: header['text'].append('\n')
   self.parts=[]; self.heading=False
  def handle_starttag(self,tag,attrs):
   # HTML permits attributes without an explicit value; HTMLParser reports None.
   attrs={key:(value or '') for key,value in attrs}
-  if not self.skip and tag=='script' and attrs.get('type','').lower()=='application/ld+json':
+  if not self.skip and not self.excluded and tag=='script' and attrs.get('type','').split(';')[0].strip().lower()=='application/ld+json':
    self.jsonld=[]; self.jsonld_scope=self.metadata_scope()
   if tag in ('script','style','noscript','template'): self.skip+=1
   if self.skip: return
-  if tag=='header': self.headers.append({'text':[],'size':0,'dates':[]})
-  if tag=='article':
+  if tag=='header': self.boundary(); self.headers.append({'text':[],'size':0,'dates':[]})
+  ancillary=tag in ('aside','nav','footer','blockquote') or attrs.get('role') in ('complementary','navigation') or any(ancillary_name.fullmatch(part) for part in (attrs.get('class','')+' '+attrs.get('id','')).split())
+  if ancillary and tag not in void_tags:
+   self.boundary(); self.excluded.append((tag,len(self.context)))
+  container=semantic(tag,attrs) if not self.excluded else None
+  if container=='article':
    self.boundary(); self.article_count+=1; self.articles.append(self.article_count); self.article_headings[self.article_count]=0
-  if tag=='main':
+  if container=='main':
    self.boundary(); self.main_count+=1; self.mains.append(self.main_count); self.main_headings[self.main_count]=0
   if tag=='h1' and self.mains and not self.excluded: self.main_headings[self.mains[-1]]+=1
   if tag=='h1' and self.articles and not self.excluded: self.article_headings[self.articles[-1]]+=1
-  ancillary=tag in ('aside','nav','footer') or attrs.get('role')=='complementary' or any(re.fullmatch(r'(?:related(?:[-_]\w+)*|recommend(?:ed|ations)(?:[-_]\w+)*|read-more|more-stories|article-card)',part,re.I) for part in (attrs.get('class','')+' '+attrs.get('id','')).split())
-  if ancillary:
-   self.boundary(); self.excluded.append((tag,len(self.context)))
-  if tag=='meta':
-   key=(attrs.get('property') or attrs.get('name') or attrs.get('itemprop') or '').lower()
-   if key in ('article:published_time','datepublished'):
-    self.publication('article:published_time' if key=='article:published_time' else 'datePublished',attrs.get('content'),self.metadata_scope())
-  if tag=='time' and attrs.get('itemprop','').lower()=='datepublished':
-   if self.headers:
-    if len(self.headers[-1]['dates'])<64: self.headers[-1]['dates'].append(('datePublished',attrs.get('datetime'),self.metadata_scope()))
-   # Without an article header there is no bounded label context; keep visible text only.
-  elif tag=='time' and any(t=='header' for t,a in self.context):
+  if tag=='meta' and not self.excluded:
+   key=(attrs.get('property') or attrs.get('name') or attrs.get('itemprop') or '').strip()
+   if key.lower() in publication_keys:
+    self.publication(key,attrs.get('content'),self.metadata_scope())
+  # Without an article header there is no bounded label context. Keep visible text only.
+  if tag=='time' and self.headers and not self.excluded:
    classes=' '.join([a.get('class','') for t,a in self.context[-5:]]+[attrs.get('class','')])
    tokens=classes.lower().split()
-   published=any(token in ('published','publication-date','publication_date','single-pub__date') for token in tokens)
-   if published and self.headers and len(self.headers[-1]['dates'])<64 and not re.search(r'updated|modified|event',classes,re.I):
-    self.headers[-1]['dates'].append(('time[datetime]',attrs.get('datetime'),self.metadata_scope()))
-  if tag not in ('area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr'): self.context.append((tag,attrs))
+   prop=attrs.get('itemprop','').lower()
+   published=any(token in ('published','publication-date','publication_date','single-pub__date','published-date','publish-date','published-at') for token in tokens)
+   if (prop=='datepublished' or (not prop and published)) and len(self.headers[-1]['dates'])<64 and not re.search(r'update|modified|event|crawl|fetch',classes,re.I):
+    self.headers[-1]['dates'].append(('datePublished' if prop else 'time[datetime]',attrs.get('datetime'),self.metadata_scope()))
+  if tag not in void_tags: self.context.append((tag,attrs))
   if tag in ('p','div','section','article','h1','h2','h3','h4','h5','h6','li','tr','blockquote','pre'):
    self.boundary(); self.heading=tag in ('h1','h2','h3','h4','h5','h6')
    if tag=='pre': self.pre+=1
@@ -162,17 +180,18 @@ class HTMLText(HTMLParser):
   if not self.skip and tag in ('p','div','section','article','h1','h2','h3','h4','h5','h6','li','tr','blockquote','pre'): self.boundary()
   if not self.skip and tag=='pre' and self.pre: self.pre-=1
   if not self.skip and tag=='header' and self.headers:
+   self.boundary()
    header=self.headers.pop()
    # CSS is only a hint. Wait for labels both before and after the time element.
    # Explicit meta/JSON-LD dates are independent of this conservative fallback.
-   if header['size']<=8192 and not re.search(r'\b(?:updated?|modified|revised)\b|更新|修订|修改|更正',''.join(header['text']),re.I):
+   if header['size']<=8192 and not re.search(r'\b(?:updated?|modified|revised|crawled|fetched|retrieved|event)\b|更新|修订|修改|更正|抓取|采集|活动时间',''.join(header['text']),re.I):
     for key,value,scope in header['dates']: self.publication(key,value,scope)
-  if not self.skip and tag=='article' and self.articles: self.articles.pop()
-  if not self.skip and tag=='main' and self.mains:
-   self.boundary(); self.mains.pop()
   if not self.skip:
    for index in range(len(self.context)-1,-1,-1):
     if self.context[index][0]==tag:
+     container=semantic(tag,self.context[index][1]) if not self.excluded else None
+     if container=='article' and self.articles: self.boundary(); self.articles.pop()
+     if container=='main' and self.mains: self.boundary(); self.mains.pop()
      if self.excluded and self.excluded[-1]==(tag,index):
       self.boundary(); self.excluded.pop()
      self.context=self.context[:index]; break
@@ -185,18 +204,28 @@ class HTMLText(HTMLParser):
     if header['size']<=8192: header['text'].append(data)
  def output(self):
   # Pack each semantic article separately. Navigation/related sidebars never inherit its date.
-  main_is_article=self.article_count==0 and self.main_count==1 and self.main_headings.get(1)==1 and self.jsonld_articles<=1 and any(scope in (None,-1) for key,value,scope in self.dates)
+  main_is_article=self.article_count==0 and self.main_count==1 and self.main_headings.get(1)==1 and self.jsonld_articles<=1
   global_article=self.article_count==1 and self.article_headings.get(1)==1 and self.jsonld_articles<=1
-  def resolved(scope): return 1 if scope==-1 and main_is_article else scope if scope and scope>0 and self.article_headings.get(scope)==1 else None
+  def resolved(scope):
+   if scope=='ancillary': return scope
+   if scope==-1 and main_is_article: return 1
+   return scope if scope and scope>0 and self.article_headings.get(scope)==1 else None
+  def flush():
+   region='html ancillary' if previous=='ancillary' else 'html article %d'%previous if previous else None
+   blocks(group,{'region':region} if region else None)
   group=[]; previous=None
   for item,scope in zip(self.items,self.item_scopes):
    scope=resolved(scope)
    if group and scope!=previous:
-    blocks(group,{'region':'html article %d'%previous} if previous else None); group=[]
+    flush(); group=[]
    group.append(item); previous=scope
-  blocks(group,{'region':'html article %d'%previous} if previous else None)
+  flush()
   seen=set()
-  for key,value,scope in self.dates:
+  for key,value,scope,headline in self.dates:
+   # A body script outside the article needs an exact rendered headline match.
+   # A differing JSON-LD headline in the page head may describe another story.
+   if scope==0 and self.titles==[headline]: scope=None
+   if scope is None and headline and self.titles!=[headline]: scope=0
    if scope is None and (global_article or main_is_article): scope=1
    else: scope=resolved(scope)
    identity=(key,value,scope)

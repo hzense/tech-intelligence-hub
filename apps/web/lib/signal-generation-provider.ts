@@ -12,6 +12,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { PERSON_RESOURCE_POLICY_TEXT } from '@hzense/ingestion/person-resource-policy';
 import { SIGNAL_LANGUAGE_RULES } from '../../../packages/ingestion/src/signal-language.mjs';
 import { SIGNAL_EVENT_TYPE_RULES } from '../../../packages/ingestion/src/signal-types.mjs';
+import { completeGenerationResourceBatch } from '../../../packages/ingestion/src/generation-resource-completion.mjs';
 import { readApiCostMicrousd } from './ai-response-cost.ts';
 import { openRouterOptions, portableJsonSchema } from './ai-model-compatibility.ts';
 import {
@@ -143,6 +144,7 @@ const generationPublicationEvidenceRules = generationEvidenceRequirements(
 );
 
 export const generationParticipantRules = `生成每条候选前，主动检查同一事件原文中的作者列表、单位署名、研究团队、开发者和参与机构，不只从标题或候选摘要挑选名字。research 或技术成果应提取有依据的论文作者、共同作者、研发者、研究团队成员，以及原文明确关联的大学、研究院、实验室或公司；原文已明确这些参与者时，不要为省略证据而输出空 persons、organizations 或 resources。
+若 organizations 为空，回看核心主张的原文句，检查谁实际研制、发布、投资、签约或执行了该事件。保留明确参与的组织及其原名和动作的完整引文。不要把产品、设施、空间站、实验载体或报道媒体当作执行单位，原文未指明负责组织时保留空数组。
 区分研究成果作者与报道作者：论文作者／共同作者参与该研究，可以作为事件人物；记者、编辑、转载署名及媒体仅因报道该成果，不作为研发人物或参与组织。期刊、会议、预印本平台只是发表渠道时仅作来源，不等于作者所属单位；只有原文明确其独立参与研究或开发时才加入 organizations。原文未说首席、负责人、第一作者或通讯作者时，不凭作者顺序、知名度或公司名称推断。
 原文明确研究作者但没有职称时，role 可使用有证据的“论文作者”或“共同作者”，不要求补造正式职务；所属组织不明时保留该人物并设置 organization: null，不因缺少单位或人物简介而丢弃已有证据的姓名。单位名单与作者对应关系不明确时，不把所有单位都分配给每个人；只有明确属于本次研究的单位才列入 organizations。
 作者姓名、研究贡献与所属单位可分别引用同一事件的不同原文片段，引用合起来支持关系；每条引用保留各自 fragment_id 和连续逐字 quote。不得借用其他新闻、其他候选、无关背景或推荐阅读的作者和单位。现有 12 人、12 组织与 36 资源上限继续适用；超出时优先保留与核心成果直接相关且证据明确的参与者，不凑人数、不凭常识添加身份。
@@ -151,6 +153,7 @@ export const generationParticipantRules = `生成每条候选前，主动检查�
 const generationTopicRules = `本次同时匹配领域：每条候选还必须输出 topic_ids，包含 0 至 5 个不重复的领域 ID。根据事件的核心技术内容，只能从本次 enabled_topics 目录选择直接相关的领域；不要根据公司名称笼统关联所有领域，不创建或改写领域 ID。
 没有合适领域或目录为空时返回 topic_ids: []，不要强行匹配。领域只是待人工确认的分类建议，不代表事实核验或公开许可。`;
 export const generationResourceRules = `本次同时生成 resources 资源草稿。每条候选单独确定资源集合：人物集合为该候选的 persons.name；组织集合为该候选的 organizations 与非 null 的 persons.organization 的并集。resources 只能且必须精确覆盖这两个集合，按身份去重，一种身份仅一项；禁止输出集合外的额外资源，即使该名称出现在原文、其他候选或背景资料中。不要为凑齐资源把信息源、产品、技术名词或仅被提及的背景实体加入人物或组织；不推断未被原文支持的身份、负责人或关系。
+逐名核对上述并集中的每个名称，包括只出现在 persons.organization 的单位。姓名或组织名、身份类型与参与有明确引文时，即使没有简介或详细角色也要保留对应资源，缺少依据的 introduction 或 event_role 填 null，不用泛泛的介绍占位。
 保留 persons/organizations 兼容字段；同一身份在 persons.name、persons.organization、organizations 和 resources.name 中必须使用完全一致的原文名称写法。人物对应 type: person，组织对应 type: company 或 institution，组织类型按本次原文判断，不以人物类型代替组织或反之；不要因为陌生或暂无目录档案而省略已有原文支持的资源。不擅自翻译名称、扩展缩写、补全全称或未知别名；原文只写 AMD 时，不自行改写为 Advanced Micro Devices。
 每项只包含 type、name、introduction、event_role、evidence；不得生成实体 ID、主页或来源 URL。每项 evidence 至少一条，且该资源自己的 evidence 中至少一条 quote 必须包含完整的 name 字面串。quote 仍须从对应 fragment_id 的原文连续逐字复制，不可借用其他资源的引用或仅凭全文出现过名称；拉丁字母或数字名称要按完整名称匹配，Ann 不能借用 Anna 的引用。若名称位于句首，保留包含名称的完整原文句，不只截取后半句、代词或该机构的简称；引用最多 500 字，不跨段拼接。逐字引用须支持名称、类型以及所有填写的简介与事件角色。introduction 只概括原文明确交代的身份或业务，缺少支持时为 null；event_role 仅描述这一次事件中的角色，缺少支持时为 null，不将事件参与、引述或一次发言改写成长任负责人、作者或任职。
 先选该资源的逐字原文 quote，再从这条 quote 复制完整名称填入 name，并同步 persons/organizations 中的关联名称；不要先翻译名称再寻找中文名称的证据。标题、摘要和简介以中文为主，但英文人名、机构名等专有名词保留原文。例如原文为 “ACME Lab announced a processor.” 时，name 使用 “ACME Lab”，quote 使用完整原句；不能只引用 “Lab announced a processor.” 或 “announced a processor.”，也不能将 name 改为原文未出现的中文译名。
@@ -487,16 +490,19 @@ export function createSignalGenerationInvoker(
         );
         // Only complete new, validated responses. Read/review paths keep saved
         // results and material hashes immutable; persistence rechecks every quote.
-        const output = hasSourcePublicationDate(input.outputContract)
+        const dated = hasSourcePublicationDate(input.outputContract)
           ? completeSourcePublicationDates(assessed, input.source)
           : assessed;
         // A free-form model reason is not a candidate result. Do not persist its
         // self-analysis, including when the provider puts reasoning in this field.
-        output.reason = output.rejected?.length
+        dated.reason = dated.rejected?.length
           ? REJECTED_CANDIDATES_REASON
-          : output.candidates.length
+          : dated.candidates.length
             ? '已生成私有候选，待人工审核。'
             : '本次未生成可供审核的候选。';
+        const output = hasGenerationResources(input.outputContract)
+          ? completeGenerationResourceBatch(dated, input.source)
+          : dated;
         if (!output.candidates.length && output.rejected?.length)
           return complete(
             { success: false, output, ...usage, error_code: 'generation_failed' },

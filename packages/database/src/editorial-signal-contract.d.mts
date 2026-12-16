@@ -44,6 +44,8 @@ export interface EditorialRequest {
 }
 export interface EditorialMaterial {
   materialHash: string;
+  /** Derived again from the pinned candidate and source when automatically publishing. */
+  automaticEventDate?: string | null;
   title: string;
   summary: string;
   dateBasis?: 'source_published';

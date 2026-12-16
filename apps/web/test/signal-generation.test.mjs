@@ -2027,6 +2027,8 @@ test('resource contract generates evidence-backed resource drafts in the same si
   assert.match(wire.messages[0].content, /Ann 不能借用 Anna 的引用/);
   assert.match(wire.messages[0].content, /不推断未被原文支持的身份、负责人或关系/);
   assert.match(wire.messages[0].content, /仍须保留其他有依据的人物、组织、主张及其证据/);
+  assert.match(wire.messages[0].content, /即使没有简介或详细角色也要保留对应资源/);
+  assert.match(wire.messages[0].content, /空间站、实验载体或报道媒体当作执行单位/);
   const request = generationInput(
     source,
     stage.prompt,
@@ -2053,10 +2055,65 @@ test('resource contract generates evidence-backed resource drafts in the same si
   assert.equal(retained.success, true);
   assert.deepEqual(retained.output.rejected, []);
   assert.equal(retained.output.candidates[0].status, 'needs_review');
-  assert.ok(retained.output.candidates[0].issues.includes('needs_resource_details'));
+  assert.equal(retained.output.candidates[0].issues.includes('needs_resource_details'), false);
   assert.deepEqual(retained.output.candidates[0].persons, candidate.persons);
-  assert.deepEqual(retained.output.candidates[0].resources, []);
+  assert.deepEqual(retained.output.candidates[0].resources, [
+    { ...resources[0], event_role: null },
+  ]);
   assert.equal(incomplete.calls.length, 1, 'no additional paid repair call');
+});
+
+test('provider completes only participating organizations, retaining unsupported gaps for review', async () => {
+  const quote = 'Wuhan University of Technology developed a new processor.';
+  const evidence = [{ fragment_id: 'fragment-1', quote }];
+  const candidate = {
+    title: '武汉理工大学研发新处理器',
+    summary: 'Wuhan University of Technology 研发了一种新处理器。',
+    date_basis: 'source_published',
+    event_date: null,
+    event_date_evidence: [],
+    signal_type: 'research',
+    topic_ids: [],
+    claims: [{ text: '研究团队开发了新处理器。', evidence }],
+    persons: [],
+    organizations: [],
+    resources: [],
+  };
+  const f = providerFixture({
+    candidates: [candidate, { ...candidate, organizations: ['Example News'] }],
+    reason: 'Two drafts.',
+  });
+  const value = await f.invoke({
+    source: buildGenerationSource(
+      parseImportOutput({
+        fragments: [
+          { text: quote + ' Example News reported the event.', locator: { paragraph: 1 } },
+        ],
+      }),
+    ),
+    topics: topicCatalog,
+    outputContract: GENERATION_CHINESE_CONTRACT,
+  });
+  assert.equal(value.success, true);
+  assert.equal(f.calls.length, 1);
+  const [discovered, incomplete] = value.output.candidates;
+  assert.deepEqual(discovered.organizations, ['Wuhan University of Technology']);
+  assert.deepEqual(discovered.resources, [
+    {
+      name: 'Wuhan University of Technology',
+      type: 'institution',
+      introduction: null,
+      event_role: null,
+      evidence,
+    },
+  ]);
+  assert.deepEqual(discovered.issues, [
+    'needs_public_evidence',
+    'needs_person_evidence',
+    'needs_event_time',
+  ]);
+  assert.deepEqual(incomplete.resources, []);
+  assert.ok(incomplete.issues.includes('needs_resource_details'));
 });
 
 test('provider completes a narrow resource quote only from its own verified source sentence', async () => {

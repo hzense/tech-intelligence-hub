@@ -97,7 +97,7 @@ function fixture() {
               sql,
               'SELECT id,name,type,status,aliases FROM public.entities ORDER BY id LIMIT 10001',
             );
-            return { rows: [] };
+            return { rows: state.entities ?? [] };
           },
           release() {},
         };
@@ -250,6 +250,166 @@ test('real server candidate material becomes automatically published and reports
   assert.match(saved.publicId, /^editorial-[a-f0-9]{32}$/);
   await publishGeneratedSignals(owner, runId);
   assert.equal(state.writes.length, 1, 'Retry reads the current revision without another write');
+});
+
+function articleWithSeparateMetadata(state, date = '2026-10-25') {
+  const { run } = state;
+  const quote = 'NASA launched a new mission.';
+  run.snapshot.source.fragments = [
+    {
+      id: 'fragment-1',
+      text: quote,
+      locator: { paragraph: 1, region: 'html article 1; paragraphs 1-1' },
+    },
+    {
+      id: 'fragment-2',
+      text: `article:published_time: ${date}T10:00:00Z`,
+      locator: { region: 'html article 1; publication metadata' },
+    },
+  ];
+  run.source_hash = signalGenerationSourceHash(run.snapshot.source);
+  run.snapshot.publication.collection = {
+    runId,
+    sourceUrl,
+    windowStart: '2026-10-24T00:00:37.200Z',
+    windowEnd: '2026-10-26T00:00:37.200Z',
+    discoveredPublishedAt: '2026-10-24',
+  };
+  Object.assign(run.result.candidates[0], {
+    title: 'NASA 发布新任务',
+    summary: '美国宇航局公布了新的研究任务。',
+    event_date: null,
+    event_date_evidence: [],
+    organizations: ['NASA'],
+    resources: [],
+    claims: [{ text: 'NASA 发布新任务。', evidence: [{ fragment_id: 'fragment-1', quote }] }],
+  });
+  state.entities = ['company', 'institution'].map((type) => ({
+    id: `${type}-nasa`,
+    name: 'NASA',
+    type,
+    status: 'active',
+    aliases: [],
+  }));
+}
+
+test('historical review uses the full pinned article date and exact participant evidence without mutating the run', async (t) => {
+  const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
+  articleWithSeparateMetadata(state);
+  const original = structuredClone(state.run);
+  const ready = await editorialDashboard(owner, runId, 0);
+  assert.equal(ready.content.eventDate, null);
+  assert.equal(ready.publicationDateSuggestion.date, '2026-10-25');
+  assert.equal(ready.publicationDateSuggestion.evidence[0].fragment_id, 'fragment-2');
+  assert.deepEqual(ready.automaticPublication.reasons, []);
+  assert.equal(ready.automaticPublication.status, 'pending');
+  assert.equal(ready.content.resources[0].entity_id, 'institution-nasa');
+  assert.equal(ready.content.resources[0].evidence[0].fragment_id, 'fragment-1');
+  assert.equal(ready.resourceOptions[0].matches.length, 2);
+  assert.equal(state.writes.length, 0);
+  const result = await publishGeneratedSignals(owner, runId);
+  assert.equal(result.candidates[0].status, 'published');
+  assert.equal(state.writes[0].request.content.eventDate, '2026-10-25');
+  assert.equal(state.writes[0].request.content.resources[0].entity_id, 'institution-nasa');
+  assert.deepEqual(state.run, original);
+});
+
+test('a saved draft keeps its exact source-only resources when enrichment is temporarily unavailable', async (t) => {
+  const { state, editorialDashboard, writeEditorialReview, publishGeneratedSignals } =
+    await setup(t);
+  articleWithSeparateMetadata(state);
+  const saveDraft = (dashboard) =>
+    writeEditorialReview(owner, {
+      requestId: dashboard.revision
+        ? '44444444-4444-4444-8444-444444444444'
+        : '33333333-3333-4333-8333-333333333333',
+      runId,
+      candidateIndex: 0,
+      materialHash: dashboard.materialHash,
+      expectedRevision: dashboard.revision,
+      action: 'draft',
+      consent: false,
+      content: dashboard.content,
+    });
+  const original = await editorialDashboard(owner, runId, 0);
+  await saveDraft(original);
+  state.enrichmentFailAfter = 0;
+  const restored = await editorialDashboard(owner, runId, 0);
+  assert.equal(restored.warnings.length, 1);
+  assert.deepEqual(restored.content.resources, original.content.resources);
+  assert.deepEqual(restored.missingResourceDetails, []);
+  await saveDraft(restored);
+  assert.equal(state.saved.revision, 2);
+  assert.equal((await publishGeneratedSignals(owner, runId)).candidates[0].status, 'skipped');
+  assert.equal(state.writes.length, 2);
+});
+
+test('an earlier manual organization is never converted into original evidence', async (t) => {
+  const { state, editorialDashboard, writeEditorialReview } = await setup(t);
+  articleWithSeparateMetadata(state);
+  state.enrichmentFailAfter = 0;
+  const before = await editorialDashboard(owner, runId, 0);
+  assert.deepEqual(before.content.resources, []);
+  const manual = {
+    type: 'institution',
+    name: 'NASA',
+    introduction: null,
+    event_role: null,
+    basis: 'manual_confirmation',
+    evidence: [],
+    entity_id: 'institution-nasa',
+  };
+  await writeEditorialReview(owner, {
+    requestId: '33333333-3333-4333-8333-333333333333',
+    runId,
+    candidateIndex: 0,
+    materialHash: before.materialHash,
+    expectedRevision: 0,
+    action: 'draft',
+    consent: false,
+    content: { ...before.content, organizations: ['NASA'], resources: [manual] },
+  });
+  state.enrichmentFailAfter = Infinity;
+  const after = await editorialDashboard(owner, runId, 0);
+  assert.deepEqual(after.content.resources, [manual]);
+  assert.equal(after.automaticPublication.status, 'skipped');
+});
+
+test('discovery cannot hide an older article, ambiguity or missing opt-in when rebuilding a proposal', async (t) => {
+  const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
+  articleWithSeparateMetadata(state, '2026-09-10');
+  const issues = async () =>
+    (await publishGeneratedSignals(owner, runId)).candidates[0].reasons.join(' ');
+  assert.match(await issues(), /2026-09-10.*不在本次采集范围/);
+  articleWithSeparateMetadata(state);
+  state.entities.push({ ...state.entities[1], id: 'other-nasa', name: '美国宇航局' });
+  assert.equal((await editorialDashboard(owner, runId, 0)).content.resources[0].entity_id, null);
+  assert.match(await issues(), /NASA/);
+  articleWithSeparateMetadata(state);
+  delete state.run.snapshot.publication;
+  assert.equal((await publishGeneratedSignals(owner, runId)).state, 'ineligible');
+  assert.equal(state.writes.length, 0);
+});
+
+test('an existing date which contradicts a pinned article is retained for manual review', async (t) => {
+  const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
+  articleWithSeparateMetadata(state, '2026-09-10');
+  const source = state.run.snapshot.source;
+  source.fragments[0].text += ' The launch was on 2026-10-25.';
+  state.run.source_hash = signalGenerationSourceHash(source);
+  Object.assign(state.run.result.candidates[0], {
+    event_date: '2026-10-25',
+    event_date_evidence: [{ fragment_id: 'fragment-1', quote: 'The launch was on 2026-10-25.' }],
+  });
+  const ready = await editorialDashboard(owner, runId, 0);
+  assert.equal(ready.content.eventDate, '2026-10-25');
+  assert.equal(ready.publicationDateSuggestion.date, '2026-09-10');
+  assert.match(ready.automaticPublication.reasons.join(' '), /不一致/);
+  assert.equal(
+    (await publishGeneratedSignals(owner, runId)).candidates[0].status,
+    'needs_attention',
+  );
+  assert.equal(state.writes.length, 0);
 });
 
 test('real server preserves manual drafts, edits and withdrawals that win after automatic preview', async (t) => {
