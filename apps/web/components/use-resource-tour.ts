@@ -114,7 +114,7 @@ export function useResourceTour(graph: ResourceGraph, focused: boolean, live: bo
     if (!active || latest.length < 2) return;
     const timer = window.setTimeout(() => setIndex((position + 1) % latest.length), slideDuration);
     return () => window.clearTimeout(timer);
-  }, [active, latest, position]);
+  }, [active, latest.length, position, signal?.id]);
 
   // Only an unattended, visible database-backed tour needs a fresh snapshot.
   // Changing slides stays entirely local, including when browsing static seeds.
@@ -134,6 +134,7 @@ export function useResourceTour(graph: ResourceGraph, focused: boolean, live: bo
     spotlightIds,
     position,
     count: latest.length,
+    slideDuration,
     enabled,
     active,
     setReading,
