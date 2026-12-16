@@ -7,7 +7,7 @@ import { getSeedRelations } from '@/lib/seed-runtime';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = {
-  title: '资源',
+  title: '科技星图',
   description: '探索人物、组织和技术领域的关系，查阅登记资料与关联信号。',
   alternates: { canonical: '/resources' },
 };

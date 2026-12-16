@@ -3,10 +3,11 @@ import * as THREE from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { ResourceNetworkLayout } from './resource-network-layout';
 import { buildResourceSpace, type SpaceNode } from './resource-network-space';
+import { createNetworkLights, createSky } from './resource-network-lights';
 import styles from './resource-network-scene.module.css';
 
-const background = '#0a1322';
-const palette = { organization: '#59cbe8', person: '#ffbb7a', domain: '#ae99ff' };
+const background = '#030817';
+const palette = { organization: '#44e1ff', person: '#ffab63', domain: '#b196ff' };
 const initialDirection = new THREE.Vector3(0.13, 0.14, 1).normalize();
 type Space = ReturnType<typeof buildResourceSpace>;
 type Edge = Space['edges'][number];
@@ -42,19 +43,22 @@ function createGeometry(space: Space) {
   const group = new THREE.Group();
   const sphere = new THREE.SphereGeometry(1, 14, 10);
   const surface = new THREE.MeshStandardMaterial({
-    roughness: 0.43,
+    roughness: 0.33,
     metalness: 0.09,
     emissive: '#101822',
   });
   const markers = new THREE.InstancedMesh(sphere, surface, space.nodes.length);
   markers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   group.add(markers);
+  const sky = createSky();
+  const lights = createNetworkLights(space.nodes.length);
+  group.add(sky.points, lights.points);
   const texture = glowTexture();
   const glow = new THREE.SpriteMaterial({
     map: texture,
     color: palette.domain,
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.38,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -66,18 +70,18 @@ function createGeometry(space: Space) {
     ),
   );
   const rim = new THREE.LineBasicMaterial({
-    color: '#82729c',
+    color: '#c4aaff',
     transparent: true,
-    opacity: 0.63,
+    opacity: 0.8,
     depthWrite: false,
   });
   const domains = new Map<number, THREE.Group>();
   for (const node of space.nodes) {
     if (node.kind !== 'domain') continue;
     const halo = new THREE.Sprite(glow);
-    halo.scale.setScalar(node.radius * 12);
+    halo.scale.setScalar(node.radius * 26);
     const orbit = new THREE.LineLoop(ring, rim);
-    orbit.scale.setScalar(node.radius * 2.15);
+    orbit.scale.setScalar(node.radius * 3);
     orbit.rotation.set(0.85 + (node.index % 7) * 0.14, 0.55, 0.18);
     const decoration = new THREE.Group();
     decoration.position.set(node.x, node.y, node.z);
@@ -90,14 +94,14 @@ function createGeometry(space: Space) {
     coordinates.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(coordinates, 3));
-  const edgeColors = new THREE.BufferAttribute(new Float32Array(coordinates.length), 3).setUsage(
-    THREE.DynamicDrawUsage,
-  );
+  const edgeColors = new THREE.BufferAttribute(
+    new Float32Array(space.edges.length * 8),
+    4,
+  ).setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('color', edgeColors);
   const wire = new THREE.LineBasicMaterial({
     vertexColors: true,
     transparent: true,
-    opacity: 0.45,
     depthWrite: false,
     toneMapped: false,
   });
@@ -105,13 +109,20 @@ function createGeometry(space: Space) {
   lines.renderOrder = -2;
   group.add(lines);
   const edgePalette = {
-    registered: { base: new THREE.Color('#a77c5e'), bright: new THREE.Color('#ffbb7a') },
-    domain: { base: new THREE.Color('#685584'), bright: new THREE.Color('#bdaaff') },
-    shared: { base: new THREE.Color('#31566b'), bright: new THREE.Color('#72d8ed') },
+    registered: { base: new THREE.Color('#c78359'), bright: new THREE.Color('#ffbb7a') },
+    domain: { base: new THREE.Color('#8469bc'), bright: new THREE.Color('#bdaaff') },
+    shared: { base: new THREE.Color('#276282'), bright: new THREE.Color('#72d8ed') },
   };
-  const mutedEdge = new THREE.Color('#273447');
+  const mutedEdge = new THREE.Color('#1d2b45');
+  const edgeColor = (edge: Edge) =>
+    edge.registered
+      ? edgePalette.registered
+      : edge.a.kind === 'domain' || edge.b.kind === 'domain'
+        ? edgePalette.domain
+        : edgePalette.shared;
   const ink = new THREE.Color(),
     white = new THREE.Color('#ffffff'),
+    signal = new THREE.Color('#5bffdd'),
     dark = new THREE.Color(background),
     object = new THREE.Object3D();
   function highlight(focus?: SpaceNode, peer?: SpaceNode, featured?: Set<SpaceNode>) {
@@ -124,8 +135,9 @@ function createGeometry(space: Space) {
       object.updateMatrix();
       markers.setMatrixAt(node.index, object.matrix);
       ink.set(palette[node.kind]);
-      if (spotlight) ink.lerp(white, 0.45);
-      if (!visible) ink.lerp(dark, 0.8);
+      if (visible) lights.halo(node, spotlight ? signal : ink, !!spotlight || active);
+      if (spotlight) ink.copy(signal).lerp(white, 0.62);
+      if (!visible) ink.lerp(dark, 0.96);
       markers.setColorAt(node.index, ink);
       const halo = domains.get(node.index);
       if (halo) halo.visible = visible;
@@ -133,32 +145,39 @@ function createGeometry(space: Space) {
     markers.instanceMatrix.needsUpdate = true;
     markers.computeBoundingSphere();
     if (markers.instanceColor) markers.instanceColor.needsUpdate = true;
+    const ambient: Edge[] = [];
+    const stride = Math.max(1, Math.ceil(space.edges.length / 84));
     for (const [i, edge] of space.edges.entries()) {
       const incident = edge.a === focus || edge.b === focus;
-      const colors = edge.registered
-        ? edgePalette.registered
-        : edge.a.kind === 'domain' || edge.b.kind === 'domain'
-          ? edgePalette.domain
-          : edgePalette.shared;
+      const colors = edgeColor(edge);
       const highlighted = focus
         ? incident && (!peer || edge.a === peer || edge.b === peer)
         : featured?.has(edge.a) && featured.has(edge.b);
-      const color = highlighted ? colors.bright : focus ? mutedEdge : colors.base;
-      edgeColors.setXYZ(i * 2, color.r, color.g, color.b);
-      edgeColors.setXYZ(i * 2 + 1, color.r, color.g, color.b);
+      const bright = focus ? colors.bright : signal;
+      const color = highlighted ? bright : focus ? mutedEdge : colors.base;
+      const opacity = highlighted ? 0.92 : focus ? 0.17 : 0.3;
+      if (highlighted && !focus) lights.route(edge.a, edge.b, signal, true);
+      else if (!focus && i % stride === 0) ambient.push(edge);
+      edgeColors.setXYZW(i * 2, color.r, color.g, color.b, opacity);
+      edgeColors.setXYZW(i * 2 + 1, color.r, color.g, color.b, opacity);
     }
+    // Reserve room for the current signal before sampling background activity.
+    for (const edge of ambient) lights.route(edge.a, edge.b, edgeColor(edge).bright, false);
+    lights.commit();
     edgeColors.needsUpdate = true;
-    wire.opacity = focus ? 0.82 : 0.45;
   }
   highlight();
   return {
     group,
     markers,
+    lights,
     highlight,
     count: markers.count,
     edgeCount: coordinates.length / 6,
     dispose() {
       group.removeFromParent();
+      sky.dispose();
+      lights.dispose();
       markers.dispose();
       sphere.dispose();
       surface.dispose();
@@ -234,7 +253,7 @@ function mountScene(
   const controls = graph.controls() as OrbitControls;
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   // The graph passes elapsed time to OrbitControls on its existing render loop.
-  controls.autoRotateSpeed = 0.75;
+  controls.autoRotateSpeed = 1.25;
   controls.enablePan = true;
   controls.dampingFactor = 0.12;
   controls.rotateSpeed = 0.75;
@@ -245,7 +264,7 @@ function mountScene(
   keyLight.position.set(-80, 110, 150);
   const rimLight = new THREE.DirectionalLight('#96c7ff', 1);
   rimLight.position.set(60, 20, -90);
-  graph.lights([new THREE.AmbientLight('#e4efff', 0.68), keyLight, rimLight]);
+  graph.lights([new THREE.AmbientLight('#e4efff', 1.15), keyLight, rimLight]);
   const mesh = createGeometry(space);
   cleanup.push(mesh.dispose);
   graph.scene().add(mesh.group);
@@ -271,6 +290,13 @@ function mountScene(
   let selected: SpaceNode | undefined, peer: SpaceNode | undefined, hovered: SpaceNode | undefined;
   let tourIds: readonly string[] = [];
   const featured = new Set<SpaceNode>();
+  const destination = center.clone();
+  const offset = new THREE.Vector3();
+  const right = new THREE.Vector3(),
+    up = new THREE.Vector3(),
+    relative = new THREE.Vector3();
+  let lastFrame: number | undefined;
+  let movingUntil = 0;
   let dead = false,
     visible = true,
     playing = true,
@@ -338,8 +364,9 @@ function mountScene(
       const p = points[n.index]!;
       if (p.z < -1 || p.z > 1 || p.x < 3 || p.x > width - 3 || p.y < 9 || p.y > height - 9)
         continue;
-      const textWidth = estWidth[n.index]!,
-        gap = 3 + Math.max(3, Math.min(p.radius, 40));
+      const isFeatured = !selected && featured.has(n);
+      const textWidth = Math.min(158, estWidth[n.index]! + (isFeatured ? 12 : 0)),
+        gap = (isFeatured ? 8 : 3) + Math.max(3, Math.min(p.radius * (isFeatured ? 1.65 : 1), 40));
       const candidates = [
         [p.x + gap, p.y - 9],
         [p.x - gap - textWidth, p.y - 9],
@@ -350,9 +377,9 @@ function mountScene(
           x >= 2 &&
           x + textWidth <= width - 2 &&
           y >= 0 &&
-          y + 18 <= height &&
+          y + 21 <= height &&
           !occupied.some(
-            (b) => x < b.x + b.width + 4 && x + textWidth + 4 > b.x && Math.abs(b.y - y) < 20,
+            (b) => x < b.x + b.width + 4 && x + textWidth + 4 > b.x && Math.abs(b.y - y) < 23,
           ),
       );
       if (!place) continue;
@@ -372,7 +399,7 @@ function mountScene(
       const pressed = String(n === selected || n === peer);
       if (label.getAttribute('aria-pressed') !== pressed)
         label.setAttribute('aria-pressed', pressed);
-      const spotlight = String(!selected && featured.has(n));
+      const spotlight = String(isFeatured);
       if (label.dataset.spotlight !== spotlight) label.dataset.spotlight = spotlight;
       occupied.push({ x, y, width: textWidth });
       shown.add(n.id);
@@ -388,6 +415,7 @@ function mountScene(
   }
   function pause() {
     clearTimeout(idle);
+    lastFrame = undefined;
     if (playing) {
       playing = false;
       graph.pauseAnimation();
@@ -413,10 +441,35 @@ function mountScene(
     overviewCamera = false;
     wake();
   }
-  controls.addEventListener('change', changed);
+  // OrbitControls already ticks once per rendered frame. Translating the eye
+  // and target together preserves its orientation and the raycaster projection.
+  function orbit() {
+    if (controls.autoRotate && visible && !dead) {
+      const now = performance.now();
+      const elapsed = lastFrame === undefined ? 0 : Math.min(0.1, (now - lastFrame) / 1000);
+      lastFrame = now;
+      mesh.lights.time.value += elapsed;
+      if (overviewCamera && !selected && !motion.matches && now >= movingUntil) {
+        const easing = 1 - Math.exp(-elapsed * 1.3);
+        offset.subVectors(camera.position, controls.target);
+        controls.target.lerp(destination, easing);
+        // The narrow axis changes during the orbit. Keep even the outermost
+        // nodes inside the viewport on portrait screens when tracking a signal.
+        const current = offset.length();
+        const minimum = cameraFit(controls.target, offset.normalize(), space.nodes);
+        const distance = featured.size ? Math.max(fitDistance * 0.77, minimum * 1.08) : fitDistance;
+        offset.multiplyScalar(
+          Math.max(minimum * 1.035, THREE.MathUtils.lerp(current, distance, easing)),
+        );
+        camera.position.copy(controls.target).add(offset);
+      }
+    }
+    changed();
+  }
+  controls.addEventListener('change', orbit);
   controls.addEventListener('start', manual);
   cleanup.push(() => {
-    controls.removeEventListener('change', changed);
+    controls.removeEventListener('change', orbit);
     controls.removeEventListener('start', manual);
   });
   function updateMotion() {
@@ -428,6 +481,7 @@ function mountScene(
     if (dead) return;
     if (controls.autoRotate !== rotate) {
       clearTimeout(idle);
+      lastFrame = undefined;
       controls.autoRotate = rotate;
       updateMotion();
       wake();
@@ -439,14 +493,17 @@ function mountScene(
       const node = space.byId.get(id);
       if (node) featured.add(node);
     }
+    destination.set(0, 0, 0);
+    for (const node of featured) destination.add(world[node.index]!);
+    if (featured.size) destination.divideScalar(featured.size).lerp(center, 0.64);
+    else destination.copy(center);
     mesh.highlight(selected, peer, featured);
     scheduleLabels();
     wake();
   }
   function cameraFit(target: THREE.Vector3, direction: THREE.Vector3, subset: SpaceNode[]) {
-    const right = new THREE.Vector3().crossVectors(camera.up, direction).normalize(),
-      up = new THREE.Vector3().crossVectors(direction, right);
-    const relative = new THREE.Vector3();
+    right.crossVectors(camera.up, direction).normalize();
+    up.crossVectors(direction, right);
     const tanY = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)),
       tanX = (tanY * Math.max(1, width)) / Math.max(1, height);
     let distance = 38;
@@ -461,7 +518,7 @@ function mountScene(
           ),
       );
     }
-    return distance * 1.13;
+    return distance;
   }
   function move(
     target: THREE.Vector3,
@@ -470,36 +527,41 @@ function mountScene(
     animated: boolean,
   ) {
     wake();
-    graph.cameraPosition(
-      target.clone().addScaledVector(direction, distance),
-      target,
-      animated && !motion.matches ? 320 : 0,
-    );
+    const duration = animated && !motion.matches ? 320 : 0;
+    movingUntil = performance.now() + duration;
+    graph.cameraPosition(target.clone().addScaledVector(direction, distance), target, duration);
     changed();
   }
   function fit(animated = true) {
     overviewCamera = true;
     move(center, initialDirection, fitDistance, animated);
   }
+  function framePair(a: SpaceNode, b: SpaceNode, direction: THREE.Vector3, animated: boolean) {
+    const midpoint = world[a.index]!.clone().lerp(world[b.index]!, 0.5);
+    const distance = Math.max(fitDistance * 0.48, cameraFit(midpoint, direction, [a, b]) * 1.18);
+    move(midpoint, direction, Math.max(controls.minDistance, distance), animated);
+  }
   function resize(w: number, h: number) {
     if (dead || w <= 0 || h <= 0 || (w === width && h === height)) return;
     const heading =
-      overviewCamera && width && height
-        ? camera.position.clone().sub(controls.target).normalize()
-        : initialDirection;
+      width && height ? camera.position.clone().sub(controls.target).normalize() : initialDirection;
     width = w;
     height = h;
     graph.width(w).height(h);
+    mesh.lights.resize(h, renderer.getPixelRatio());
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    // Fit the whole orbit, not just the first projection. The 13% padding in
-    // cameraFit covers the arcs between the twelve samples.
+    // Fit the whole orbit, not just the first projection. The 13% padding
+    // covers the arcs between the twelve samples.
     fitDistance = 0;
     for (let i = 0; i < 12; i++) {
       const direction = initialDirection.clone().applyAxisAngle(camera.up, (i * Math.PI) / 6);
-      fitDistance = Math.max(fitDistance, cameraFit(center, direction, space.nodes));
+      fitDistance = Math.max(fitDistance, cameraFit(center, direction, space.nodes) * 1.13);
     }
     if (overviewCamera) move(center, heading, fitDistance, false);
+    // A taller fullscreen canvas narrows the horizontal view. Refit both
+    // endpoints together so a selected relationship remains readable.
+    else if (selected && peer) framePair(selected, peer, heading, false);
     else changed();
   }
   function select(id?: string, otherId?: string) {
@@ -513,14 +575,15 @@ function mountScene(
     mesh.highlight(selected, peer, featured);
     if (selected) {
       overviewCamera = false;
-      const target = world[selected.index]!.clone(),
-        direction = camera.position.clone().sub(controls.target).normalize();
-      let distance = fitDistance * 0.6;
-      if (peer) {
-        target.lerp(world[peer.index]!, 0.5);
-        distance = Math.max(distance * 0.8, cameraFit(target, direction, [selected, peer]));
-      }
-      move(target, direction, Math.max(controls.minDistance, distance), true);
+      const direction = camera.position.clone().sub(controls.target).normalize();
+      if (peer) framePair(selected, peer, direction, true);
+      else
+        move(
+          world[selected.index]!,
+          direction,
+          Math.max(controls.minDistance, fitDistance * 0.6),
+          true,
+        );
     } else fit();
   }
   function zoom(factor: number) {

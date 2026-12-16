@@ -134,6 +134,7 @@ export function useResourceTour(graph: ResourceGraph, focused: boolean, live: bo
     spotlightIds,
     position,
     count: latest.length,
+    slideDuration,
     enabled,
     active,
     setReading,

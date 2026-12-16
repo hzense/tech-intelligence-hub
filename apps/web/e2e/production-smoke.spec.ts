@@ -189,8 +189,8 @@ test('Resource graph links organizations and people to their indexed profiles', 
   request,
 }) => {
   await page.goto('/resources');
-  await expect(page).toHaveTitle('资源 · HZense');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('资源关系图');
+  await expect(page).toHaveTitle('科技星图 · HZense');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('科技星图');
   const canonical = page.locator('link[rel="canonical"]');
   await expect(canonical).toHaveAttribute('href', 'https://hzense.com/resources');
   const focus = page.getByRole('combobox', { name: '聚焦节点' });
@@ -227,16 +227,43 @@ function graphLabelPositions(diagram: Locator) {
     .evaluateAll((labels) => labels.map((label) => label.style.transform));
 }
 
+// Observe the time sent to the shader independently of camera motion and frame rate.
+function observeSignalClock(page: Page) {
+  return page.addInitScript(() => {
+    if (!window.WebGL2RenderingContext) return;
+    const gl = WebGL2RenderingContext.prototype;
+    const { getUniformLocation, uniform1f } = gl;
+    const clocks = new WeakSet<WebGLUniformLocation>();
+    gl.getUniformLocation = function (this: WebGL2RenderingContext, program, name) {
+      const location = getUniformLocation.call(this, program, name);
+      if (location && name === 'uSignalTime') clocks.add(location);
+      return location;
+    };
+    gl.uniform1f = function (this: WebGL2RenderingContext, location, value) {
+      uniform1f.call(this, location, value);
+      if (location && clocks.has(location)) Reflect.set(this.canvas, 'playwrightSignalTime', value);
+    };
+  });
+}
+
+function graphSignalTime(diagram: Locator) {
+  return diagram
+    .locator('canvas')
+    .evaluate((canvas) => Number(Reflect.get(canvas, 'playwrightSignalTime') ?? 0));
+}
+
 async function expectGraphPaused(page: Page, diagram: Locator, signal: Locator) {
   // Flush queued camera projections on either side of a full signal interval.
   await page.clock.runFor(64);
   const positions = await graphLabelPositions(diagram);
+  const time = await graphSignalTime(diagram);
   const href = (await signal.getAttribute('href'))!;
   await page.clock.fastForward(8000);
   await page.clock.runFor(64);
   expect(await graphLabelPositions(diagram)).toEqual(positions);
+  expect(await graphSignalTime(diagram)).toBe(time);
   await expect(signal).toHaveAttribute('href', href);
-  return { positions, href };
+  return { positions, href, time };
 }
 
 test('Resource graph rotates and cycles signals until paused without selecting a node', async ({
@@ -245,6 +272,7 @@ test('Resource graph rotates and cycles signals until paused without selecting a
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.clock.install();
+  await observeSignalClock(page);
   await page.goto('/resources');
   const diagram = page.getByRole('figure', { name: '全局资源关系图' });
   await expect(diagram).toHaveAttribute('data-renderer', '3d');
@@ -255,7 +283,9 @@ test('Resource graph rotates and cycles signals until paused without selecting a
   await expect(signal).toHaveAttribute('href', /^\/signals\/[^/]+$/);
   const first = (await signal.getAttribute('href'))!;
   const original = await graphLabelPositions(diagram);
+  const initialTime = await graphSignalTime(diagram);
   await expect.poll(() => graphLabelPositions(diagram)).not.toEqual(original);
+  await expect.poll(() => graphSignalTime(diagram)).toBeGreaterThan(initialTime);
   await expect(signal).toHaveAttribute('href', first);
 
   await page.clock.fastForward(8000);
@@ -271,6 +301,7 @@ test('Resource graph rotates and cycles signals until paused without selecting a
   const paused = await expectGraphPaused(page, diagram, signal);
   await start.click();
   await expect.poll(() => graphLabelPositions(diagram)).not.toEqual(paused.positions);
+  await expect.poll(() => graphSignalTime(diagram)).toBeGreaterThan(paused.time);
   await page.clock.fastForward(8000);
   await expect(signal).not.toHaveAttribute('href', paused.href);
 
@@ -291,7 +322,9 @@ test('Resource graph rotates and cycles signals until paused without selecting a
   await page.clock.fastForward(6100);
   await expect(signal).toHaveAttribute('href', beforeZoom);
   const zoomed = await graphLabelPositions(diagram);
+  const zoomedTime = await graphSignalTime(diagram);
   await expect.poll(() => graphLabelPositions(diagram)).not.toEqual(zoomed);
+  await expect.poll(() => graphSignalTime(diagram)).toBeGreaterThan(zoomedTime);
   await page.clock.fastForward(8100);
   await expect(signal).not.toHaveAttribute('href', beforeZoom);
 });
@@ -302,6 +335,7 @@ test('Resource graph keeps every node in the 3D scene while following signal evi
 }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.clock.install();
+  await observeSignalClock(page);
   await page.goto('/resources');
   const diagram = page.getByRole('figure', { name: '全局资源关系图' });
   await expect(diagram).toHaveAttribute('data-renderer', '3d');
@@ -567,7 +601,17 @@ test('Resource graph fullscreen keeps the live 3D canvas, picker and relationshi
   await page.goto('/resources#resource-company-openai~resource-company-figure-ai');
   const figure = page.getByRole('figure', { name: '全局资源关系图' });
   await expect(figure).toHaveAttribute('data-renderer', '3d');
+  const pair = figure.locator('button[data-resource-node][aria-pressed="true"]');
+  await expect(pair).toHaveCount(2);
   const canvas = figure.locator('canvas');
+  // The graph library starts at window size and then applies its host dimensions
+  // asynchronously. Measure the settled inline canvas before requesting fullscreen.
+  const canvasFitsHost = () =>
+    canvas.evaluate((node) => {
+      const host = node.closest('figure > div');
+      return host?.clientWidth === node.clientWidth && host.clientHeight === node.clientHeight;
+    });
+  await expect.poll(canvasFitsHost).toBe(true);
   const originalCanvas = (await canvas.elementHandle())!;
   const originalSize = (await canvas.boundingBox())!;
   const enter = page.getByRole('button', { name: '全屏', exact: true });
@@ -599,6 +643,10 @@ test('Resource graph fullscreen keeps the live 3D canvas, picker and relationshi
       return size.width > originalSize.width + 2 || size.height > originalSize.height + 2;
     })
     .toBe(true);
+  await expect.poll(canvasFitsHost).toBe(true);
+  await expect(pair).toHaveCount(2);
+  await expect(pair.first()).toBeInViewport();
+  await expect(pair.last()).toBeInViewport();
 
   // Exiting from browser chrome also fires fullscreenchange.
   await page.evaluate(() => document.exitFullscreen());

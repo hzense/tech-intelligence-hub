@@ -229,6 +229,14 @@ function LatestSignal({
       }}
       onBlur={() => setReading(false)}
     >
+      {tour.active && count > 1 && (
+        <span
+          key={signal.id}
+          aria-hidden="true"
+          className={styles.slideProgress}
+          style={{ animationDuration: tour.slideDuration + 'ms' }}
+        />
+      )}
       <div className={styles.latestHead}>
         <h2>最新信号</h2>
         {count > 1 && (
@@ -327,8 +335,8 @@ export function ResourceNetwork({ graph, live }: { graph: ResourceGraph; live: b
     <main className={`section-shell ${styles.directory}`}>
       <header className={styles.header}>
         <div>
-          <h1>资源关系图</h1>
-          <p>组织与人物按关联最密切的领域聚集。点击节点或连线，查看档案和信号依据。</p>
+          <h1>科技星图</h1>
+          <p>谁在推动技术演进？点击节点查看人物与组织，沿连线追溯相关信号。</p>
         </div>
         <dl className={styles.stats}>
           {kindList.map((k) => (
