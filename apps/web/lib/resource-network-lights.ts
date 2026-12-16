@@ -9,15 +9,15 @@ const trailLength = 9;
 export function createNetworkLights(nodeCount: number) {
   const count = nodeCount + maxRoutes * trailLength;
   const geometry = new THREE.BufferGeometry();
-  function buffer(name: string) {
-    const attribute = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+  function buffer(name: string, size = 3) {
+    const attribute = new THREE.BufferAttribute(new Float32Array(count * size), size);
     attribute.setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute(name, attribute);
     return attribute;
   }
   const position = buffer('position');
   const end = buffer('destination');
-  const tint = buffer('color');
+  const tint = buffer('color', 4);
   // Pack (radius, ring flag, phase) for halos and (-gain, tail offset, phase) for trails.
   const style = buffer('style');
   const time = { value: 0 };
@@ -34,7 +34,7 @@ export function createNetworkLights(nodeCount: number) {
       uniform vec2 uResolution;
       attribute vec3 destination;
       attribute vec3 style;
-      varying vec3 vTint;
+      varying vec4 vTint;
       varying float vRing;
       varying float vPhase;
       void main() {
@@ -50,7 +50,7 @@ export function createNetworkLights(nodeCount: number) {
           p = mix(position, destination, 0.5 + 0.49 * sin(phase));
           float gain = -style.x;
           size = (5.0 + 8.0 * gain) * (1.0 - 0.6 * tail);
-          vTint *= gain * (1.0 - tail) * (1.0 - tail);
+          vTint.a *= gain * (1.0 - tail) * (1.0 - tail);
         } else {
           vec4 view = modelViewMatrix * vec4(p, 1.0);
           float r = style.x * projectionMatrix[1][1] * uResolution.y / max(0.1, -view.z);
@@ -62,7 +62,7 @@ export function createNetworkLights(nodeCount: number) {
       }
     `,
     fragmentShader: `
-      varying vec3 vTint;
+      varying vec4 vTint;
       varying float vRing;
       varying float vPhase;
       void main() {
@@ -78,7 +78,8 @@ export function createNetworkLights(nodeCount: number) {
           energy += 0.67 * (1.0 - vPhase) * (1.0 - smoothstep(0.0, width * 1.3, wave));
           energy += 0.48 * exp(-abs(uv.y) * 65.0 - abs(uv.x) * 3.8);
         }
-        gl_FragColor = vec4(vTint * energy, 1.0);
+        gl_FragColor = vec4(vTint.rgb, min(1.0, vTint.a * energy));
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -89,7 +90,7 @@ export function createNetworkLights(nodeCount: number) {
   function add(a: SpaceNode, b: SpaceNode, color: THREE.Color, intensity: number) {
     position.setXYZ(cursor, a.x, a.y, a.z);
     end.setXYZ(cursor, b.x, b.y, b.z);
-    tint.setXYZ(cursor, color.r * intensity, color.g * intensity, color.b * intensity);
+    tint.setXYZW(cursor, color.r, color.g, color.b, intensity);
     cursor++;
   }
   return {

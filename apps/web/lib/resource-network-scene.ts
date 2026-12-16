@@ -6,8 +6,6 @@ import { buildResourceSpace, type SpaceNode } from './resource-network-space';
 import { createNetworkLights, createSky } from './resource-network-lights';
 import styles from './resource-network-scene.module.css';
 
-const background = '#030817';
-const palette = { organization: '#44e1ff', person: '#ffab63', domain: '#b196ff' };
 const initialDirection = new THREE.Vector3(0.13, 0.14, 1).normalize();
 type Space = ReturnType<typeof buildResourceSpace>;
 type Edge = Space['edges'][number];
@@ -39,6 +37,33 @@ function glowTexture() {
   return new THREE.CanvasTexture(canvas);
 }
 
+function readTheme(mount: HTMLElement) {
+  const styles = getComputedStyle(mount);
+  const color = (name: string) => new THREE.Color(styles.getPropertyValue(name).trim());
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const nodes = {
+    organization: color('--graph-org'),
+    person: color('--graph-person'),
+    domain: color('--graph-domain'),
+  };
+  return {
+    dark,
+    // At theme change the computed background can still be transitioning from the old color.
+    background: styles.getPropertyValue('--page').trim(),
+    nodes,
+    signal: color('--graph-signal'),
+    mutedEdge: color('--line'),
+    edges: {
+      registered: { base: dark ? new THREE.Color('#c78359') : nodes.person, bright: nodes.person },
+      domain: { base: dark ? new THREE.Color('#8469bc') : nodes.domain, bright: nodes.domain },
+      shared: {
+        base: dark ? new THREE.Color('#276282') : nodes.organization,
+        bright: nodes.organization,
+      },
+    },
+  };
+}
+
 function createGeometry(space: Space) {
   const group = new THREE.Group();
   const sphere = new THREE.SphereGeometry(1, 14, 10);
@@ -56,7 +81,6 @@ function createGeometry(space: Space) {
   const texture = glowTexture();
   const glow = new THREE.SpriteMaterial({
     map: texture,
-    color: palette.domain,
     transparent: true,
     opacity: 0.38,
     depthWrite: false,
@@ -70,7 +94,6 @@ function createGeometry(space: Space) {
     ),
   );
   const rim = new THREE.LineBasicMaterial({
-    color: '#c4aaff',
     transparent: true,
     opacity: 0.8,
     depthWrite: false,
@@ -108,24 +131,33 @@ function createGeometry(space: Space) {
   const lines = new THREE.LineSegments(geometry, wire);
   lines.renderOrder = -2;
   group.add(lines);
-  const edgePalette = {
-    registered: { base: new THREE.Color('#c78359'), bright: new THREE.Color('#ffbb7a') },
-    domain: { base: new THREE.Color('#8469bc'), bright: new THREE.Color('#bdaaff') },
-    shared: { base: new THREE.Color('#276282'), bright: new THREE.Color('#72d8ed') },
-  };
-  const mutedEdge = new THREE.Color('#1d2b45');
-  const edgeColor = (edge: Edge) =>
+  const edgeKind = (edge: Edge) =>
     edge.registered
-      ? edgePalette.registered
+      ? 'registered'
       : edge.a.kind === 'domain' || edge.b.kind === 'domain'
-        ? edgePalette.domain
-        : edgePalette.shared;
+        ? 'domain'
+        : 'shared';
   const ink = new THREE.Color(),
     white = new THREE.Color('#ffffff'),
-    signal = new THREE.Color('#5bffdd'),
-    dark = new THREE.Color(background),
+    paper = new THREE.Color(),
     object = new THREE.Object3D();
-  function highlight(focus?: SpaceNode, peer?: SpaceNode, featured?: Set<SpaceNode>) {
+  function highlight(
+    theme: ReturnType<typeof readTheme>,
+    focus?: SpaceNode,
+    peer?: SpaceNode,
+    featured?: Set<SpaceNode>,
+  ) {
+    const { dark, signal, nodes, edges, mutedEdge } = theme;
+    paper.set(theme.background);
+    // Additive light disappears against a pale page. Use tinted, translucent
+    // halos and trails there, keeping the same geometry and animation clock.
+    glow.blending = lights.points.material.blending = dark
+      ? THREE.AdditiveBlending
+      : THREE.NormalBlending;
+    glow.color.copy(nodes.domain);
+    glow.opacity = dark ? 0.38 : 0.19;
+    rim.color.copy(nodes.domain);
+    sky.points.material.opacity = dark ? 0.42 : 0.26;
     for (const node of space.nodes) {
       const active = node === focus || node === peer;
       const spotlight = !focus && featured?.has(node);
@@ -134,10 +166,10 @@ function createGeometry(space: Space) {
       object.scale.setScalar(node.radius * (spotlight ? 1.65 : active ? 1.38 : 1));
       object.updateMatrix();
       markers.setMatrixAt(node.index, object.matrix);
-      ink.set(palette[node.kind]);
+      ink.copy(nodes[node.kind]);
       if (visible) lights.halo(node, spotlight ? signal : ink, !!spotlight || active);
-      if (spotlight) ink.copy(signal).lerp(white, 0.62);
-      if (!visible) ink.lerp(dark, 0.96);
+      if (spotlight) ink.copy(signal).lerp(white, dark ? 0.62 : 0.04);
+      if (!visible) ink.lerp(paper, 0.96);
       markers.setColorAt(node.index, ink);
       const halo = domains.get(node.index);
       if (halo) halo.visible = visible;
@@ -149,24 +181,23 @@ function createGeometry(space: Space) {
     const stride = Math.max(1, Math.ceil(space.edges.length / 84));
     for (const [i, edge] of space.edges.entries()) {
       const incident = edge.a === focus || edge.b === focus;
-      const colors = edgeColor(edge);
+      const colors = edges[edgeKind(edge)];
       const highlighted = focus
         ? incident && (!peer || edge.a === peer || edge.b === peer)
         : featured?.has(edge.a) && featured.has(edge.b);
       const bright = focus ? colors.bright : signal;
       const color = highlighted ? bright : focus ? mutedEdge : colors.base;
-      const opacity = highlighted ? 0.92 : focus ? 0.17 : 0.3;
+      const opacity = highlighted ? 0.92 : focus ? 0.17 : dark ? 0.3 : 0.21;
       if (highlighted && !focus) lights.route(edge.a, edge.b, signal, true);
       else if (!focus && i % stride === 0) ambient.push(edge);
       edgeColors.setXYZW(i * 2, color.r, color.g, color.b, opacity);
       edgeColors.setXYZW(i * 2 + 1, color.r, color.g, color.b, opacity);
     }
     // Reserve room for the current signal before sampling background activity.
-    for (const edge of ambient) lights.route(edge.a, edge.b, edgeColor(edge).bright, false);
+    for (const edge of ambient) lights.route(edge.a, edge.b, edges[edgeKind(edge)].bright, false);
     lights.commit();
     edgeColors.needsUpdate = true;
   }
-  highlight();
   return {
     group,
     markers,
@@ -216,6 +247,7 @@ function mountScene(
     else Reflect.deleteProperty(window, 'scene');
   }
   const renderer = graph.renderer();
+  let theme = readTheme(mount);
   cleanup.push(() => {
     graph._destructor();
     renderer.forceContextLoss();
@@ -223,7 +255,7 @@ function mountScene(
   // All markers share an instanced mesh, and all edges a single line-segment mesh.
   // The graph retains its full data model and manages the scene and orbit camera.
   graph
-    .backgroundColor(background)
+    .backgroundColor(theme.background)
     .showNavInfo(false)
     .enableNodeDrag(false)
     .numDimensions(3)
@@ -267,6 +299,7 @@ function mountScene(
   graph.lights([new THREE.AmbientLight('#e4efff', 1.15), keyLight, rimLight]);
   const mesh = createGeometry(space);
   cleanup.push(mesh.dispose);
+  mesh.highlight(theme);
   graph.scene().add(mesh.group);
   const canvas = renderer.domElement;
   canvas.setAttribute('role', 'img');
@@ -437,6 +470,18 @@ function mountScene(
     scheduleLabels();
     wake();
   }
+  const themeObserver = new MutationObserver(() => {
+    if (dead) return;
+    theme = readTheme(mount);
+    graph.backgroundColor(theme.background);
+    mesh.highlight(theme, selected, peer, featured);
+    wake();
+  });
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme'],
+  });
+  cleanup.push(() => themeObserver.disconnect());
   let navigating = false;
   function beginNavigation() {
     navigating = true;
@@ -506,7 +551,7 @@ function mountScene(
     for (const node of featured) destination.add(world[node.index]!);
     if (featured.size) destination.divideScalar(featured.size).lerp(center, 0.64);
     else destination.copy(center);
-    mesh.highlight(selected, peer, featured);
+    mesh.highlight(theme, selected, peer, featured);
     scheduleLabels();
     wake();
   }
@@ -581,7 +626,7 @@ function mountScene(
     selected = focus;
     peer = focus && other && space.neighbors[focus.index]!.has(other.index) ? other : undefined;
     hovered = undefined;
-    mesh.highlight(selected, peer, featured);
+    mesh.highlight(theme, selected, peer, featured);
     if (selected) {
       overviewCamera = false;
       const direction = camera.position.clone().sub(controls.target).normalize();
