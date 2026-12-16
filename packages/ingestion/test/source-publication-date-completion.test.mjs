@@ -9,6 +9,8 @@ import {
 import {
   collectSourcePublicationDates,
   completeSourcePublicationDates,
+  createClaimSourceMatcher,
+  sourcePublicationDateEvidence,
 } from '../src/source-publication-date.mjs';
 
 const sourceFor = (...texts) =>
@@ -75,6 +77,9 @@ test('the four dated news cards fill null publication dates from their own claim
     assert.ok(original.text.includes(evidence.quote));
     assert.equal(evidence.quote, '3 min read\n\nOct 23, 2026');
     assert.equal(evidence.fragment_id, candidate.claims[0].evidence[0].fragment_id);
+    const same = createClaimSourceMatcher(candidate, source);
+    assert.ok(same(evidence, 'date'));
+    assert.equal(same(evidence), false);
   }
   assert.deepEqual({ source, result }, before);
   assert.deepEqual(completeSourcePublicationDates(completed, source), completed);
@@ -120,6 +125,42 @@ test('unassigned or duplicated claim excerpts cannot inherit another article dat
   assert.deepEqual(completeSourcePublicationDates(result, source), result);
 });
 
+test('same-day cards cannot resolve a repeated quote or combine separate claim sources', () => {
+  const common = 'The organization published a report.';
+  const first = 'Alpha introduced its new public model.';
+  const second = 'Beta released a safety benchmark.';
+  const source = sourceFor(
+    `${card('Alpha report', first + common)}\n\n${card('Beta report', second + common)}`,
+  );
+  const result = assess(source, [
+    draft([ref('fragment-1', common)]),
+    draft([ref('fragment-1', first), ref('fragment-1', second)]),
+  ]);
+  assert.deepEqual(completeSourcePublicationDates(result, source), result);
+  for (const candidate of result.candidates)
+    assert.equal(sourcePublicationDateEvidence(candidate, source), undefined);
+});
+
+test('participant matching respects undated card boundaries independent of the date contract', () => {
+  const first = 'Alpha released a new model.';
+  const second = 'Beta released a new benchmark.';
+  const source = sourceFor(
+    `Alpha report\n\n${first}\n\n3 min read\n\nBeta report\n\n${second}\n\n2 min read`,
+  );
+  const candidate = draft([ref('fragment-1', first)]);
+  delete candidate.date_basis;
+  const same = createClaimSourceMatcher(candidate, source);
+  assert.equal(same(ref('fragment-1', 'Alpha')), true);
+  assert.equal(same(ref('fragment-1', 'Beta')), false);
+  assert.equal(same(ref('fragment-1', 'released a new')), false);
+  assert.equal(same(ref('fragment-1', 'absent')), false);
+  const mixed = draft([ref('fragment-1', first), ref('fragment-1', second)]);
+  assert.equal(createClaimSourceMatcher(mixed, source)(ref('fragment-1', first)), false);
+  const ordinary = createClaimSourceMatcher(candidate, sourceFor(first, second));
+  assert.equal(ordinary(ref('fragment-2', second)), true);
+  assert.equal(ordinary(ref('fragment-2', first)), false);
+});
+
 test('explicit full publication labels support exact local evidence, including Chinese and English dates', () => {
   for (const [label, expected] of [
     ['Published: October 23, 2026', '2026-10-23'],
@@ -127,6 +168,10 @@ test('explicit full publication labels support exact local evidence, including C
     ['发布日期：2026年10月23日', '2026-10-23'],
     ['文章发表于2026-10-23。', '2026-10-23'],
     ['首次发布于2024-02-29', '2024-02-29'],
+    ['First published on December 14, 2026 at 8:09 a.m. ET', '2026-12-14'],
+    ['Published Dec. 14, 2026, 12:12 PM PST', '2026-12-14'],
+    ['发布时间：2026 年 12 月 14 日 18:25:30', '2026-12-14'],
+    ['文章發布於 2026-12-14 08:15 +0800', '2026-12-14'],
   ]) {
     const body = '该公司公布了可核对的产品更新说明。';
     const source = sourceFor(`${label}\n\n${body}`);
@@ -164,6 +209,11 @@ test('updated, copyright, event dates, missing years and invalid calendar dates 
     `Oct 23, 2026\n\n${body}`,
     `Published: October 23\n\n${body}`,
     `Published: 2026-02-29\n\n${body}`,
+    `Published: Oct 23, 2026 at 13:15 PM\n\n${body}`,
+    `发布时间：2026-10-23 09:30 更新于 2026-10-24\n\n${body}`,
+    `抓取时间：2026-10-23 09:30\n\n${body}`,
+    `发布会时间：2026-10-23 09:30\n\n${body}`,
+    `The launch was published on 2026-10-23 09:30\n\n${body}`,
     `Published: Oct 23, 2026; Updated: Oct 24, 2026\n\n${body}`,
     card('A product announcement', body, 'Updated: Oct 23, 2026'),
     card('A product announcement', body, 'Oct 23'),
@@ -289,6 +339,77 @@ test('publication metadata completes only claims inside the same semantic articl
   assert.equal(JSON.stringify({ source, result }), before);
 });
 
+test('participant matching permits other sections of the same article without borrowing nearby content', () => {
+  const first = 'A team published a new model.';
+  const second = 'Beta presented its findings.';
+  for (const dates of [[], ['pubdate: 2026-12-14']]) {
+    const source = articleSource([first, second], dates, [
+      { text: second, locator: { region: 'html article 2; paragraphs 1-1' } },
+      { text: second, locator: { region: 'html ancillary; paragraphs 2-2' } },
+      { text: second, locator: { paragraph: 3 } },
+    ]);
+    const same = createClaimSourceMatcher(draft([ref('fragment-1', first)]), source);
+    assert.equal(same(ref('fragment-2', second)), true);
+    if (dates.length) assert.ok(same(ref('fragment-3', dates[0]), 'date'));
+    for (const fragment of source.fragments.slice(2))
+      assert.equal(same(ref(fragment.id, fragment.text)), false);
+  }
+});
+
+test('a leading publication label can date later sections in its own article, never label-only claims', () => {
+  const label = '发布于 2026-12-14 23:45:00 +0800';
+  const body = 'The first mission launched on December 1, 2026.';
+  const source = articleSource(
+    [`Space station research\n\n${label}\n\nUpdated: Dec 16, 2026`, body],
+    [],
+  );
+  const result = assess(source, [
+    draft([ref('fragment-2', body)]),
+    draft([ref('fragment-1', '2026-12-14')]),
+  ]);
+  const completed = completeSourcePublicationDates(result, source);
+  assert.equal(completed.candidates[0].event_date, '2026-12-14');
+  assert.deepEqual(completed.candidates[0].event_date_evidence, [ref('fragment-1', label)]);
+  assert.equal(completed.candidates[1].event_date, null);
+});
+
+test('article labels reject conflicting metadata, ambiguous times and publication lines in later body sections', () => {
+  const title = 'Space station research';
+  const body = 'The first mission launched on December 1, 2026.';
+  const lead = `${title}\n\nPublished: Dec 14, 2026 at 09:30 UTC`;
+  for (const source of [
+    articleSource([lead, body], ['pubdate: 2026-12-16 08:00:00']),
+    articleSource([lead, body, '发布日期：2026年12月16日'], []),
+    articleSource([lead, body, 'Published: yesterday'], []),
+    articleSource([title, `Published: 2026-12-14\n\n${body}`], []),
+    articleSource([`${lead}\n\n3 min read\n\n2026-12-16`, body], []),
+    articleSource([`${title}\n\nUpdated: Dec 14, 2026`, body], []),
+    articleSource([`${title}\n\nDec 14, 2026 09:30 UTC`, body], []),
+  ]) {
+    const result = assess(source, [draft([ref('fragment-2', body)])]);
+    assert.deepEqual(collectSourcePublicationDates(source), []);
+    assert.deepEqual(completeSourcePublicationDates(result, source), result);
+  }
+});
+
+test('a news list without dated footers cannot inherit the page date across packing boundaries', () => {
+  const lead = 'Latest news\n\nPublished: Dec 14, 2026';
+  const first = 'First story\n\nNASA launched a mission.\n\n3 min read';
+  const second = 'Second story\n\nAWS launched a new service.\n\n4 min read';
+  for (const body of [[lead, first, second], [[lead, first, second].join('\n\n')]]) {
+    const source = articleSource(body, ['datePublished: 2026-12-14']);
+    const claim = draft([ref(`fragment-${body.length}`, 'AWS launched a new service.')]);
+    assert.deepEqual(collectSourcePublicationDates(source), []);
+    assert.equal(sourcePublicationDateEvidence(claim, source), undefined);
+    const same = createClaimSourceMatcher(claim, source);
+    assert.equal(
+      same(ref(`fragment-${body.length + 1}`, 'datePublished: 2026-12-14'), 'date'),
+      false,
+    );
+    assert.equal(same(ref(`fragment-${body.length === 1 ? 1 : 2}`, 'NASA')), false);
+  }
+});
+
 test('unscoped text, other article bodies and metadata-only claims cannot inherit an article date', () => {
   const body = 'First company releases a new public model.';
   const other = 'Second company announces an unrelated model.';
@@ -336,6 +457,12 @@ test('conflicting, malformed, updated-only and document-only metadata never comp
     ['datePublished: 2026-10-30', 'article:published_time: 2026-10-29'],
     ['datePublished: 2026-02-30'],
     ['datePublished: 2026-10-30T25:00:00Z'],
+    ['datePublished: 2026-10-30T23:60:00'],
+    ['datePublished: 2026-10-30T23:59:00+1460'],
+    ['datePublished: 2026-10-30T23:59:00+14:30'],
+    ['publish_date: 2026-10-30 20:00:00', 'pubdate: 2026-10-29T12:00:00+0800'],
+    ['dateCreated: 2026-10-30'],
+    ['crawlTime: 2026-10-30T09:00:00Z'],
     ['datePublished: 2026-10-30', 'datePublished: yesterday'],
     ['dateModified: 2026-10-30'],
   ]) {
@@ -365,4 +492,37 @@ test('HTML publication time stays original source date and never rewrites a mode
   const supplied = JSON.parse(JSON.stringify(result));
   supplied.candidates[0].event_date = '2026-10-29';
   assert.deepEqual(completeSourcePublicationDates(supplied, source), supplied);
+});
+
+test('reviewing existing dates resolves the unique claim source without trusting or changing saved data', () => {
+  const body = 'The team described its mission on December 13, 2026.';
+  const metadata = 'datePublished: 2026-12-11T23:30:00-05:00';
+  const source = articleSource([body], [metadata]);
+  const candidate = assess(source, [draft([ref('fragment-1', body)])]).candidates[0];
+  const recorded = {
+    ...candidate,
+    event_date: '2026-12-13',
+    event_date_evidence: [ref('fragment-1', 'December 13, 2026')],
+  };
+  const before = JSON.stringify({ candidate, recorded, source });
+  for (const input of [candidate, recorded])
+    assert.deepEqual(sourcePublicationDateEvidence(input, source), {
+      date: '2026-12-11',
+      evidence: [ref('fragment-2', metadata)],
+    });
+  assert.equal(JSON.stringify({ candidate, recorded, source }), before);
+  for (const input of [
+    { ...recorded, date_basis: undefined },
+    { ...recorded, claims: [] },
+    { ...recorded, claims: [{ text: 'No source', evidence: [] }] },
+    { ...recorded, claims: [{ text: 'No source', evidence: [ref('fragment-1', 'Absent')] }] },
+  ])
+    assert.equal(sourcePublicationDateEvidence(input, source), undefined);
+  assert.equal(
+    sourcePublicationDateEvidence(
+      recorded,
+      articleSource([body], [metadata, 'pubdate: 2026-12-10']),
+    ),
+    undefined,
+  );
 });

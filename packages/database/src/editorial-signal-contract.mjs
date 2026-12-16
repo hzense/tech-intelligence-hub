@@ -272,6 +272,12 @@ export function normalizeEditorialRequest(
     // Preserve historical request hashes, while preventing new writes from
     // dropping or inventing the date policy pinned to the original candidate.
     if (content.dateBasis !== material.dateBasis) editorialFail('material_changed');
+    if (
+      automatic &&
+      Object.hasOwn(material, 'automaticEventDate') &&
+      content.eventDate !== material.automaticEventDate
+    )
+      editorialFail('material_changed');
     // Retired domain/attribute categories remain valid in immutable historical
     // content and committed request hashes. Only a new editable revision must
     // replace them with an event type; withdrawal preserves the original record.
@@ -313,7 +319,8 @@ export function normalizeEditorialRequest(
           const original = expected?.[index];
           // An explicit canonical organization selection can correct company vs
           // institution. The store verifies that ID and its type under the lock.
-          return entityId &&
+          return !automatic &&
+            entityId &&
             entityId !== '__new__' &&
             ['company', 'institution'].includes(resource.type) &&
             ['company', 'institution'].includes(original?.type)

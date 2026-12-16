@@ -889,6 +889,65 @@ test(
           assert.equal(data.action, null);
         },
       );
+      await t.test(
+        'shows the preferred identity type, permits correction and keeps date suggestions opt-in',
+        async () => {
+          const before = posts.length;
+          const matches = ['company', 'institution'].map((type) => ({
+            id: `${type}-nasa`,
+            name: 'NASA',
+            type,
+          }));
+          data = {
+            ...data,
+            action: null,
+            revision: 0,
+            content: {
+              ...data.content,
+              dateBasis: 'source_published',
+              eventDate: '2026-10-16',
+              organizations: ['NASA'],
+              persons: [],
+            },
+          };
+          data.content.resources = [
+            {
+              type: 'company',
+              name: 'NASA',
+              introduction: null,
+              event_role: null,
+              entity_id: 'institution-nasa',
+              evidence: [{ fragment_id: 'fragment-1', quote: 'NASA launched a mission.' }],
+            },
+          ];
+          data.resourceOptions = [
+            {
+              name: 'NASA',
+              type: 'company',
+              status: 'reuse',
+              matches,
+              preferredId: 'institution-nasa',
+            },
+          ];
+          data.resourceSourceOptions = [
+            { name: 'NASA', type: 'company', sourceUrls: data.content.sourceUrls },
+          ];
+          data.publicationDateSuggestion = {
+            date: '2026-10-22',
+            evidence: [{ fragment_id: 'fragment-2', quote: 'datePublished: 2026-10-22' }],
+          };
+          await page.reload();
+          await expect(page.getByRole('heading', { name: 'NASA · 机构' })).toBeVisible();
+          const select = page.getByLabel('NASA 的资源身份');
+          await expect(select).toHaveValue('institution-nasa');
+          await select.selectOption('company-nasa');
+          await expect(page.getByRole('heading', { name: 'NASA · 公司' })).toBeVisible();
+          await expect(page.getByLabel('原文发布日期', { exact: true })).toHaveValue('2026-10-16');
+          await page.getByRole('button', { name: '采用原文发布日期', exact: true }).click();
+          await expect(page.getByLabel('原文发布日期', { exact: true })).toHaveValue('2026-10-22');
+          assert.equal(posts.length, before);
+        },
+      );
       assert.deepEqual(errors, []);
     } finally {
       await browser?.close();

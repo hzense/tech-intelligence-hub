@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process';
 import process from 'node:process';
 import { importParserSource } from '../src/import-parser-source.mjs';
 import { parseImportOutput } from '../src/import-task-contract.mjs';
+import { buildGenerationSource } from '../src/signal-generation-contract.mjs';
+import { collectSourcePublicationDates } from '../src/source-publication-date.mjs';
 // Synthetic files only; Python creates/removes its own bounded temporary fixtures.
 function parse(format, source, setup = '') {
   const harness = `import tempfile,os,sys,json,io,zipfile\nwith tempfile.TemporaryDirectory(prefix='hzense-parser-test-') as d:\n os.chdir(d)\n source=json.loads(sys.stdin.read())\n ${setup || "open('input','wb').write(source.encode('utf-8'))"}\n sys.argv=['parser','input',${JSON.stringify(format)},'output']\n exec(${JSON.stringify(importParserSource)})\n print(open('output').read())`;
@@ -139,6 +141,146 @@ test('HTML preserves first publication metadata in one primary main article and 
   assert.ok(!JSON.stringify(output).includes('2026-10-31T02:00:00'));
   assert.ok(!output.fragments.some((f) => f.text === 'datePublished: 2026-10-20'));
   assert.ok(output.fragments.some((f) => f.text.includes('October 20')));
+});
+
+function publicationSource(html) {
+  return buildGenerationSource(parseImportOutput(parse('html', html).output));
+}
+
+test('news metadata retains the literal source key and local day across CMS wrappers', () => {
+  for (const [key, value] of [
+    ['pubdate', '2026-12-14 08:15:03'],
+    ['PublishDate', '2026-12-14T01:10:00+0800'],
+    ['parsely-pub-date', '2026-12-14T23:59:53.221-0500'],
+    ['DC.date.issued', '2026-12-14T23:30:00'],
+    ['publication_date', '2026年12月14日 18:25'],
+    ['og:article:published_time', '2026-12-14T23:00:00Z'],
+  ]) {
+    const source = publicationSource(
+      `<meta name="${key}" content="${value}"><div role="main"><h1>Research details</h1>` +
+        '<p>The first study reports a new result.</p></div>',
+    );
+    assert.deepEqual(collectSourcePublicationDates(source), [
+      {
+        date: '2026-12-14',
+        kind: 'article_metadata',
+        evidence: { fragment_id: 'fragment-2', quote: `${key}: ${value}` },
+        fragment_ids: ['fragment-1'],
+      },
+    ]);
+  }
+});
+
+test('structured news articles stay bound to the main story despite related story markup', () => {
+  const article = {
+    '@type': ['Thing', 'https://schema.org/NewsArticle'],
+    datePublished: { '@value': '2026-12-14T01:10:00+08:00' },
+    dateModified: '2026-12-16',
+    relatedLink: { '@type': 'Article', datePublished: '2026-12-12' },
+  };
+  const json = { '@graph': [{ '@type': 'WebPage', mainEntity: article }] };
+  const source = publicationSource(
+    `<head><script type="application/ld+json; charset=UTF-8">${JSON.stringify(json)}</script></head>` +
+      '<div itemscope itemtype="https://schema.org/TechArticle"><h1>Research details</h1>' +
+      '<p>The main study reports a new result.</p>' +
+      '<div class="article__related"><article><h1>Related research</h1>' +
+      '<meta name="pubdate" content="2026-12-13"><p>Published: Dec 13, 2026</p>' +
+      '<p>Another team reports a different result.</p></article></div>' +
+      '<aside><article><script type="application/ld+json">{"@type":"Article","datePublished":"2026-12-11"}</script></article></aside>' +
+      '<p>The main results are available.</p></div>',
+  );
+  assert.ok(source.fragments.some((f) => f.text.includes('Another team')));
+  const primary = source.fragments.filter((f) => f.text.includes('The main'));
+  assert.equal(primary.length, 2);
+  assert.deepEqual(collectSourcePublicationDates(source), [
+    {
+      date: '2026-12-14',
+      kind: 'article_metadata',
+      evidence: { fragment_id: 'fragment-4', quote: 'datePublished: 2026-12-14T01:10:00+08:00' },
+      fragment_ids: primary.map((f) => f.id),
+    },
+  ]);
+});
+
+test('visible article headers retain exact timestamp evidence and do not date sidebar stories', () => {
+  const label = '发布时间：2026年12月14日 20:12';
+  const source = publicationSource(
+    `<main><header><h1>研究进展</h1><span>${label}</span></header>` +
+      '<p>研究团队于 2026 年 12 月 10 日完成了本次实验。</p>' +
+      '<h2>详情</h2><p>该实验的数据已经公布。</p>' +
+      '<aside><h2>其他研究</h2><p>Published: 2026-12-16</p><p>Another publication reports a different finding.</p></aside></main>',
+  );
+  assert.deepEqual(collectSourcePublicationDates(source), [
+    {
+      date: '2026-12-14',
+      kind: 'article_metadata',
+      evidence: { fragment_id: 'fragment-1', quote: label },
+      fragment_ids: ['fragment-1', 'fragment-2'],
+    },
+  ]);
+});
+
+test('body-end structured news needs the exact rendered headline and one article', () => {
+  for (const [headline, expected] of [
+    ['Battery innovation', 1],
+    ['Other story', 0],
+    [null, 0],
+  ]) {
+    const data = { '@type': 'NewsArticle', headline, datePublished: '2026-12-11' };
+    const source = publicationSource(
+      '<body><main><h1>Battery innovation</h1><p>The team described its findings.</p></main>' +
+        `<script type="application/ld+json">${JSON.stringify(data)}</script></body>`,
+    );
+    assert.equal(collectSourcePublicationDates(source).length, expected);
+  }
+  const mismatched = publicationSource(
+    '<head><script type="application/ld+json">{"@type":"NewsArticle","headline":"Other story","datePublished":"2026-12-11"}</script></head>' +
+      '<article><h1>Battery innovation</h1><p>The team described its findings.</p></article>',
+  );
+  assert.deepEqual(collectSourcePublicationDates(mismatched), []);
+});
+
+test('JSON-LD inside a story must agree with the heading of that story, even on a multi-story page', () => {
+  const metadata = (headline) =>
+    `<script type="application/ld+json">${JSON.stringify({ '@type': 'TechArticle', headline, datePublished: '2026-12-11' })}</script>`;
+  for (const tag of ['main', 'article']) {
+    const body = `<${tag}><h1>Battery development</h1><p>NASA launched a mission.</p>`;
+    const unrelated = publicationSource(body + metadata('An unrelated report') + `</${tag}>`);
+    assert.deepEqual(collectSourcePublicationDates(unrelated), []);
+    assert.equal(
+      unrelated.fragments.some((f) => f.text.includes('2026-12-11')),
+      false,
+    );
+    const related = publicationSource(body + metadata('Battery development') + `</${tag}>`);
+    assert.equal(collectSourcePublicationDates(related)[0].date, '2026-12-11');
+  }
+  const page = publicationSource(
+    '<article><h1>First</h1><p>First article.</p>' +
+      metadata('Second') +
+      '</article>' +
+      '<article><h1>Second</h1><p>Second article.</p>' +
+      metadata('Second') +
+      '</article>',
+  );
+  assert.deepEqual(
+    collectSourcePublicationDates(page).map((hint) => hint.fragment_ids),
+    [['fragment-2']],
+  );
+});
+
+test('unrelated entities, updated header properties, event and retrieval dates supply no hints', () => {
+  const source = publicationSource(
+    '<head><meta name="date" content="2026-12-14"><meta name="lastModified" content="2026-12-14">' +
+      '<meta name="crawlTime" content="2026-12-16">' +
+      '<script type="application/ld+json">{"@type":"WebPage","about":{"@type":"TechArticle","datePublished":"2026-12-12"},"mainEntity":{"@type":"Event","datePublished":"2026-12-10"}}</script></head>' +
+      '<article><header><h1>Study release</h1>' +
+      '<time class="published" itemprop="dateModified" datetime="2026-12-16">Dec 16</time>' +
+      '<time class="updated" itemprop="datePublished" datetime="2026-12-11">Dec 11</time></header>' +
+      '<p>Study participants met on December 13, 2026.</p>' +
+      '<blockquote><p>Published: Dec 15, 2026</p><p>This other article appeared a day later.</p></blockquote></article>',
+  );
+  assert.deepEqual(collectSourcePublicationDates(source), []);
+  assert.ok(source.fragments.every((f) => !f.locator.region.endsWith('publication metadata')));
 });
 
 test('HTML publication header time keeps its value while a bare or updated time is not a publication date', () => {

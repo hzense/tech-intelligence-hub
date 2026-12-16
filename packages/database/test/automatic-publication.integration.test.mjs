@@ -366,6 +366,83 @@ suite('automatic publication: pinned opt-in and append-only post-publication cha
       ).rejects.toMatchObject({ code: '23514' });
     }
   });
+  it('checks a derived publication date again before writing and keeps committed receipts valid', async () => {
+    const args = await fixture({ collection, eventDate: '2026-10-25' });
+    args.material.automaticEventDate = '2026-10-24';
+    await expect(saveEditorialSignal(args)).rejects.toThrow('material_changed');
+    args.material.automaticEventDate = '2026-10-25';
+    const saved = await saveEditorialSignal(args);
+    args.material.automaticEventDate = null;
+    expect(await saveEditorialSignal(args)).toEqual(saved);
+  });
+  it('uses the verified organization type and rechecks aliases under lock without changing receipts', async () => {
+    const resource = {
+      type: 'company',
+      name: 'NASA',
+      introduction: null,
+      event_role: null,
+      evidence: [{ fragment_id: 'f1', quote: 'NASA launched a mission.' }],
+    };
+    async function prepare(input = resource, id = 'institution-nasa') {
+      const args = await fixture();
+      args.material.resources = [input];
+      args.material.resourceSourceOptions = [
+        { name: input.name, type: input.type, sourceUrls: args.request.content.sourceUrls },
+      ];
+      Object.assign(args.request.content, {
+        organizations: [input.name],
+        persons: [],
+        resources: [{ ...input, entity_id: id }],
+      });
+      return args;
+    }
+    await pool.query(
+      "INSERT INTO entities(id,type,name,status) VALUES('company-nasa','company','NASA','active'),('institution-nasa','institution','NASA','active')",
+    );
+    const args = await prepare();
+    const pending = await prepare();
+    const wrongId = await prepare(resource, 'company-nasa');
+    await expect(saveEditorialSignal(wrongId)).rejects.toThrow('resource_identity_ambiguous');
+    const wrongType = await prepare();
+    wrongType.request.content.resources[0].type = 'institution';
+    await expect(saveEditorialSignal(wrongType)).rejects.toThrow('material_changed');
+    const saved = await saveEditorialSignal(args);
+    expect(saved.content.resources).toMatchObject([
+      { type: 'institution', entity_id: 'institution-nasa' },
+    ]);
+    await pool.query(
+      "INSERT INTO entities(id,type,name,status) VALUES('second-nasa','institution','美国宇航局','active')",
+    );
+    expect(await saveEditorialSignal(args)).toEqual(saved);
+    await expect(saveEditorialSignal(pending)).rejects.toThrow('resource_identity_ambiguous');
+    expect(
+      (
+        await pool.query('SELECT 1 FROM editorial_signal_revisions WHERE run_id=$1', [
+          pending.request.runId,
+        ])
+      ).rowCount,
+    ).toBe(0);
+    const manual = await saveEditorialSignal({
+      ...pending,
+      automatic: false,
+      request: { ...pending.request, consent: true },
+    });
+    expect(manual.content.resources[0].entity_id).toBe('institution-nasa');
+
+    const newEntry = await prepare(
+      {
+        ...resource,
+        name: 'QuTech',
+        evidence: [{ fragment_id: 'f1', quote: 'QuTech released a new study.' }],
+      },
+      '__new__',
+    );
+    const created = await saveEditorialSignal(newEntry);
+    expect(created.content.resources[0].type).toBe('institution');
+    expect((await pool.query("SELECT type FROM entities WHERE name='QuTech'")).rows).toEqual([
+      { type: 'institution' },
+    ]);
+  });
   it('does not turn an automatic no-match preview into permission to duplicate a new catalog match', async () => {
     const args = await fixture();
     const resource = {

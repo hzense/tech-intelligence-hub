@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { editorialMissing, type EditorialDashboard } from './editorial-review.ts';
 import { editorialSourceUrl } from './editorial-source-options.ts';
 import { isLocalRealAi } from './local-development.ts';
+import { organizationNameKey } from '../../../packages/ingestion/src/organization-aliases.mjs';
 import {
   collectionPublicationDateIssue,
   parseCollectionPublicationWindow,
@@ -98,13 +99,45 @@ export function automaticPublicationPreview(
     return result('skipped', ['已有人工处理或撤回记录，自动发布不会覆盖；可在下方手动修改。']);
   if (!policy) return result('disabled', ['此任务未授权自动发布，历史任务不会自动补发。']);
   if (!enabled) return result('disabled', ['自动发布开关已关闭。']);
+  // An older candidate may have omitted the date fragment. This suggestion
+  // is recomputed by the server, never taken from the discovery timestamp.
+  const suggestion = dashboard.publicationDateSuggestion;
+  if (
+    content.dateBasis === 'source_published' &&
+    content.eventDate === null &&
+    policy.sourceUrls.length === 1 &&
+    content.sourceUrls.length === 1 &&
+    suggestion?.evidence.length
+  ) {
+    content.eventDate = suggestion.date;
+  }
   const reasons = editorialMissing(
     content,
     dashboard.resourceOptions,
     dashboard.resourceSourceOptions,
     dashboard.missingResourceDetails,
   ).map((name) => `待补充：${name}`);
+  if (
+    content.dateBasis === 'source_published' &&
+    content.eventDate &&
+    suggestion?.evidence.length &&
+    content.eventDate !== suggestion.date
+  )
+    reasons.push(
+      `候选日期 ${content.eventDate} 与原文发布日期 ${suggestion.date} 不一致，请人工核对。`,
+    );
+  const identities = new Set<string>();
+  const organizations = new Set<string>();
+  for (const resource of content.resources ?? []) {
+    const id = resource.entity_id;
+    const name = resource.type === 'person' ? null : organizationNameKey(resource.name);
+    if ((id && id !== '__new__' && identities.has(id)) || (name && organizations.has(name)))
+      reasons.push(`同一资源出现多个名称，请核对 ${resource.name} 的资源身份。`);
+    if (id) identities.add(id);
+    if (name) organizations.add(name);
+  }
   if (!dashboard.configured) reasons.push('发布服务尚未就绪。');
+  if (dashboard.automaticEvidenceIssue) reasons.push(dashboard.automaticEvidenceIssue);
   if (dashboard.warnings.length) reasons.push('补全或补证资料读取尚未确认，请恢复读取后再发布。');
   if (content.dateBasis !== 'source_published') reasons.push('未绑定原文发布日期规则。');
   if (policy.collection) {
@@ -113,11 +146,13 @@ export function automaticPublicationPreview(
       content.eventDate,
       content.sourceUrls,
     );
-    if (issue === 'source_date_out_of_window')
-      reasons.push(
-        `原文发布日期 ${content.eventDate ?? '未知'} 不在本次采集范围 ${policy.collection.windowStart.slice(0, 10)} 至 ${policy.collection.windowEnd.slice(0, 10)}（UTC）内；保留为候选，不自动发布。`,
-      );
-    else if (issue) reasons.push('采集时间范围或原文来源绑定无效，不能自动发布。');
+    if (issue === 'source_date_out_of_window') {
+      // An unknown date already has one specific missing-field message.
+      if (content.eventDate)
+        reasons.push(
+          `原文发布日期 ${content.eventDate} 不在本次采集范围 ${policy.collection.windowStart.slice(0, 10)} 至 ${policy.collection.windowEnd.slice(0, 10)}（UTC）内；保留为候选，不自动发布。`,
+        );
+    } else if (issue) reasons.push('采集时间范围或原文来源绑定无效，不能自动发布。');
   }
   if (!content.sourceUrls.length) reasons.push('没有已授权公开且仍可核对的原始网页来源。');
   if (content.resources === undefined) reasons.push('缺少关联资源结构。');

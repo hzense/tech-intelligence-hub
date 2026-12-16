@@ -211,10 +211,14 @@ test('collection dates are rechecked after extraction, while source dates and pr
     const before = structuredClone(state.run.result);
     const result = await publish('owner', id);
     assert.equal(result.candidates[0].status, 'needs_attention');
-    assert.match(
-      result.candidates[0].reasons.join(' '),
-      /不在本次采集范围.*2026-10-24.*2026-10-26/,
-    );
+    if (date === null) {
+      assert.deepEqual(result.candidates[0].reasons, ['待补充：原文发布日期']);
+    } else {
+      assert.match(
+        result.candidates[0].reasons.join(' '),
+        /不在本次采集范围.*2026-10-24.*2026-10-26/,
+      );
+    }
     assert.equal(state.calls.filter(([kind]) => kind === 'publish').length, 0);
     assert.equal(state.dashboard.content.eventDate, date);
     assert.deepEqual(state.run.result, before);
@@ -222,6 +226,48 @@ test('collection dates are rechecked after extraction, while source dates and pr
     await publish('owner', id);
     assert.equal(state.calls.filter(([kind]) => kind === 'publish').length, 0);
   }
+});
+test('only an authorized single original can supply a missing publication date for automatic recheck', () => {
+  const d = dashboard();
+  d.content.eventDate = null;
+  d.publicationDateSuggestion = {
+    date: '2026-10-25',
+    evidence: [{ fragment_id: 'fragment-1', quote: 'datePublished: 2026-10-25' }],
+  };
+  const ready = automaticPublicationPreview(d, { ...policy, collection }, true);
+  assert.equal(ready.state.status, 'pending');
+  assert.equal(ready.content.eventDate, '2026-10-25');
+  assert.equal(d.content.eventDate, null);
+  for (const [authorization, enabled] of [
+    [null, true],
+    [policy, false],
+    [{ ...policy, sourceUrls: d.sourceOptions }, true],
+  ]) {
+    const result = automaticPublicationPreview(d, authorization, enabled);
+    assert.equal(result.content.eventDate, null);
+    assert.notEqual(result.state.status, 'pending');
+  }
+  d.publicationDateSuggestion.date = '2026-10-22';
+  assert.match(
+    automaticPublicationPreview(d, { ...policy, collection }, true).state.reasons[0],
+    /2026-10-22 不在/,
+  );
+  d.publicationDateSuggestion.evidence = [];
+  assert.deepEqual(automaticPublicationPreview(d, { ...policy, collection }, true).state.reasons, [
+    '待补充：原文发布日期',
+  ]);
+});
+
+test('two organization spellings in one candidate cannot silently publish the same entity twice', () => {
+  const d = dashboard();
+  const names = ['NASA', '美国国家航空航天局'];
+  d.content.organizations = names;
+  d.content.resources = names.map((name) => ({ ...d.content.resources[0], name }));
+  d.resourceOptions = names.map((name) => ({ ...d.resourceOptions[0], name }));
+  d.resourceSourceOptions = names.map((name) => ({ ...d.resourceSourceOptions[0], name }));
+  const preview = automaticPublicationPreview(d, policy, true);
+  assert.equal(preview.state.status, 'needs_attention');
+  assert.match(preview.state.reasons[0], /多个名称/);
 });
 test('collection window uses inclusive UTC source dates, not execution date or discovery date equality', async () => {
   for (const date of ['2026-10-24', '2026-10-25', '2026-10-26']) {

@@ -14,6 +14,7 @@ export type EditorialResource = {
 };
 export type EditorialResourceOption = {
   name: string;
+  preferredId?: string;
   type: EditorialResource['type'];
   matches: Array<{ id: string; name: string; type: EditorialResource['type'] }>;
   status: 'new' | 'reuse' | 'ambiguous';
@@ -72,6 +73,7 @@ export type EditorialDashboard = {
   resourceOptions?: EditorialResourceOption[];
   resourceSourceOptions?: EditorialResourceSourceOption[];
   resourcePublicationReady?: boolean;
+  automaticEvidenceIssue?: string;
   publicationDateSuggestion?: {
     date: string;
     evidence: Array<{ fragment_id: string; quote: string }>;
