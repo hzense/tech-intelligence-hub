@@ -231,7 +231,7 @@ function LatestSignal({
     >
       {tour.active && count > 1 && (
         <span
-          key={signal.id}
+          key={`${signal.id}-${position}-${count}`}
           aria-hidden="true"
           className={styles.slideProgress}
           style={{ animationDuration: tour.slideDuration + 'ms' }}

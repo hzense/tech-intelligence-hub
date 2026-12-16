@@ -437,14 +437,21 @@ function mountScene(
     scheduleLabels();
     wake();
   }
-  function manual() {
-    overviewCamera = false;
+  let navigating = false;
+  function beginNavigation() {
+    navigating = true;
     wake();
+  }
+  function endNavigation() {
+    navigating = false;
   }
   // OrbitControls already ticks once per rendered frame. Translating the eye
   // and target together preserves its orientation and the raycaster projection.
   function orbit() {
-    if (controls.autoRotate && visible && !dead) {
+    // OrbitControls starts a gesture even on a tap. Only a change of view
+    // during the gesture should release the camera from the tour.
+    if (navigating) overviewCamera = false;
+    else if (controls.autoRotate && visible && !dead) {
       const now = performance.now();
       const elapsed = lastFrame === undefined ? 0 : Math.min(0.1, (now - lastFrame) / 1000);
       lastFrame = now;
@@ -467,10 +474,12 @@ function mountScene(
     changed();
   }
   controls.addEventListener('change', orbit);
-  controls.addEventListener('start', manual);
+  controls.addEventListener('start', beginNavigation);
+  controls.addEventListener('end', endNavigation);
   cleanup.push(() => {
     controls.removeEventListener('change', orbit);
-    controls.removeEventListener('start', manual);
+    controls.removeEventListener('start', beginNavigation);
+    controls.removeEventListener('end', endNavigation);
   });
   function updateMotion() {
     controls.enableDamping = !motion.matches && !controls.autoRotate;
