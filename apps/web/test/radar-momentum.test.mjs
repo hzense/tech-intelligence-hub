@@ -33,6 +33,26 @@ test('momentum uses cumulative events and segment deltas with stable axes and no
   assert.deepEqual(layoutMomentum([], 0, 1, 230).labels, []);
 });
 
+test('a late high-volume topic does not move a stationary point during replay', () => {
+  const steady = topic('steady', [
+    [3, 0, 0],
+    [3, 0, 0],
+  ]);
+  const all = [
+    steady,
+    topic('late', [
+      [0, 0, 0],
+      [40, 40, 0],
+    ]),
+  ];
+  const early = layoutMomentum([steady], 0, 16, 610, all);
+  const late = layoutMomentum(all, 1, 16, 610, all);
+  assert.deepEqual(early.xTicks, late.xTicks);
+  assert.deepEqual(early.yTicks, late.yTicks);
+  assert.deepEqual(early.marks, [late.marks[0]]);
+  assert.equal(early.labels.length, 1);
+});
+
 function assertReadable({ width, height, labels, marks }, count) {
   assert.equal(labels.length, count);
   for (const [i, { box }] of labels.entries()) {

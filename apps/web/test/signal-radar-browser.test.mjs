@@ -388,6 +388,7 @@ test(
       await expect(detailHeading).toHaveText('隐私保护');
       await expect(resource('company-older')).toBeVisible();
       await expect(resource('company-ancient')).toHaveCount(0);
+      await expect(panel.locator('span').filter({ hasText: /^2026-08-20$/ })).toHaveCount(2);
       await openSignals();
       await expect(signalList.locator(':scope > li')).toHaveCount(6);
       await expect(

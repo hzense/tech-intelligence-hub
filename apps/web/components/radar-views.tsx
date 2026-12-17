@@ -306,7 +306,13 @@ export function RadarViews({
           )}
           {moving && (
             <>
-              <RadarMomentum {...chart} frame={frame} trace={trace} threshold={threshold} />
+              <RadarMomentum
+                {...chart}
+                allTopics={words}
+                frame={frame}
+                trace={trace}
+                threshold={threshold}
+              />
               {last > 0 && (
                 <div className={styles.replay}>
                   <button

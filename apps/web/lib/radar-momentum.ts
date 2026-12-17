@@ -47,10 +47,18 @@ function place(point: Point, width: number, height: number, field: Box, blocked:
   return best;
 }
 
-export function layoutMomentum(topics: Topic[], frame: number, threshold: number, width: number) {
+export function layoutMomentum(
+  topics: Topic[],
+  frame: number,
+  threshold: number,
+  width: number,
+  allTopics: Topic[] = topics,
+) {
   const compact = width < 510;
   const height = compact ? 400 : 376;
-  const frames = topics.flatMap((topic) => topic.frames);
+  // The visible ranking changes on each frame. Keep both scales tied to the
+  // complete time range so entering or leaving the ranking never moves a point.
+  const frames = allTopics.flatMap((topic) => topic.frames);
   const changes = frames.map(([, current, previous]) => current - previous);
   const max = Math.max(1, threshold, ...frames.map(([count]) => count));
   const xStep = step(max / (compact ? 4 : 7));

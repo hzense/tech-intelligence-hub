@@ -177,7 +177,7 @@ export function RadarHotspotDialog({
                   <RadarSparkline series={hotspot.series} />
                   <div className={styles.trendDates}>
                     <span>{date(data.rangeStart)}</span>
-                    <span>{date(data.rangeEnd)}</span>
+                    <span>{date(new Date(Date.parse(data.rangeEnd) - 1).toISOString())}</span>
                   </div>
                   <p className={styles.trendCaption}>
                     {hotspot.previousCount === null

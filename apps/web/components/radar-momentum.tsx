@@ -7,6 +7,7 @@ import styles from './radar-momentum.module.css';
 
 type Props = {
   topics: RadarTopicSummary[];
+  allTopics: RadarTopicSummary[];
   selected: string;
   onSelect: (id: string) => void;
   frame: number;
@@ -17,7 +18,15 @@ type Props = {
 const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
 const ink = (n: number) => (n > 0 ? 'var(--up)' : n < 0 ? 'var(--down)' : 'var(--muted)');
 
-export function RadarMomentum({ topics, selected, onSelect, frame, trace, threshold }: Props) {
+export function RadarMomentum({
+  topics,
+  allTopics,
+  selected,
+  onSelect,
+  frame,
+  trace,
+  threshold,
+}: Props) {
   const field = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useEffect(() => {
@@ -33,6 +42,7 @@ export function RadarMomentum({ topics, selected, onSelect, frame, trace, thresh
     frame,
     threshold,
     width,
+    allTopics,
   );
   const active = labels.find((p) => p.id === selected);
   const trail = trace ? (active?.trail ?? []) : [];
