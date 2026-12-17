@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { RadarTimeRange } from '@/lib/radar-window';
 import type { RadarContinuation, RadarDetail, RadarSummary } from '@/lib/radar-public-view';
-import { radarRequestParams } from '@/lib/radar-request';
-import { RadarWordCloud } from './radar-word-cloud';
+import { radarRequestParams, type RadarSelection } from '@/lib/radar-request';
+import { RadarViews, radarViews, type RadarView } from './radar-views';
 import { RadarHotspotDialog } from './radar-hotspot-dialog';
 import styles from './signal-radar.module.css';
 
@@ -18,11 +18,21 @@ const subscribeCompact = (listener: () => void) => {
 const isCompact = () => window.matchMedia(compactQuery).matches;
 const serverCompact = () => false;
 
-export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
+const rangeValue = (r: RadarTimeRange) => (r.kind === 'days' ? String(r.days) : r.kind);
+export function SignalRadarExplorer({
+  initial,
+  initialRange = { kind: 'days', days: 30 },
+}: {
+  initial: RadarSummary;
+  initialRange?: RadarTimeRange;
+}) {
+  const [view, setView] = useState<RadarView>('map');
+  const [playing, setPlaying] = useState(false);
+  const selectionRef = useRef<RadarSelection>({ topic: null });
   const compact = useSyncExternalStore(subscribeCompact, isCompact, serverCompact);
-  const cloudLimit = compact ? 12 : 30;
-  const [range, setRange] = useState<RadarTimeRange>({ kind: 'days', days: 30 });
-  const [rangeChoice, setRangeChoice] = useState('30');
+
+  const [range, setRange] = useState<RadarTimeRange>(initialRange);
+  const [rangeChoice, setRangeChoice] = useState(rangeValue(initialRange));
   const [startDate, setStartDate] = useState(date(initial.period.rangeStart));
   const [endDate, setEndDate] = useState(date(initial.period.asOf));
   const [error, setError] = useState('');
@@ -31,16 +41,10 @@ export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
   const [pending, setPending] = useState<'range' | 'detail' | 'more' | null>(null);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
-  const [showAllWords, setShowAllWords] = useState(false);
-  const { period: data, words: hotspots } = summary;
-  const words = useMemo(
-    () => (showAllWords ? hotspots : hotspots.slice(0, cloudLimit)),
-    [hotspots, showAllWords, cloudLimit],
-  );
-  async function load(
-    next: RadarTimeRange,
-    selection?: { topic: string | null; after?: RadarDetail['next'] },
-  ) {
+  const { period: data } = summary;
+  async function load(next: RadarTimeRange, selection?: RadarSelection) {
+    setPlaying(false);
+    if (selection) selectionRef.current = selection;
     request.current?.abort();
     const active = new AbortController();
     request.current = active;
@@ -102,8 +106,8 @@ export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
       if (!active.signal.aborted) setPending(null);
     }
   }
-  const open = (topic: string | null) => {
-    if (pending !== 'range') void load(range, { topic });
+  const open = (selection: RadarSelection) => {
+    if (pending !== 'range') void load(range, selection);
   };
   const close = () => {
     request.current?.abort();
@@ -124,8 +128,25 @@ export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
         <header className={styles.stageHeader}>
           <div>
             <p className={styles.eyebrow}>HZENSE / TECHNOLOGY RADAR</p>
-            <h1>技术热点词云</h1>
-            <p>热点汇聚中央，点击探索技术动向与关键人物。</p>
+            <h1>技术雷达</h1>
+          </div>
+          <div className={styles.tabs} role="group" aria-label="雷达视图">
+            {Object.entries(radarViews).map(([id, label]) => (
+              <button
+                type="button"
+                aria-pressed={view === id}
+                key={id}
+                onClick={() => {
+                  if (view !== id && pending !== 'range') {
+                    close();
+                    setPlaying(false);
+                    setView(id as RadarView);
+                  }
+                }}
+              >
+                {label}
+              </button>
+            ))}
           </div>
           <div className={styles.timeControls}>
             <label htmlFor="radar-time-range">时间范围</label>
@@ -136,6 +157,7 @@ export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
                 const choice = event.target.value;
                 setRangeChoice(choice);
                 if (choice === 'custom') {
+                  setPlaying(false);
                   request.current?.abort();
                   setPending(null);
                   setDetail(null);
@@ -189,6 +211,9 @@ export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
             {error}
           </p>
         )}
+        {summary === initial && rangeValue(initialRange) !== '30' && (
+          <p className={styles.notice}>近 30 日没有公开事件，已自动展示{data.rangeLabel}。</p>
+        )}
         <div className={styles.rangeSummary}>
           <span role="status">
             当前：{data.rangeLabel} · {data.recentCount} 个独立事件 · {data.reportCount} 篇报道 ·{' '}
@@ -196,8 +221,10 @@ export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
           </span>
           <span>
             {date(data.rangeStart)} —{' '}
-            {range.kind === 'custom' ? range.endDate : date(data.rangeEnd)} UTC · 累计{' '}
-            {data.totalCount} 个事件
+            {range.kind === 'custom'
+              ? range.endDate
+              : date(new Date(Date.parse(data.rangeEnd) - 1).toISOString())}{' '}
+            UTC · 累计 {data.totalCount} 个事件
           </span>
         </div>
         {data.recentCount === 0 && (
@@ -209,47 +236,25 @@ export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
         {(pending === 'range' || pending === 'detail') && (
           <p role="status">正在读取{pending === 'range' ? '热点' : '详情'}…</p>
         )}
-        <div inert={pending === 'range'}>
-          <RadarWordCloud hotspots={words} rangeLabel={data.rangeLabel} onSelect={open} />
-        </div>
-        <div className={styles.cloudActions}>
-          <span>热点居中 · 点击词语探索</span>
-          {hotspots.length > cloudLimit && (
-            <button
-              type="button"
-              aria-expanded={showAllWords}
-              onClick={() => setShowAllWords((value) => !value)}
-            >
-              {showAllWords ? '收起更多热点' : `显示全部热点（${hotspots.length}）`}
-            </button>
-          )}
-          <button type="button" aria-haspopup="dialog" onClick={() => open(null)}>
-            全部信号
-          </button>
-        </div>
-        <div className={styles.legend}>
-          {data.previousLabel === null ? (
-            <>
-              <span>字号与颜色：累计独立事件数</span>
-              <span data-heat="low">较少</span>
-              <span data-heat="medium">中等</span>
-              <span data-heat="high">较多</span>
-              <span data-heat="peak">最多</span>
-              <span>按事件数分档</span>
-            </>
-          ) : (
-            <>
-              <span>字号：所选时段独立事件数</span>
-              <span data-trend="rising">↗ 升温／新收录</span>
-              <span data-trend="steady">→ 平稳</span>
-              <span data-trend="falling">↘ 降温</span>
-              <span>灰色：样本较少</span>
-            </>
-          )}
-        </div>
+        {data.recentCount > 0 && (
+          <div inert={pending === 'range'}>
+            <RadarViews
+              key={JSON.stringify([range, data.rangeStart, data.rangeEnd])}
+              summary={summary}
+              compact={compact}
+              view={view}
+              playing={playing}
+              setPlaying={setPlaying}
+              onOpen={open}
+              onCancel={close}
+              busy={pending !== null || detail !== null}
+            />
+          </div>
+        )}
         {detail && (
           <RadarHotspotDialog
             hotspot={detail.hotspot}
+            intersection={detail.intersection}
             signals={detail.signals}
             signalCount={detail.signalCount}
             assessment={detail.assessment}
@@ -258,8 +263,7 @@ export function SignalRadarExplorer({ initial }: { initial: RadarSummary }) {
             moreError={error}
             hasMore={detail.next !== null}
             onMore={() => {
-              if (detail.next)
-                void load(range, { topic: detail.hotspot?.id ?? null, after: detail.next });
+              if (detail.next) void load(range, { ...selectionRef.current, after: detail.next });
             }}
             onClose={close}
           />

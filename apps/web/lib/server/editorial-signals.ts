@@ -4,6 +4,7 @@ import process from 'node:process';
 import pg from 'pg';
 import { connection } from 'next/server';
 import { assertEditorialRole } from '../../../../packages/database/src/editorial-signal-role.mjs';
+import { isLocalDevelopment } from '../local-development';
 import {
   createEditorialSignalReader,
   editorialReaderConnectionString,
@@ -14,13 +15,19 @@ import {
   type SignalEntry,
 } from '../public-signal-reader-core';
 
-let pool: pg.Pool | undefined;
-let poolConnectionString: string | undefined;
+// Local PostgreSQL allows two reader connections in total. The homepage, radar
+// API and other Next dev bundles (including HMR) must share that one limit.
+type ReaderPool = { pool?: pg.Pool; connectionString?: string };
+const localKey = Symbol.for('hzense.local.editorial-reader.v1');
+const shared = globalThis as typeof globalThis & { [localKey]?: ReaderPool };
+const state: ReaderPool = isLocalDevelopment() ? (shared[localKey] ??= {}) : {};
+
 function readerPool() {
   const connectionString = editorialReaderConnectionString(process.env);
-  if (pool && poolConnectionString !== connectionString) throw new PublicSignalReaderError();
-  if (!pool) {
-    pool = new pg.Pool({
+  if (state.pool && state.connectionString !== connectionString)
+    throw new PublicSignalReaderError();
+  if (!state.pool) {
+    const pool = new pg.Pool({
       connectionString,
       max: 2,
       connectionTimeoutMillis: 3_500,
@@ -31,9 +38,10 @@ function readerPool() {
       enableChannelBinding: true,
     });
     pool.on('error', () => console.error('Editorial public reader is unavailable'));
-    poolConnectionString = connectionString;
+    state.connectionString = connectionString;
+    state.pool = pool;
   }
-  return pool;
+  return state.pool;
 }
 
 /** Validate one checked-out connection for a single public read operation. */

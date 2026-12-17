@@ -380,7 +380,7 @@ new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(
 const render = (model) =>
   renderToStaticMarkup(createElement(loaded.exports.SignalRadar, { model }));
 
-test('radial word cloud renders topics and range controls before revealing any details', () => {
+test('treemap renders topics and range controls before revealing any details', () => {
   const html = render(
     compute(
       [
@@ -400,7 +400,7 @@ test('radial word cloud renders topics and range controls before revealing any d
       },
     ),
   );
-  assert.match(html, /技术热点词云/);
+  assert.match(html, /技术热度地图/);
   assert.match(html, /data-hotspot-id="topic-models"/);
   assert.match(html, /模型，近 30 日 1 个事件/);
   assert.doesNotMatch(html, /<dialog|id="radar-detail-panel"/);
@@ -416,7 +416,7 @@ test('radial word cloud renders topics and range controls before revealing any d
   assert.match(render(compute([])), /所选时间范围暂无公开信号/);
 });
 
-test('radar markup hides nodes outside the active range and explains the empty state', () => {
+test('sparse archives open the first non-empty preset with explicit notice', () => {
   const html = render(
     compute([
       legacy('old-agents', '2026-01-01T00:00:00.000Z', {
@@ -425,7 +425,8 @@ test('radar markup hides nodes outside the active range and explains the empty s
     ]),
   );
   assert.doesNotMatch(html, /人工智能，近 30 日/);
-  assert.match(html, /所选时间范围暂无公开信号/);
+  assert.match(html, /近 30 日没有公开事件，已自动展示近 365 日/);
+  assert.match(html, /data-hotspot-id="topic-tool-use"/);
   assert.match(html, /累计 1 个事件/);
   assert.doesNotMatch(html, /安全，近 30 日/);
   assert.doesNotMatch(html, /智能体记忆/);

@@ -8,9 +8,15 @@ export async function GET(request: Request) {
   const headers = { 'Cache-Control': 'no-store' };
   try {
     const { asOf, range, selection } = parseRadarRequest(new URL(request.url).searchParams);
-    const model = await getPublicRadarModel(asOf, range, selection?.topic, selection?.after);
+    const model = await getPublicRadarModel(
+      asOf,
+      range,
+      selection?.withTopic ? null : selection?.topic,
+      selection?.after,
+      selection ?? {},
+    );
     const result = selection
-      ? radarDetail(model, range, selection.topic, selection.after)
+      ? radarDetail(model, range, selection.topic, selection.after, selection)
       : radarSummary(model, range);
     return result
       ? Response.json(result, { headers })

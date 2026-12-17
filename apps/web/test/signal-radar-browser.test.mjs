@@ -10,7 +10,7 @@ import { parseRadarRequest } from '../lib/radar-request.ts';
 import { buildSignalRadar } from '../lib/signal-radar-model.ts';
 
 test(
-  'radial cloud centers the hottest term and opens evidenced details through a paginated detail request',
+  'interactive radar shows three views and opens evidenced details through a paginated detail request',
   { skip: process.env.HZENSE_RADAR_BROWSER_TEST !== '1' },
   async () => {
     const root = fileURLToPath(new URL('..', import.meta.url));
@@ -88,13 +88,17 @@ test(
       })),
     ];
     const denseModel = buildSignalRadar(
-      denseTopics
-        .slice(1)
-        .flatMap((topic, index) =>
-          Array.from({ length: 29 - index }, (_, n) =>
-            entry(`dense-${index}-${n}`, '2026-10-25T12:00:00.000Z', topic.id, []),
+      denseTopics.slice(1).flatMap((topic, index) =>
+        Array.from({ length: 29 - index }, (_, n) => ({
+          ...entry(
+            `dense-${index}-${n}`,
+            n === 0 ? '2026-10-05T00:00:00.000Z' : '2026-10-25T12:00:00.000Z',
+            topic.id,
+            [],
           ),
-        ),
+          topics: index === 0 && n >= 1 && n <= 9 ? [topic.id, 'dense-1'] : [topic.id],
+        })),
+      ),
       denseTopics,
       { now },
     );
@@ -153,7 +157,7 @@ test(
           return response.end(
             JSON.stringify(
               selection
-                ? radarDetail(source, range, selection.topic, selection.after)
+                ? radarDetail(source, range, selection.topic, selection.after, selection)
                 : radarSummary(source, range),
             ),
           );
@@ -198,8 +202,8 @@ test(
       const signalList = page.locator('#radar-signal-list');
       const panel = page.locator('#radar-detail-panel');
       const detailHeading = panel.getByRole('heading', { level: 2 });
-      const cloud = page.getByRole('group', { name: '技术热点词云', exact: true });
-      const hotspot = (id) => cloud.locator(`button[data-hotspot-id="${id}"]`);
+      const treemap = page.getByRole('group', { name: '技术热度地图', exact: true });
+      const hotspot = (id) => treemap.locator(`button[data-hotspot-id="${id}"]`);
       const resource = (id) => panel.locator(`[data-resource-id="${id}"]`);
       const openSignals = async () => {
         if (!(await signalList.isVisible()))
@@ -210,21 +214,21 @@ test(
         await panel.getByRole('button', { name: '关闭详情', exact: true }).click();
         await expect(panel).toBeHidden();
       };
-      const assertCloudFits = async (hottestId) => {
-        await expect(cloud).toHaveAttribute('data-layout-ready', 'true');
+      const assertMapFits = async (hottestId) => {
+        await expect(treemap).toHaveAttribute('data-layout-ready', 'true');
         await expect(async () => {
           assert.equal(
             await page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'),
             true,
-            `time controls, cloud and detail must not overflow ${page.viewportSize().width}px viewport`,
+            `time controls, treemap and detail must not overflow ${page.viewportSize().width}px viewport`,
           );
-          const boxes = await cloud.locator('button[data-hotspot-id]').evaluateAll((nodes) =>
+          const boxes = await treemap.locator('button[data-hotspot-id]').evaluateAll((nodes) =>
             nodes.map((node) => {
               const { left, right, top, bottom } = node.getBoundingClientRect();
               return { id: node.dataset.hotspotId, left, right, top, bottom };
             }),
           );
-          const boundary = await cloud.boundingBox();
+          const boundary = await treemap.boundingBox();
           for (let i = 0; i < boxes.length; i++) {
             const a = boxes[i];
             assert.ok(
@@ -232,38 +236,32 @@ test(
                 a.right <= boundary.x + boundary.width + 1 &&
                 a.top >= boundary.y - 1 &&
                 a.bottom <= boundary.y + boundary.height + 1,
-              'hotspot must remain inside the cloud canvas',
+              'hotspot must remain inside the treemap canvas',
             );
             for (let j = i + 1; j < boxes.length; j++) {
               const b = boxes[j];
               assert.ok(
                 a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
-                'hotspot words must not overlap',
+                'hotspot tiles must not overlap',
               );
             }
           }
-          if (hottestId) {
-            const largest = boxes.find((box) => box.id === hottestId);
-            assert.ok(largest, 'hottest word must be visible');
-            assert.ok(
-              Math.abs((largest.left + largest.right) / 2 - (boundary.x + boundary.width / 2)) < 3,
-            );
-            assert.ok(
-              Math.abs((largest.top + largest.bottom) / 2 - (boundary.y + boundary.height / 2)) < 3,
-            );
-          }
+          assert.ok(
+            boxes.some((box) => box.id === hottestId),
+            'the selected direction is visible',
+          );
         }).toPass({ timeout: 5000 });
       };
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术热点词云');
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术雷达');
       await expect(range).toHaveValue('30');
       await expect(status).toHaveText('当前：近 30 日 · 12 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(hotspot('models')).toBeVisible();
       await expect(hotspot('privacy')).toHaveCount(0);
-      await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toBeVisible();
+      await expect(page.getByText('面积代表事件数', { exact: true })).toBeVisible();
       await expect(hotspot('models')).not.toHaveAttribute('data-heat');
       await expect(panel).toBeHidden();
       await expect(page.getByRole('heading', { name: '相关组织', exact: true })).toHaveCount(0);
-      await assertCloudFits('models');
+      await assertMapFits('models');
       await hotspot('models').focus();
       await page.keyboard.press('Enter');
       await expect(panel).toBeVisible();
@@ -278,7 +276,7 @@ test(
         'href',
         '/persons/person-0',
       );
-      // Native modal focus stays within details and Escape returns to the originating word.
+      // Native modal focus stays within details and Escape returns to the originating tile.
       for (const key of ['Tab', 'Shift+Tab']) {
         for (let i = 0; i < 18; i++) {
           await page.keyboard.press(key);
@@ -322,7 +320,7 @@ test(
       await range.selectOption('90');
       await expect(status).toHaveText('当前：近 90 日 · 18 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(hotspot('privacy')).toHaveAttribute('aria-label', /近 90 日 6 个事件/);
-      await assertCloudFits('models');
+      await assertMapFits('models');
       await hotspot('privacy').focus();
       await page.keyboard.press('Enter');
       await expect(detailHeading).toHaveText('隐私保护');
@@ -343,20 +341,21 @@ test(
 
       await range.selectOption('all');
       await expect(status).toHaveText('当前：全部时间 · 31 个独立事件 · 1 篇报道 · 1 个来源站点');
-      await assertCloudFits('privacy');
+      await assertMapFits('privacy');
       await expect(hotspot('privacy')).toHaveAttribute('data-heat', 'peak');
       await expect(hotspot('models')).toHaveAttribute('data-heat', 'high');
-      await expect(page.getByText('字号与颜色：累计独立事件数', { exact: true })).toBeVisible();
-      await expect(page.getByText('按事件数分档', { exact: true })).toBeVisible();
-      await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toHaveCount(0);
+      await expect(page.getByText('颜色越深，累计事件越多', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: '周变化' })).toHaveCount(0);
       assert.notEqual(
         await hotspot('privacy').evaluate(
-          (node) => node.ownerDocument.defaultView.getComputedStyle(node).color,
+          (node) =>
+            node.ownerDocument.defaultView.getComputedStyle(node.firstElementChild).backgroundColor,
         ),
         await hotspot('models').evaluate(
-          (node) => node.ownerDocument.defaultView.getComputedStyle(node).color,
+          (node) =>
+            node.ownerDocument.defaultView.getComputedStyle(node.firstElementChild).backgroundColor,
         ),
-        'all-time words with different heat levels need visibly different colors',
+        'all-time tiles with different heat levels need visibly different colors',
       );
       await hotspot('privacy').click();
       await expect(resource('company-ancient')).toBeVisible();
@@ -380,11 +379,11 @@ test(
       await page.getByRole('button', { name: '应用日期', exact: true }).click();
       await expect(status).toHaveText('当前：自定义时段 · 6 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(hotspot('privacy')).not.toHaveAttribute('data-heat');
-      await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toBeVisible();
-      await expect(page.getByText('字号与颜色：累计独立事件数', { exact: true })).toHaveCount(0);
+      await expect(page.getByText('面积代表事件数', { exact: true })).toBeVisible();
+      await expect(page.getByText('颜色越深，累计事件越多', { exact: true })).toHaveCount(0);
       await expect(panel).toBeHidden();
       await expect(hotspot('models')).toHaveCount(0);
-      await assertCloudFits('privacy');
+      await assertMapFits('privacy');
       await hotspot('privacy').click();
       await expect(detailHeading).toHaveText('隐私保护');
       await expect(resource('company-older')).toBeVisible();
@@ -405,7 +404,7 @@ test(
       await expect(page.getByLabel('开始日期', { exact: true })).toBeVisible();
       await expect(page.getByLabel('结束日期', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: '应用日期', exact: true })).toBeVisible();
-      await assertCloudFits('privacy');
+      await assertMapFits('privacy');
       await page.getByLabel('开始日期', { exact: true }).fill('2026-02-01');
       await page.getByLabel('结束日期', { exact: true }).fill('2026-02-02');
       await page.getByRole('button', { name: '应用日期', exact: true }).click();
@@ -413,13 +412,13 @@ test(
       await expect(
         page.getByText('所选时间范围暂无公开信号，请扩大范围或选择全部时间。'),
       ).toBeVisible();
-      await expect(cloud.locator('button[data-hotspot-id]')).toHaveCount(0);
+      await expect(treemap.locator('button[data-hotspot-id]')).toHaveCount(0);
       await expect(panel).toBeHidden();
       await range.selectOption('all');
       await expect(status).toHaveText('当前：全部时间 · 31 个独立事件 · 1 篇报道 · 1 个来源站点');
       await expect(page.getByRole('alert')).toHaveCount(0);
       await page.setViewportSize({ width: 320, height: 844 });
-      await assertCloudFits('privacy');
+      await assertMapFits('privacy');
       await hotspot('models').click();
       await expect(detailHeading).toHaveText('模型');
       await expect(resource('company-recent')).toBeVisible();
@@ -454,30 +453,63 @@ test(
       });
       await panel.getByRole('button', { name: /^显示更多信号/ }).click();
       await expect(panel).toBeHidden();
-      await expect(cloud.locator('button[data-hotspot-id]')).toHaveCount(0);
+      await expect(treemap.locator('button[data-hotspot-id]')).toHaveCount(0);
       await page.unroute('**/api/radar?**');
 
-      // A genuine many-word cloud must remain radial, centered and collision-free after resizing.
-      await page.goto(`${origin}/dense`, { waitUntil: 'networkidle' });
+      // Dense data remains navigable without piling labels on top of each other.
+      await page.goto(origin + '/dense', { waitUntil: 'networkidle' });
+      const tabs = page.getByRole('group', { name: '雷达视图' });
+      const direction = page.getByLabel('切换技术方向');
+      const countBefore = requests.length;
       await page.setViewportSize({ width: 1440, height: 1000 });
-      await expect(cloud.locator('button[data-hotspot-id]')).toHaveCount(28);
-      await assertCloudFits('dense-0');
-      await page.setViewportSize({ width: 390, height: 844 });
-      await expect(cloud.locator('button[data-hotspot-id]')).toHaveCount(12);
-      await assertCloudFits('dense-0');
-      await page.getByRole('button', { name: /^显示全部热点/ }).click();
-      await expect(cloud.locator('button[data-hotspot-id]')).toHaveCount(28);
-      await assertCloudFits('dense-0');
-      await page.setViewportSize({ width: 320, height: 844 });
-      await expect(cloud.locator('button[data-hotspot-id]')).toHaveCount(28);
-      await assertCloudFits('dense-0');
-      await page.getByRole('button', { name: '收起更多热点', exact: true }).click();
-      await expect(cloud.locator('button[data-hotspot-id]')).toHaveCount(12);
-      await assertCloudFits('dense-0');
-      await expect(panel).toBeHidden();
+      await expect(treemap.locator('button[data-hotspot-id]')).toHaveCount(12);
+      await assertMapFits('dense-1');
+      await expect(direction.locator('option')).toHaveCount(28);
+      await page.getByRole('button', { name: '时段变化' }).click();
+      await direction.selectOption('dense-27');
+      await expect(hotspot('dense-27')).toHaveAttribute('aria-pressed', 'true');
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 844 });
+        await expect(treemap.locator('button[data-hotspot-id]')).toHaveCount(8);
+        await assertMapFits('dense-27');
+      }
+      await direction.selectOption('dense-0');
+      await tabs.getByText('趋势').click();
+      const playback = page.getByRole('slider', { name: '回放截止日期' });
+      await page.getByRole('button', { name: '播放趋势' }).click();
+      await expect(page.getByRole('button', { name: '暂停回放' })).toBeVisible();
+      await tabs.getByText('全景').click();
+      await tabs.getByText('趋势').click();
+      await expect(page.getByRole('button', { name: '播放趋势' })).toBeVisible();
+      await page.getByRole('button', { name: '播放趋势' }).click();
+      await playback.press('Home');
+      await expect(playback).toHaveValue('0');
+      await expect(page.getByRole('button', { name: '播放趋势' })).toBeVisible();
+      await expect(page.getByRole('group', { name: '热点动向象限图' })).toBeVisible();
+      assert.equal(
+        requests.length,
+        countBefore,
+        'switching, selecting and replaying use only aggregate counts',
+      );
+      await page.getByRole('button', { name: /查看研判、组织与人物/ }).click();
+      await expect(detailHeading).toHaveText('核心技术热点');
+      await openSignals();
+      await expect(signalList.locator(':scope > li')).toHaveCount(1);
+      await expect(signalList.getByText('信号 dense-0-0', { exact: true })).toBeVisible();
+      await closeDetails();
+      await tabs.getByText('关联').click();
+      await page.getByRole('button', { name: '仅看所选' }).click();
+      const ribbon = page.locator('[data-radar-pair]').first();
+      await ribbon.press('Enter');
+      await expect(detailHeading).toContainText(' × ');
+      await expect(signalList.locator(':scope > li')).toHaveCount(8);
+      await panel.getByRole('button', { name: '显示更多信号' }).click();
+      await expect(signalList.locator(':scope > li')).toHaveCount(9);
+      await closeDetails();
+      await tabs.getByText('全景').click();
+      await expect(hotspot('dense-0')).toHaveAttribute('aria-pressed', 'true');
       await hotspot('dense-0').click();
       await expect(detailHeading).toHaveText('核心技术热点');
-      await expect(panel.getByRole('heading', { name: '技术趋势研判', exact: true })).toBeVisible();
       await closeDetails();
       // Activity in the previous comparison window must not retain a current empty word.
       await page.goto(`${origin}/filtered`, { waitUntil: 'networkidle' });
@@ -490,7 +522,7 @@ test(
       await range.selectOption('30');
       await expect(hotspot('privacy')).toHaveCount(0);
       await expect(hotspot('models')).not.toHaveAttribute('data-heat');
-      await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toBeVisible();
+      await expect(page.getByText('面积代表事件数', { exact: true })).toBeVisible();
       assert.deepEqual(blockedRequests, []);
       assert.deepEqual(errors, []);
     } finally {

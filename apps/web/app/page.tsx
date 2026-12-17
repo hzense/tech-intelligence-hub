@@ -6,8 +6,8 @@ import { defaultRadarRange } from '@/lib/radar-public-view';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = {
-  title: '技术热点词云',
-  description: '通过交互词云查看技术热点、热度趋势，以及热点相关的组织、人物和公开信号。',
+  title: '技术雷达',
+  description: '用热度地图、趋势象限和关联弦图观察技术热点，追踪相关组织、人物与公开信号。',
   alternates: { canonical: '/' },
 };
 

@@ -1,0 +1,139 @@
+.map {
+  position: relative;
+}
+.item {
+  --fill: #e4e9f1;
+  --text: #3b506c;
+  display: block;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+.map .item {
+  position: absolute;
+  padding: 0;
+  container-type: size;
+}
+.map .item[data-long='true'] strong {
+  font-size: 12px;
+  word-break: break-all;
+}
+.map .item[data-long='true'] b {
+  font-size: 17px;
+}
+.item:is([data-trend='rising'], [data-trend='new']) {
+  --fill: #88deca;
+  --text: #084138;
+}
+.item[data-trend='falling'] {
+  --fill: #fed6b1;
+  --text: #783810;
+}
+.item:is([data-trend='rising'], [data-trend='new'])[data-intensity='medium'] {
+  --fill: #117f70;
+  --text: white;
+}
+.item:is([data-trend='rising'], [data-trend='new'])[data-intensity='high'] {
+  --fill: #007766;
+  --text: white;
+}
+.item[data-trend='falling'][data-intensity='medium'] {
+  --fill: #ed8e61;
+  --text: #391503;
+}
+.item[data-trend='falling'][data-intensity='high'] {
+  --fill: #bb4b27;
+  --text: white;
+}
+.item[data-trend='insufficient'] {
+  --fill: #efefef;
+  --text: #5a606b;
+}
+.item[data-heat='low'] {
+  --fill: #d7edff;
+}
+.item[data-heat='medium'] {
+  --fill: #99cfff;
+  --text: #122e5c;
+}
+.item[data-heat='high'] {
+  --fill: #2961b8;
+  --text: white;
+}
+.item[data-heat='peak'] {
+  --fill: #123b81;
+  --text: white;
+}
+.inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  height: 100%;
+  line-height: 1.2;
+  color: var(--text);
+  background: var(--fill);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.item:hover .inner {
+  filter: brightness(0.94);
+}
+.item[aria-pressed='true'] .inner {
+  outline: 1.5px solid currentColor;
+  outline-offset: -4px;
+}
+.item:focus-visible {
+  outline: 2px solid var(--ink, #08152c);
+  border-radius: 9px;
+  outline-offset: -2px;
+}
+.inner strong {
+  font-size: clamp(12px, min(10cqw, 13cqh), 23px);
+  font-weight: 650;
+}
+.values {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: clamp(11px, min(8cqw, 10cqh), 16px);
+  font-variant-numeric: tabular-nums;
+}
+.values b {
+  font-size: clamp(17px, min(17cqw, 21cqh), 39px);
+  font-weight: 650;
+}
+.inner svg {
+  width: 80%;
+  height: min(22cqh, 48px);
+  margin-top: min(4cqh, 10px);
+  opacity: 0.9;
+}
+@container (height < 127px) or (width < 110px) {
+  .inner svg {
+    display: none;
+  }
+}
+.compact {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.compact .item {
+  max-width: 100%;
+}
+.compact .inner {
+  flex-direction: row;
+  gap: 10px;
+  padding: 9px 12px;
+  min-height: 40px;
+}
+.compact strong,
+.compact .values,
+.compact .values b {
+  font-size: 13px;
+}
