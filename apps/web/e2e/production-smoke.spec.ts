@@ -1,35 +1,28 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-test('Radar word cloud renders with canonical metadata and opens details on demand', async ({
+test('Radar treemap renders with canonical metadata and opens details on demand', async ({
   page,
 }) => {
   await page.goto('/');
-  await expect(page).toHaveTitle('技术热点词云');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术热点词云');
+  await expect(page).toHaveTitle('技术雷达');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术雷达');
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://hzense.com');
-  const cloud = page.locator('[data-cloud-canvas="true"]');
+  const treemap = page.getByRole('group', { name: '技术热度地图' });
   const detail = page.getByRole('dialog', { name: '热点详情' });
-  const range = page.getByLabel('时间范围', { exact: true });
-  await expect(cloud).toBeVisible();
-  await expect(cloud).toHaveAttribute('data-layout-ready', 'true');
+  await expect(page.getByRole('group', { name: '雷达视图' }).getByRole('button')).toHaveCount(3);
   await expect(detail).toHaveCount(0);
   await expect(page.locator('footer.site-footer')).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 2, name: '最近发生的信号' })).toHaveCount(0);
-  // Seed dates can age out of the default 30-day view; the historical fixture
-  // should still exercise a real hotspot rather than depend on a fixed date.
-  if ((await cloud.locator('button[data-hotspot-id]').count()) === 0) {
-    await range.selectOption('all');
-    await expect(cloud).toHaveAttribute('data-layout-ready', 'true');
-  }
-  const words = cloud.locator('button[data-hotspot-id]');
-  await expect(words.first()).toBeVisible();
-  const labels = await words.evaluateAll((nodes) =>
+  await expect(treemap).toHaveAttribute('data-layout-ready', 'true');
+  const tiles = treemap.locator('button[data-hotspot-id]');
+  await expect(tiles.first()).toBeVisible();
+  const labels = await tiles.evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute('aria-label')),
   );
   expect(labels.every((label) => / [1-9]\d* 个事件/.test(label ?? ''))).toBe(true);
-  const word = words.first();
-  const name = (await word.getAttribute('aria-label'))!.split('，')[0];
-  await word.click();
+  const tile = tiles.first();
+  const name = (await tile.getAttribute('aria-label'))!.split('，')[0];
+  await tile.click();
   await expect(detail).toBeVisible();
   await expect(detail.getByRole('heading', { level: 2 })).toHaveText(name!);
   await expect(detail.getByRole('heading', { name: '技术趋势研判', exact: true })).toBeVisible();
@@ -39,7 +32,7 @@ test('Radar word cloud renders with canonical metadata and opens details on dema
   await expect(detail.locator('#radar-signal-list a[href^="/signals/"]').first()).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(detail).toHaveCount(0);
-  await expect(word).toBeFocused();
+  await expect(tile).toBeFocused();
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     .toBe(true);
@@ -819,14 +812,17 @@ test('Resource graph fallback fits all nodes and supports zoom, pan and reset wi
   await expect.poll(camera).toEqual(original);
 });
 
-test('legacy Radar route redirects to the interactive word cloud', async ({ page, request }) => {
+test('legacy Radar route redirects to the interactive treemap', async ({ page, request }) => {
   await page.goto('/radar');
   await expect(page).toHaveURL(/\/$/);
-  await expect(page).toHaveTitle('技术热点词云');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术热点词云');
-  await expect(page.locator('[data-cloud-canvas="true"]')).toBeVisible();
-  await expect(page.getByLabel('时间范围', { exact: true })).toHaveValue('30');
-  await expect(page.getByText('字号：所选时段独立事件数', { exact: true })).toBeVisible();
+  await expect(page).toHaveTitle('技术雷达');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术雷达');
+  await expect(page.getByRole('group', { name: '技术热度地图' })).toBeVisible();
+  const range = page.getByLabel('时间范围', { exact: true });
+  await expect(range).toHaveValue(/^(30|90|180|365|all)$/);
+  if ((await range.inputValue()) !== '30')
+    await expect(page.getByText(/近 30 日没有公开事件/)).toBeVisible();
+  await expect(page.getByText(/面积代表事件数/)).toBeVisible();
   await expect(page.getByRole('dialog', { name: '热点详情' })).toHaveCount(0);
   await expect(page.locator('nav.desktop-nav a[href="/"]')).toHaveAttribute('href', '/');
   const sitemapResponse = await request.get('/sitemap.xml');
@@ -855,7 +851,7 @@ test('mobile navigation keeps every primary route reachable', async ({ page }) =
 
   await mobileNavigation.getByRole('link', { name: '雷达' }).click();
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术热点词云');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('技术雷达');
   await expect(menuButton).toHaveAttribute('aria-expanded', 'false');
   await expect(mobileNavigation).toBeHidden();
   await menuButton.click();

@@ -1,9 +1,13 @@
-import type { RadarCursor } from './radar-public-view.ts';
+import type { RadarCursor, RadarScope } from './radar-public-view.ts';
 import type { RadarTimeRange } from './radar-window.ts';
 
-type Selection = { topic: string | null; after?: RadarCursor | null };
+export type RadarSelection = RadarScope & { topic: string | null; after?: RadarCursor | null };
 
-export function radarRequestParams(range: RadarTimeRange, asOf: string, selection?: Selection) {
+export function radarRequestParams(
+  range: RadarTimeRange,
+  asOf: string,
+  selection?: RadarSelection,
+) {
   const query = new URLSearchParams({ range: range.kind, asOf });
   if (range.kind === 'days') query.set('days', String(range.days));
   if (range.kind === 'custom') {
@@ -13,6 +17,9 @@ export function radarRequestParams(range: RadarTimeRange, asOf: string, selectio
   if (selection) {
     query.set('view', 'detail');
     if (selection.topic !== null) query.set('topic', selection.topic);
+    if (selection.withTopic) query.set('withTopic', selection.withTopic);
+    if (selection.frame !== undefined) query.set('frame', String(selection.frame));
+    if (selection.frameStart) query.set('frameStart', selection.frameStart);
     if (selection.after) {
       query.set('afterAt', selection.after.at);
       query.set('afterId', selection.after.id);
@@ -65,6 +72,9 @@ export function parseRadarRequest(query: URLSearchParams, now = new Date()) {
   }
   const view = query.get('view');
   const topic = query.get('topic');
+  const withTopic = query.get('withTopic');
+  const frame = query.get('frame');
+  const frameStart = query.get('frameStart');
   const afterAt = query.get('afterAt');
   const afterId = query.get('afterId');
   const revision = query.get('revision');
@@ -73,6 +83,10 @@ export function parseRadarRequest(query: URLSearchParams, now = new Date()) {
     (view !== null && view !== 'detail') ||
     (!view && (topic !== null || afterAt !== null || afterId !== null)) ||
     (topic !== null && !id(topic)) ||
+    (withTopic !== null && (!topic || !id(withTopic) || topic === withTopic || frame !== null)) ||
+    (frame !== null && (view !== 'detail' || !/^(?:[0-9]|1[0-5])$/.test(frame))) ||
+    (range.kind === 'all' && frame !== null) !== (frameStart !== null) ||
+    (frameStart !== null && !iso(frameStart)) ||
     (afterAt === null) !== (afterId === null) ||
     (afterAt !== null && !iso(afterAt)) ||
     (afterId !== null && !id(afterId))
@@ -90,6 +104,9 @@ export function parseRadarRequest(query: URLSearchParams, now = new Date()) {
       view === 'detail'
         ? {
             topic,
+            ...(withTopic !== null ? { withTopic } : {}),
+            ...(frame !== null ? { frame: Number(frame) } : {}),
+            ...(frameStart !== null ? { frameStart } : {}),
             after: afterAt && afterId && revision ? { at: afterAt, id: afterId, revision } : null,
           }
         : null,

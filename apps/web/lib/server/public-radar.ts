@@ -5,7 +5,7 @@ import { buildPublicEntityDirectory } from '../public-exploration-core';
 import { projectEditorialEntityLinks } from '../editorial-entity-links';
 import { buildRadarResources, buildSignalRadar } from '../signal-radar-model';
 import { buildRadarHotspots } from '../radar-hotspots';
-import { radarSelectionRevision, type RadarCursor } from '../radar-public-view';
+import { radarSelectionRevision, type RadarCursor, type RadarScope } from '../radar-public-view';
 import { buildRadarOverview } from '../radar-overview';
 import { filterRadarWindow, type RadarTimeRange, type RadarExplorerData } from '../radar-window';
 import { getResourceEntries, getSourceRegistryAndTaxonomy } from '../seed-runtime';
@@ -17,6 +17,7 @@ export async function getPublicRadarModel(
   range: RadarTimeRange,
   topic: string | null = null,
   after?: RadarCursor | null,
+  scope: RadarScope = {},
 ): Promise<RadarExplorerData> {
   if (!unifiedSignalEnabled(process.env)) {
     const data = await getPublicExploration();
@@ -32,7 +33,7 @@ export async function getPublicRadarModel(
       taxonomy.topics,
       now,
     );
-    if (!topic || (after && after.revision === radarSelectionRevision(model, range, topic)))
+    if (!topic || (after && after.revision === radarSelectionRevision(model, range, topic, scope)))
       return model;
     const hotspot = buildRadarHotspots(model, filterRadarWindow(model, range), topic)[0];
     if (!hotspot) return model;

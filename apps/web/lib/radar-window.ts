@@ -45,7 +45,11 @@ function utcDay(value: string) {
 }
 
 /** Reuse the server's deduplicated snapshot; switching ranges needs no database read. */
-export function filterRadarWindow(data: RadarExplorerData, range: RadarTimeRange) {
+export function filterRadarWindow(
+  data: RadarExplorerData,
+  range: RadarTimeRange,
+  replayEnd?: number,
+) {
   const asOf = Date.parse(data.asOf);
   if (!Number.isFinite(asOf)) throw new Error('Invalid radar cutoff');
   let end = asOf;
@@ -73,6 +77,12 @@ export function filterRadarWindow(data: RadarExplorerData, range: RadarTimeRange
     }, asOf);
     rangeLabel = '全部时间';
     previousLabel = null;
+  }
+  if (replayEnd !== undefined) {
+    if (replayEnd < start || replayEnd > end) throw new Error('回放日期超出时间范围。');
+    end = replayEnd;
+    rangeLabel = '回放至 ' + new Date(end - 1).toISOString().slice(0, 10);
+    if (previousLabel) previousLabel = '上一等长时段';
   }
   const previousStart = start - (end - start);
   const current = new Set<string>();
@@ -110,7 +120,10 @@ export function filterRadarWindow(data: RadarExplorerData, range: RadarTimeRange
   return {
     ...radarEvidenceCounts(signalIndex),
     asOf: data.asOf,
-    totalCount: data.totalCount,
+    totalCount:
+      replayEnd === undefined
+        ? data.totalCount
+        : data.signalIndex.filter((signal) => Date.parse(signal.occurredAt) < replayEnd).length,
     recentCount: current.size,
     previousCount: previous.size,
     rangeStart: new Date(start).toISOString(),

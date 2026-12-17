@@ -1,3 +1,4 @@
+import { radarTrend } from './radar-trend.ts';
 import { radarEvidenceCounts } from './radar-evidence.ts';
 import type { RadarExplorerData, filterRadarWindow } from './radar-window.ts';
 import type { RadarResourceObservation } from './signal-radar-model.ts';
@@ -24,18 +25,6 @@ export interface RadarHotspot {
 }
 
 const compareId = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
-
-function trend(current: number, previous: number | null): RadarHotspot['trend'] {
-  if (previous === null) return { state: 'unavailable', label: '仅展示历史', delta: null };
-  const delta = current - previous;
-  // A first observation is not evidence of a technology's birth; sparse counts
-  // must not imply a sustained or statistically established development trend.
-  if (current + previous < 4) return { state: 'insufficient', label: '样本较少', delta };
-  if (previous === 0) return { state: 'new', label: '新收录', delta };
-  if (delta > 0) return { state: 'rising', label: '升温', delta };
-  if (delta < 0) return { state: 'falling', label: '降温', delta };
-  return { state: 'steady', label: '平稳', delta };
-}
 
 function rankResources(
   resources: RadarExplorerData['resources'],
@@ -70,8 +59,8 @@ function rankResources(
 }
 
 /**
- * Build concrete, evidenced cloud terms from the same public snapshot as the
- * time selector. Ancestor totals do not become duplicate words: descendants
+ * Build concrete, evidenced directions from the same public snapshot as the
+ * time selector. Ancestor totals do not become duplicate entries: descendants
  * own their signals, while parent-only assignments retain the original label
  * and explain their narrower scope in the detail view.
  * Multiple sibling/cross-domain tags remain non-additive observations.
@@ -132,7 +121,7 @@ export function buildRadarHotspots(
           return at >= priorStart && at < start;
         }).length
       : null;
-    // Every visible word must open at least one Signal in the selected window.
+    // Every visible direction must open at least one Signal in the selected window.
     if (!signalIds.length) continue;
     const series = Array.from({ length: 8 }, (_, index) => ({
       start: new Date(start + Math.ceil(((end - start) * index) / 8)).toISOString(),
@@ -149,7 +138,7 @@ export function buildRadarHotspots(
       ...(childIds?.size
         ? {
             scopeNote:
-              '此处仅展示归入该分类、尚未细分到其子分类的信号；数量不包含子分类，已细分的信号请查看对应词语。',
+              '此处仅展示归入该分类、尚未细分到其子分类的信号；数量不包含子分类，已细分的信号请查看对应方向。',
           }
         : {}),
       domainName: candidate.domainName,
@@ -158,7 +147,7 @@ export function buildRadarHotspots(
       ...radarEvidenceCounts(signalIds.map((id) => indexed.get(id)!)),
       previousCount,
       signalIds,
-      trend: trend(signalIds.length, previousCount),
+      trend: radarTrend(signalIds.length, previousCount),
       series,
       resources: rankResources(source.resources, new Set(signalIds), allIds),
     });

@@ -49,7 +49,7 @@ const data = (signalIndex, { categories = [], domains, resources = [] } = {}) =>
 const compute = (source, range = { kind: 'days', days: 8 }) =>
   buildRadarHotspots(source, filterRadarWindow(source, range));
 
-test('word cloud covers the current taxonomy in Chinese without renaming identities or unknown topics', async () => {
+test('radar covers the current taxonomy in Chinese without renaming identities or unknown topics', async () => {
   const taxonomy = parse(
     await readFile(new URL('../../../data/taxonomy/taxonomy.yaml', import.meta.url), 'utf8'),
   );

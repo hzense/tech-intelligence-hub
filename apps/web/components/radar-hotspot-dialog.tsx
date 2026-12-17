@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import type {
+  RadarDetail,
   RadarDetailAssessment,
   RadarDetailHotspot,
   RadarPeriod,
@@ -20,6 +21,7 @@ export function RadarHotspotDialog({
   data,
   assessment,
   signalCount,
+  intersection,
   loadingMore,
   hasMore,
   moreError,
@@ -31,6 +33,7 @@ export function RadarHotspotDialog({
   data: RadarPeriod;
   assessment: RadarDetailAssessment | null;
   signalCount: number;
+  intersection?: RadarDetail['intersection'];
   loadingMore: boolean;
   hasMore: boolean;
   moreError: string;
@@ -99,14 +102,15 @@ export function RadarHotspotDialog({
       <header className={styles.panelHeader}>
         <div>
           <p className={styles.panelEyebrow}>
-            {hotspot?.domainName ?? '全域概览'} · {data.rangeLabel}
+            {intersection ? '共同事件' : (hotspot?.domainName ?? '全域概览')} · {data.rangeLabel}
           </p>
           <h2 ref={heading} tabIndex={-1}>
-            {hotspot?.name ?? '全部信号'}
+            {intersection?.name ?? hotspot?.name ?? '全部信号'}
           </h2>
           <p id="radar-detail-description">
-            {signalCount} 个事件 · {hotspot?.reportCount ?? data.reportCount} 篇报道 ·{' '}
-            {hotspot?.sourceCount ?? data.sourceCount} 个来源站点
+            {signalCount} 个事件 ·{' '}
+            {intersection?.reportCount ?? hotspot?.reportCount ?? data.reportCount} 篇报道 ·{' '}
+            {intersection?.sourceCount ?? hotspot?.sourceCount ?? data.sourceCount} 个来源站点
           </p>
         </div>
         <button
@@ -173,7 +177,7 @@ export function RadarHotspotDialog({
                   <RadarSparkline series={hotspot.series} />
                   <div className={styles.trendDates}>
                     <span>{date(data.rangeStart)}</span>
-                    <span>{date(data.rangeEnd)}</span>
+                    <span>{date(new Date(Date.parse(data.rangeEnd) - 1).toISOString())}</span>
                   </div>
                   <p className={styles.trendCaption}>
                     {hotspot.previousCount === null

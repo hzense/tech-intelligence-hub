@@ -6,6 +6,8 @@ import { build } from 'esbuild';
 
 test('unified operations share one validated connection, but recheck ACL and readiness on every call', async () => {
   const state = {
+    pools: 0,
+    readerUrl: 'synthetic-local-reader',
     connects: 0,
     checks: 0,
     requestConnections: 0,
@@ -21,8 +23,9 @@ test('unified operations share one validated connection, but recheck ACL and rea
       'server-only': 'export {};',
       'next/server':
         'export async function connection() { globalThis.__unifiedReaderTest.requestConnections++; }',
+      '../local-development': 'export function isLocalDevelopment() { return true; }',
       '../editorial-signal-reader-core': `
-        export function editorialReaderConnectionString() { return 'synthetic-local-reader'; }
+        export function editorialReaderConnectionString() { return globalThis.__unifiedReaderTest.readerUrl; }
         export function createEditorialSignalReader() { throw new Error('wrong reader'); }
       `,
       '../../../../packages/database/src/editorial-signal-role.mjs': `
@@ -34,6 +37,7 @@ test('unified operations share one validated connection, but recheck ACL and rea
         }
       `,
       pg: `export default { Pool: class {
+        constructor() { globalThis.__unifiedReaderTest.pools++; }
         on() {}
         async connect() {
           const state = globalThis.__unifiedReaderTest;
@@ -74,9 +78,8 @@ test('unified operations share one validated connection, but recheck ACL and rea
         },
       ],
     });
-    const api = await import(
-      `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
-    );
+    const url = `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`;
+    const api = await import(url);
     assert.deepEqual(await api.getUnifiedSignals(), []);
     assert.equal(await api.getUnifiedSignalById('missing-public-id'), undefined);
     await api.probeUnifiedSignals();
@@ -127,7 +130,16 @@ test('unified operations share one validated connection, but recheck ACL and rea
     state.queryFails = false;
     await api.probeUnifiedSignals();
     assert.equal(state.releases.at(-1), false, 'failures are not cached');
+    const secondRoute = await import(url + '#radar');
+    const checksBefore = state.checks;
+    await secondRoute.probeUnifiedSignals();
+    assert.equal(state.pools, 1, 'separate Next dev route bundles reuse the same local pool');
+    assert.equal(state.checks, checksBefore + 1, 'shared connections still require ACL checks');
+    state.readerUrl = 'unexpected-reader';
+    await assert.rejects(secondRoute.probeUnifiedSignals(), publicFailure);
+    assert.equal(state.pools, 1, 'a changed connection string cannot silently redirect reads');
   } finally {
+    delete globalThis[Symbol.for('hzense.local.editorial-reader.v1')];
     delete globalThis.__unifiedReaderTest;
   }
 });

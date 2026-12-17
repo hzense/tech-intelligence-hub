@@ -89,7 +89,7 @@ jobs:
           HZENSE_TOPIC_CATALOG_BROWSER_TEST: '1'
           HZENSE_SOURCE_DIRECTORY_BROWSER_TEST: '1'
         run: node --test test/automation-publication-browser.test.mjs test/source-discovery-browser.test.mjs test/topic-insight-catalog-browser.test.mjs test/admin-source-directory-browser.test.mjs
-      - name: Verify radar word cloud with isolated browser fixtures
+      - name: Verify interactive radar views with isolated browser fixtures
         run: HZENSE_RADAR_BROWSER_TEST=1 node --test apps/web/test/signal-radar-browser.test.mjs
       - name: Verify operations dashboard with isolated browser fixtures
         run: HZENSE_NEON_USAGE_BROWSER_TEST=1 node --test apps/web/test/admin-neon-usage.test.mjs

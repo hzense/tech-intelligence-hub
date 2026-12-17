@@ -1,0 +1,129 @@
+.chart {
+  container-type: inline-size;
+  width: 100%;
+  max-width: 720px;
+  margin: auto;
+}
+.orbit {
+  position: relative;
+  aspect-ratio: 1.4;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--brand) 6%, transparent),
+    transparent
+  );
+  --radius-x: 40%;
+  --radius-y: 43%;
+  --label-width: 18%;
+  --label-height: 12%;
+  --diameter: 48%;
+}
+.label,
+.wheel,
+.empty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.wheel {
+  width: var(--diameter);
+}
+.label {
+  z-index: 1;
+  left: calc(50% + var(--x) * var(--radius-x));
+  top: calc(50% + var(--y) * var(--radius-y));
+  width: min(var(--label-width), 116px);
+  height: min(var(--label-height), 52px);
+  padding: 0 2px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  font-size: clamp(11px, 2.4cqw, 14px);
+  line-height: 1.28;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+}
+.label strong,
+.label span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.label strong {
+  font-weight: 620;
+}
+.label span {
+  margin-top: 2px;
+  font-size: clamp(10px, 2cqw, 12px);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.label span::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: var(--tint);
+  border-radius: 50%;
+  margin: 0 5px 2px 0;
+}
+.label[aria-pressed='true'],
+.label:hover {
+  background: color-mix(in srgb, var(--tint) 12%, var(--surface));
+  border-color: var(--tint);
+}
+.label:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+.rim,
+.ribbon {
+  cursor: pointer;
+}
+.ribbon:is(:hover, :focus-visible) {
+  opacity: 1;
+  stroke: var(--ink);
+  stroke-width: 2;
+  outline: none;
+}
+.empty {
+  width: calc(var(--diameter) * 0.66);
+  color: var(--muted);
+  text-align: center;
+  font-size: clamp(12px, 2cqw, 14px);
+  line-height: 1.65;
+  margin: 0;
+}
+@container (max-width: 580px) {
+  .orbit {
+    aspect-ratio: 1.12;
+    --diameter: 55%;
+  }
+}
+@container (max-width: 445px) {
+  .orbit {
+    aspect-ratio: 0.92;
+  }
+  .orbit[data-dense='false'] {
+    --radius-x: 37.5%;
+    --radius-y: 41.4%;
+    --label-width: 23%;
+    --label-height: 15%;
+    --diameter: 48%;
+  }
+  .label {
+    font-size: clamp(11px, 3.3cqw, 13px);
+  }
+  .orbit[data-dense='false'] .label strong {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.15;
+    text-wrap: balance;
+  }
+}
