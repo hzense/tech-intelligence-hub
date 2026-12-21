@@ -102,6 +102,7 @@ export function createDiscoveryInvoker(dependencies: SignalAiDependencies = {}) 
     knownEvents?: readonly DiscoveryKnownEvent[];
     allowedHosts: readonly string[];
     beforeCall(receipt: DiscoveryRequestReceipt): Promise<void>;
+    canRetry?: () => Promise<boolean>;
   }) => {
     assertDiscoveryConnection(input.access);
     if (!input.access.apiKey || !input.config.discovery)
@@ -121,6 +122,7 @@ export function createDiscoveryInvoker(dependencies: SignalAiDependencies = {}) 
           signal: controller.signal,
         },
         dependencies,
+        input.canRetry,
       );
       const window = discoveryWindow(input.config, input.now);
       const searchInput = {

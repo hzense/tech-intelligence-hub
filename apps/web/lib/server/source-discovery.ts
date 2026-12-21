@@ -71,6 +71,16 @@ export async function discoverSources(owner: string, id: string): Promise<string
         ...signals.flatMap((s) => (s.public_sources ?? []).map((source) => source.url)),
       ],
       allowedHosts: readAiBackendConfiguration(process.env).allowedHosts,
+      canRetry: async () => {
+        const current = await store.readAutomationRun({ pool: automationPool, owner, id });
+        return (
+          current.status === 'running' &&
+          current.phase === (admitted ? 'discovering' : 'preparing') &&
+          current.lease_token === run.lease_token &&
+          current.lease_until !== null &&
+          new Date(current.lease_until).getTime() > Date.now()
+        );
+      },
       beforeCall: async (requestReceipt) => {
         try {
           // Reserve this model's estimate under the shared daily-budget lock,

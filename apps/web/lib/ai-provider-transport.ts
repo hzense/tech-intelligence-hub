@@ -134,6 +134,18 @@ function hasRecognizableError(body: Record<string, unknown>, status: number): bo
   if (typeof error === 'string') return error.trim().length > 0;
   if (!error || typeof error !== 'object' || Array.isArray(error)) return false;
   const row = error as Record<string, unknown>;
+  // A gateway can replace the HTTP status while forwarding a different
+  // upstream rejection. Do not retry quota or payment failures as rate limits.
+  const code = typeof row.code === 'string' ? row.code.trim() : row.code;
+  if (typeof code === 'number' || (typeof code === 'string' && /^\d+$/.test(code))) {
+    if (Number(code) !== status) return false;
+  } else if (
+    status === 429 &&
+    code != null &&
+    code !== 'rate_limit_exceeded' &&
+    code !== 'rate_limit_error'
+  )
+    return false;
   return (
     (typeof row.message === 'string' && row.message.trim().length > 0) ||
     row.code === status ||
@@ -177,15 +189,14 @@ function hasContradictoryResult(body: Record<string, unknown>): boolean {
     'response',
     'data',
   ];
-  if (keys.some((key) => Object.hasOwn(body, key))) return true;
-  // Some gateways nest usage or a partial response inside error or metadata.
-  const nested = body.error;
-  if (!nested || typeof nested !== 'object') return false;
-  const { message, ...details } = nested as Record<string, unknown>;
-  if (message !== undefined && typeof message !== 'string') return true;
-  const pending: object[] = [details];
+  // Only the canonical top-level usage has its own cost and token checks.
+  // Gateways can attach partial results anywhere, including sibling metadata.
+  const pending: object[] = [body];
   while (pending.length) {
-    for (const [key, value] of Object.entries(pending.pop()!)) {
+    const current = pending.pop()!;
+    for (const [key, value] of Object.entries(current)) {
+      if (current === body && key === 'usage') continue;
+      if (current === body.error && key === 'message' && typeof value === 'string') continue;
       if (key === 'usage' || keys.includes(key)) return true;
       if (value && typeof value === 'object') pending.push(value);
     }

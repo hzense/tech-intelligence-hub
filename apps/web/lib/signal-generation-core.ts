@@ -347,6 +347,15 @@ export function createGenerationExecutor(deps: GenerationDependencies) {
       phaseStarted = performance.now();
       const result = await deps.invoke({
         source,
+        canRetry: async () => {
+          const current = await deps.get(owner, id);
+          return (
+            current.status === 'running' &&
+            current.lease_token === run.lease_token &&
+            current.lease_until !== null &&
+            new Date(current.lease_until).getTime() > Date.now()
+          );
+        },
         // The worker uses the saved catalog, without extra credentials or a live catalog read.
         ...(run.snapshot.topics === undefined ? {} : { topics: run.snapshot.topics }),
         ...(run.snapshot.output_contract === undefined

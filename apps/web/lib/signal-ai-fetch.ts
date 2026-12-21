@@ -21,6 +21,7 @@ export function confirmedRefusal(error: AiProbeError) {
 export function createSignalAiFetch(
   config: Options,
   dependencies: SignalAiDependencies = {},
+  canRetry?: () => Promise<boolean>,
 ): typeof fetch {
   const request = createPinnedAiFetch(
     { ...config, captureRejectionDiagnostics: true },
@@ -55,6 +56,9 @@ export function createSignalAiFetch(
         await pause(delay, signal).catch(() => {
           throw error;
         });
+        // A cancellation, lost lease or failed read during backoff must not
+        // send another request. Retain the previous provider receipt.
+        if (canRetry && (signal.aborted || !(await canRetry().catch(() => false)))) throw error;
       }
     }
   };

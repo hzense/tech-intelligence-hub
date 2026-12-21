@@ -90,6 +90,7 @@ test('discovery server persists safe receipts without replaying a paid search', 
       export function discoveryEstimate(){return globalThis.__discoveryServer.estimate}
       export async function invokeSourceDiscovery(input){
         const f=globalThis.__discoveryServer;f.invocations++;f.knownUrls=input.knownUrls;f.publicKnownUrls=input.publicKnownUrls;
+        f.canRetry=input.canRetry;
         f.registeredSources=input.registeredSources;
         if(f.preCallError){
           if(f.concurrentWinner)Object.assign(f.run,{phase:'discovering',reserved_microusd:2500000});
@@ -203,6 +204,22 @@ test('discovery server persists safe receipts without replaying a paid search', 
     });
 
   try {
+    await t.test('discovery retries require the same live lease and discovery phase', async () => {
+      const f = setup();
+      await discoverSources('owner', f.run.id);
+      f.run.lease_until = new Date(Date.now() + 60000);
+      assert.equal(await f.canRetry(), false);
+      f.run.phase = 'discovering';
+      assert.equal(await f.canRetry(), true);
+      f.run.status = 'cancelled';
+      assert.equal(await f.canRetry(), false);
+      f.run.status = 'running';
+      f.run.lease_token = 'replacement';
+      assert.equal(await f.canRetry(), false);
+      f.run.lease_token = 'synthetic-lease';
+      f.run.lease_until = new Date(0);
+      assert.equal(await f.canRetry(), false);
+    });
     await t.test(
       'an unsynced publication domain stops before any provider invocation',
       async () => {

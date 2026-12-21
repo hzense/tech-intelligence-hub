@@ -935,6 +935,20 @@ test('confirmed rate limits back off inside one search reservation then settle o
   assert.equal(new Set(h.calls.slice(1).map((x) => x.body)).size, 1);
 });
 
+test('a stale or unreadable discovery lease stops retries without losing the last refusal', async () => {
+  for (const canRetry of [
+    async () => false,
+    async () => {
+      throw new Error('unavailable');
+    },
+  ]) {
+    const h = harness(() => globalThis.Response.json({ error: { code: 429 } }, { status: 429 }));
+    await assert.rejects(h.run({ canRetry }), (error) => error.rejectedHttpStatus === 429);
+    assert.deepEqual(h.waits, [2000]);
+    assert.equal(h.calls.length, 2);
+  }
+});
+
 test('charged or uncertain rate limits cannot replay or release discovery funds', async () => {
   for (const [body, cost] of [
     [{ error: { code: 429 }, usage: { cost: 0.001 } }, 1000],
@@ -942,6 +956,12 @@ test('charged or uncertain rate limits cannot replay or release discovery funds'
     [{ error: { code: 429 }, choices: [] }, null],
     [{ error: { code: 429, usage: { prompt_tokens: 2 } } }, null],
     [{ error: { code: 429, metadata: { cost: 1 } } }, null],
+    [{ error: { code: 429 }, metadata: { usage: { cost: 0.01 } } }, null],
+    [{ error: 'busy', metadata: { output_tokens: 31 } }, null],
+    [{ error: { code: 429 }, metadata: [{ choices: [] }] }, null],
+    [{ error: { code: 402, message: 'insufficient credits' } }, null],
+    [{ error: { code: '402', message: 'payment required' } }, null],
+    [{ error: { code: 'insufficient_quota', message: 'quota exceeded' } }, null],
     [{ error: { code: 429 }, output_tokens: 10 }, null],
     [{ error: { code: 429 }, usage: { cost: 'unknown' } }, null],
     ['private gateway response', null],

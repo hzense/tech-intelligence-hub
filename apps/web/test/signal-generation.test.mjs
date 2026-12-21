@@ -929,6 +929,28 @@ test('one generation POST can recover from a confirmed 429 with the identical pa
   assert.equal(calls[0], calls[1]);
 });
 
+test('generation rechecks the original running lease after rate-limit backoff', async () => {
+  for (const change of ['cancel', 'replaced', 'expired', 'active']) {
+    let posts = 0;
+    const f = coreFixture({
+      invoke: createSignalGenerationInvoker({
+        resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+        request: async () => {
+          posts++;
+          return Response.json({ error: { code: 429 } }, { status: 429 });
+        },
+        pause: async () => {
+          if (change === 'cancel') await f.execute('admin', { action: 'cancel', id: f.run().id });
+          if (change === 'replaced') f.run().lease_token = randomUUID();
+          if (change === 'expired') f.run().lease_until = new Date(0);
+        },
+      }),
+    });
+    await f.execute('admin', { action: 'run', id: f.run().id });
+    assert.equal(posts, change === 'active' ? 3 : 1, change);
+  }
+});
+
 test('generation replays only uncharged 429 and never turns uncertain outcomes into refusals', async () => {
   for (const [status, extra, attempts, confirmed] of [
     [402, {}, 1, true],

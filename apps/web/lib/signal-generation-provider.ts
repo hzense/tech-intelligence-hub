@@ -65,6 +65,7 @@ import {
 
 export interface GenerationProviderInput {
   source: GenerationSource;
+  canRetry?: () => Promise<boolean>;
   /** Immutable enabled catalog captured when the task was created; absent on legacy tasks. */
   topics?: GenerationTopic[];
   outputContract?: GenerationOutputContract;
@@ -412,6 +413,7 @@ export function createSignalGenerationInvoker(dependencies: SignalAiDependencies
           requestPurpose: 'signal-generation',
         },
         dependencies,
+        input.canRetry,
       );
       const provider = createOpenAICompatible({
         name: 'hzense-generation',
