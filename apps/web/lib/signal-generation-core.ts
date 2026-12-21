@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { aiUuid } from '../../../packages/database/src/ai-config-contract.mjs';
 import { generationRecordId } from './signal-generation-id.ts';
 import {
+  isGenerationCatalogFailureCode,
   signalGenerationSourceHash,
   signalGenerationProfileIdentity,
   type SignalGenerationRun,
@@ -82,6 +83,7 @@ export interface GenerationDependencies {
       chargedMicrousd?: number;
       providerCostMicrousd?: number;
       providerNotInvoked?: true;
+      providerRejected?: true;
       errorCode?: string;
     },
   ): Promise<SignalGenerationRun>;
@@ -379,20 +381,41 @@ export function createGenerationExecutor(deps: GenerationDependencies) {
         (result.input_tokens !== null && result.output_tokens !== null
           ? generationCost(result.input_tokens, result.output_tokens, access.connection.settings)
           : undefined);
-      // Re-check evidence ownership/cancellation and capability state after the external call.
-      phase = 'postflight';
-      phaseStarted = performance.now();
-      await deps.progress?.(owner, id, run.lease_token!, 'validating').catch(() => {});
-      await deps.source(owner, run.batch_id, run.item_id);
-      const after = await deps.access(run.profile_id, run.profile_revision);
-      if (
-        !isDeepStrictEqual(
-          signalGenerationProfileIdentity(after.profile),
-          signalGenerationProfileIdentity(run.snapshot.profile),
-        ) ||
-        !isDeepStrictEqual(after.connection, run.snapshot.connection)
-      )
-        return fail('configuration_changed');
+      // Neither a catalog error nor an HTTP status alone proves a free failure.
+      const noUsage =
+        result.success === false &&
+        result.error_code === 'generation_failed' &&
+        result.output === undefined &&
+        result.input_tokens === null &&
+        result.output_tokens === null &&
+        result.provider_cost_microusd == null;
+      const catalogFailed =
+        noUsage &&
+        result.catalog_failed === true &&
+        result.rejection_confirmed === undefined &&
+        isGenerationCatalogFailureCode(code);
+      const providerRejected =
+        noUsage &&
+        result.catalog_failed === undefined &&
+        result.rejection_confirmed === true &&
+        code === 'generation_provider_rejected';
+      // Do not lose a proven no-charge outcome to a second source or profile
+      // read. There is no output to validate and the store still checks the lease.
+      if (!catalogFailed && !providerRejected) {
+        phase = 'postflight';
+        phaseStarted = performance.now();
+        await deps.progress?.(owner, id, run.lease_token!, 'validating').catch(() => {});
+        await deps.source(owner, run.batch_id, run.item_id);
+        const after = await deps.access(run.profile_id, run.profile_revision);
+        if (
+          !isDeepStrictEqual(
+            signalGenerationProfileIdentity(after.profile),
+            signalGenerationProfileIdentity(run.snapshot.profile),
+          ) ||
+          !isDeepStrictEqual(after.connection, run.snapshot.connection)
+        )
+          return fail('configuration_changed');
+      }
       completion = {
         id,
         token: run.lease_token!,
@@ -410,6 +433,8 @@ export function createGenerationExecutor(deps: GenerationDependencies) {
           : {}),
         ...(charged === undefined ? {} : { chargedMicrousd: charged }),
         ...(providerCost === undefined ? {} : { providerCostMicrousd: providerCost }),
+        ...(catalogFailed ? { providerNotInvoked: true as const } : {}),
+        ...(providerRejected ? { providerRejected: true as const } : {}),
         ...(code ? { errorCode: code } : {}),
       };
     } catch {

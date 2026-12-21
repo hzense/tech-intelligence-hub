@@ -444,8 +444,12 @@ const discoveryParameters = [
 ];
 function harness(response = envelope(), parameters = discoveryParameters, model = {}) {
   const calls = [];
+  const waits = [];
   let fenced = false;
   const invoke = createDiscoveryInvoker({
+    pause: async (ms) => {
+      waits.push(ms);
+    },
     resolve: async () => [{ address: '8.8.8.8', family: 4 }],
     request: async (request) => {
       calls.push(request);
@@ -469,6 +473,7 @@ function harness(response = envelope(), parameters = discoveryParameters, model 
   });
   return {
     calls,
+    waits,
     run: (patch = {}) =>
       invoke({
         access,
@@ -479,6 +484,7 @@ function harness(response = envelope(), parameters = discoveryParameters, model 
         knownUrls: [],
         allowedHosts: ['openrouter.ai'],
         beforeCall: async () => {
+          assert.equal(fenced, false);
           fenced = true;
         },
         ...patch,
@@ -520,6 +526,10 @@ test('provider uses one bounded server-tool request with no credential or reason
   assert.equal(body.provider.require_parameters, true);
   assert.equal(body.max_tokens, 4096);
   assert.equal(body.messages[0].content, discoveryRules);
+  assert.match(discoveryRules, /第一步必须调用 .web_search/);
+  const plan = JSON.parse(body.messages[1].content);
+  assert.equal(plan.maxSearches, body.max_tool_calls);
+  assert.match(plan.task, /先调用 web_search/);
   assert.equal(body.tools.length, 1);
   assert.equal(body.reasoning.exclude, true);
   assert.equal(
@@ -883,7 +893,12 @@ test('unsupported model and duplicate fence never call AI; network failure never
 
 test('explicit HTTP request rejections retain safe refusal evidence without fabricating a provider cost', async () => {
   for (const status of [400, 401, 402, 403, 404, 405, 413, 415, 422, 429]) {
-    const h = harness(new globalThis.Response(`private rejection ${access.apiKey}`, { status }));
+    const h = harness(() =>
+      globalThis.Response.json(
+        { error: { code: status, message: `private rejection ${access.apiKey}` } },
+        { status },
+      ),
+    );
     await assert.rejects(h.run(), (error) => {
       assert.ok(error instanceof DiscoveryFailure);
       assert.equal(error.code, 'provider_rejected');
@@ -895,7 +910,70 @@ test('explicit HTTP request rejections retain safe refusal evidence without fabr
       assert.equal(JSON.stringify(error).includes('private rejection'), false);
       return true;
     });
-    assert.equal(h.calls.filter((call) => call.method === 'POST').length, 1);
+    assert.equal(h.calls.filter((call) => call.method === 'POST').length, status === 429 ? 3 : 1);
+    assert.deepEqual(h.waits, status === 429 ? [2000, 6000] : []);
+  }
+});
+
+test('confirmed rate limits back off inside one search reservation then settle one response', async () => {
+  let n = 0;
+  const h = harness(() =>
+    ++n <= 2
+      ? globalThis.Response.json(
+          { error: { code: 429 } },
+          { status: 429, headers: { 'retry-after': '3' } },
+        )
+      : globalThis.Response.json(envelope()),
+  );
+  const receipt = await h.run();
+  assert.equal(receipt.costMicrousd, 25000);
+  assert.deepEqual(h.waits, [3000, 6000]);
+  assert.deepEqual(
+    h.calls.map((x) => x.method),
+    ['GET', 'POST', 'POST', 'POST'],
+  );
+  assert.equal(new Set(h.calls.slice(1).map((x) => x.body)).size, 1);
+});
+
+test('charged or uncertain rate limits cannot replay or release discovery funds', async () => {
+  for (const [body, cost] of [
+    [{ error: { code: 429 }, usage: { cost: 0.001 } }, 1000],
+    [{ error: { code: 429 }, usage: { prompt_tokens: 2 } }, null],
+    [{ error: { code: 429 }, choices: [] }, null],
+    [{ error: { code: 429, usage: { prompt_tokens: 2 } } }, null],
+    [{ error: { code: 429, metadata: { cost: 1 } } }, null],
+    [{ error: { code: 429 }, output_tokens: 10 }, null],
+    [{ error: { code: 429 }, usage: { cost: 'unknown' } }, null],
+    ['private gateway response', null],
+  ]) {
+    const h = harness(
+      typeof body === 'string'
+        ? new globalThis.Response(body, { status: 429 })
+        : globalThis.Response.json(body, { status: 429 }),
+    );
+    await assert.rejects(
+      h.run(),
+      (error) =>
+        error.called &&
+        error.code === 'provider_rejected' &&
+        error.costMicrousd === cost &&
+        error.rejectedHttpStatus === undefined,
+    );
+    assert.equal(h.calls.length, 2);
+    assert.deepEqual(h.waits, []);
+  }
+});
+
+test('long or invalid retry hints suppress retry, retaining the confirmed refusal', async () => {
+  for (const retry of ['16', 'invalid', '-60', new Date(Date.now() + 60000).toUTCString()]) {
+    const h = harness(
+      globalThis.Response.json(
+        { error: { code: 429 } },
+        { status: 429, headers: { 'retry-after': retry } },
+      ),
+    );
+    await assert.rejects(h.run(), (error) => error.rejectedHttpStatus === 429);
+    assert.deepEqual(h.waits, []);
   }
 });
 

@@ -129,6 +129,92 @@ test('requires a single corroborated subject for an empty organization list and 
   assert.deepEqual(ambiguous.completed.organizations, []);
 });
 
+test('links a security action to its verified actor using the spelling in the source', () => {
+  for (const [name, text, title, type] of [
+    [
+      'CISA',
+      'CISA has added four vulnerabilities to its KEV catalog.',
+      'CISA 将四项漏洞列入目录',
+      'institution',
+    ],
+    [
+      'U.S. Cybersecurity and Infrastructure Security Agency',
+      'The U.S. Cybersecurity and Infrastructure Security Agency (CISA) added two new entries.',
+      'CISA 更新漏洞目录',
+      'institution',
+    ],
+    [
+      'Cisco',
+      'Cisco warned of active exploitation of a vulnerability.',
+      '思科警告漏洞正被利用',
+      'company',
+    ],
+    [
+      'Microsoft',
+      'Microsoft moved its PQC migration deadline forward.',
+      '微软提前迁移截止日期',
+      'company',
+    ],
+    ['微软', '微软将迁移截止日期提前至明年。', 'Microsoft 调整迁移期限', 'company'],
+    ['思科', '思科已修复产品漏洞。', 'Cisco 更新产品版本', 'company'],
+    [
+      'Cisco Systems',
+      'Cisco Systems disclosed a new vulnerability.',
+      'Cisco 披露一项漏洞',
+      'company',
+    ],
+    [
+      'Cisco',
+      'Cisco confirmed the vulnerability and released a fix.',
+      'Cisco 确认并修复漏洞',
+      'company',
+    ],
+  ]) {
+    const { completed } = fixture(text, { title });
+    assert.deepEqual(completed.organizations, [name], text);
+    assert.deepEqual(completed.resources, [resource(name, type, ref(text))], text);
+    assert.deepEqual(fixture(text).completed.organizations, [], text);
+  }
+  const text = 'CISA added two entries to its catalog.';
+  const { completed } = fixture(text, { summary: '美国网络安全和基础设施安全局更新目录。' });
+  assert.deepEqual(completed.organizations, ['CISA']);
+});
+
+test('a vendor mention, unsupported action or ambiguous identity cannot fill the organization', () => {
+  for (const [text, quote = text] of [
+    ['A bug affects Cisco ASA.'],
+    ['Cisco ASA has added a new feature.'],
+    ['Microsoft Exchange was targeted by a worm.'],
+    ['Microsoft Advanced Threat Protection was updated.'],
+    ['Microsoft updates are available.'],
+    ['Cybersecurity and Infrastructure Security Agency (CIA) added two entries.'],
+    ['Cisco News reported the announcement.'],
+    ['According to Cisco, a company patched the product.'],
+    ['CISA did not add the vulnerability.'],
+    ['CISA added no new entries.', 'CISA added'],
+    ['If Cisco confirmed the issue, customers would respond.', 'Cisco confirmed the issue'],
+    ['Cisco and Microsoft jointly patched the software.'],
+    ['思科修复团队发布公告。'],
+    ['思科修复团队发布公告。', '思科修复'],
+  ]) {
+    const { completed } = fixture(text, { title: 'Cisco、Microsoft 与 CISA 更新安全信息' }, quote);
+    assert.deepEqual(completed.resources, [], text);
+    assert.deepEqual(completed.organizations, [], text);
+  }
+  const text = 'Cisco patched a vulnerability.';
+  assert.deepEqual(fixture(text, { title: 'CiscoX 修复新漏洞' }).completed.organizations, []);
+  const { original, source } = fixture(text, { title: 'Cisco 修复新漏洞' });
+  assert.equal(
+    completeGenerationResources(original, source, () => null),
+    original,
+  );
+  assert.equal(
+    completeGenerationResources(original, source, () => 'institution'),
+    original,
+  );
+  assert.deepEqual(fixture(text, { organizations: ['思科'] }).completed.resources, []);
+});
+
 test('a repeated description of an organization never establishes a proper name', () => {
   for (const name of [
     '初创公司',

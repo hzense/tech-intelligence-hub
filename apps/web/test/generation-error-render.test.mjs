@@ -33,7 +33,7 @@ test('generation details explain bounded output failures without guessing histor
     generation_invalid_json: '模型输出不是有效的 JSON',
     generation_invalid_envelope: '模型输出的顶层字段或对象结构不符合约定',
     generation_invalid_candidates: '模型输出的 candidates 字段不是候选数组',
-    generation_too_many_candidates: '模型输出超过单次最多 5 条候选的限制',
+    generation_too_many_candidates: '模型返回的候选数量超出该任务的处理上限',
     generation_invalid_reason: '模型输出的 reason 字段格式不符合约定',
     generation_output_too_large: '模型输出的正文超过安全大小限制',
     budget_exceeded: '预算不足，暂不能执行生成',

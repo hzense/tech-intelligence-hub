@@ -170,6 +170,10 @@ test('explicit full publication labels support exact local evidence, including C
     ['首次发布于2024-02-29', '2024-02-29'],
     ['First published on December 14, 2026 at 8:09 a.m. ET', '2026-12-14'],
     ['Published Dec. 14, 2026, 12:12 PM PST', '2026-12-14'],
+    ['First Published: Dec 20 2026 | 3:25 PM IST', '2026-12-20'],
+    ['Published 2026.12.20 00:01 (KST)', '2026-12-20'],
+    ['Published: 20 Dec 2026 · 00:15 UTC+05:30', '2026-12-20'],
+    ['发布时间：2026-12-20｜00:25:30 GMT+8', '2026-12-20'],
     ['发布时间：2026 年 12 月 14 日 18:25:30', '2026-12-14'],
     ['文章發布於 2026-12-14 08:15 +0800', '2026-12-14'],
   ]) {
@@ -337,6 +341,44 @@ test('publication metadata completes only claims inside the same semantic articl
     },
   ]);
   assert.equal(JSON.stringify({ source, result }), before);
+});
+
+test('a publisher byline and matching metadata bind claims from separate sections of the article', () => {
+  const first = 'Two institutions announced a research centre.';
+  const second = 'The centre will coordinate national research.';
+  const metadata = 'article:published_time: 2026-12-20T15:25:00+05:30';
+  const label = 'First Published: Dec 20, 2026 | 3:25 PM IST';
+  const source = articleSource(['Science news\n\n' + label, first, second], [metadata]);
+  const candidate = draft([ref('fragment-2', first), ref('fragment-3', second)]);
+  assert.deepEqual(sourcePublicationDateEvidence(candidate, source), {
+    date: '2026-12-20',
+    evidence: [ref('fragment-4', metadata)],
+  });
+  const matches = createClaimSourceMatcher(candidate, source);
+  assert.ok(matches(ref('fragment-4', metadata), 'date'));
+  assert.ok(matches(ref('fragment-1', label), 'date'));
+  assert.equal(matches(ref('fragment-4', metadata)), false);
+  assert.equal(matches(ref('fragment-1', label)), false);
+});
+
+test('a conflict, malformed timestamp or unrelated suffix still blocks metadata date evidence', () => {
+  const body = 'The team described its research centre.';
+  const candidate = draft([ref('fragment-2', body)]);
+  const metadata = 'datePublished: 2026-12-20';
+  for (const byline of [
+    'Dec 19, 2026 | 3:25 PM IST',
+    'Dec 20, 2026 | 0:25 PM IST',
+    'Dec 20, 2026 | 3:25 PM IST | Updated Dec 21, 2026',
+    'Dec 20, 2026 | 3:25 PM (ABC)',
+    'Dec 20, 2026 | 3:25 PM GMT+14:30',
+    'Dec 20, 2026 | 3:25 PM UTC+15',
+    'Dec 20, 2026 | 3:25 PM (KST',
+  ]) {
+    const source = articleSource(['First Published: ' + byline, body], [metadata]);
+    assert.equal(sourcePublicationDateEvidence(candidate, source), undefined, byline);
+    const matches = createClaimSourceMatcher(candidate, source);
+    assert.equal(matches(ref('fragment-3', metadata), 'date'), false, byline);
+  }
 });
 
 test('participant matching permits other sections of the same article without borrowing nearby content', () => {

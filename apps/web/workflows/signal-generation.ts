@@ -12,8 +12,23 @@ import {
 // are loaded inside the step and never returned into its persisted event log.
 export async function signalGenerationWorkflow(owner: string, id: string, queuedAt?: string) {
   'use workflow';
+  let setupRetries = 0;
   for (let attempt = 0; attempt < 60; attempt++) {
     const handle = await runGenerationStep(owner, id, queuedAt);
+    if (handle === 'setup_failed') {
+      if (setupRetries === 2 || attempt === 59) {
+        await failQueuedStep(owner, id, queuedAt);
+        return 'setup_failed';
+      }
+      await sleep(setupRetries++ === 0 ? '10s' : '30s');
+      continue;
+    }
+    if (handle === 'busy') {
+      // Same wait allowance as a busy worker (30 s polling + 30 s backoff),
+      // without provisioning another Sandbox just to discover contention.
+      if (attempt < 59) await sleep('60s');
+      continue;
+    }
     if (!handle) {
       await runAutomaticPublicationStep(owner, id);
       return 'already_started_or_finished';
@@ -46,7 +61,7 @@ export async function signalGenerationWorkflow(owner: string, id: string, queued
       await runAutomaticPublicationStep(owner, id);
       return status;
     }
-    await sleep('30s');
+    if (attempt < 59) await sleep('30s');
   }
   await failQueuedStep(owner, id, queuedAt);
   return 'queue_expired';

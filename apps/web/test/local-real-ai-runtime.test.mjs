@@ -565,3 +565,48 @@ test('local Workflow carries only identifiers and never retries a failed generat
     ['fail', 'local:developer', id, queuedAt],
   ]);
 });
+
+test('local generation waits only for a typed pre-claim refusal with the original queue ticket', async (t) => {
+  const original = process.env;
+  const calls = [];
+  globalThis.__localQueue = { calls, refusals: 2 };
+  t.after(() => {
+    process.env = original;
+    delete globalThis.__localQueue;
+  });
+  const api = await compile(
+    await readFile(new URL('../workflows/local-signal-generation.ts', import.meta.url), 'utf8'),
+    {
+      workflow: 'export async function sleep(t){globalThis.__localQueue.calls.push(t)}',
+      './automatic-publication':
+        'export async function runAutomaticPublicationStep(){globalThis.__localQueue.calls.push("published")}',
+      '../../../packages/database/src/signal-generation-store.mjs':
+        'export class SignalGenerationError extends Error{constructor(code){super(code);this.code=code}}',
+      '../lib/server/signal-generation': `
+        import {SignalGenerationError} from '../../../packages/database/src/signal-generation-store.mjs';
+        export async function executeGeneration(...args){
+          const q=globalThis.__localQueue;
+          q.calls.push(args);
+          if(q.refusals-->0)throw new SignalGenerationError(q.code??'worker_busy');
+          return {status:'completed'}
+        }
+        export async function failQueuedGeneration(...args){globalThis.__localQueue.calls.push(['fail',...args])}`,
+    },
+    fileURLToPath(new URL('../workflows', import.meta.url)),
+  );
+  process.env = environment('real');
+  const args = ['local:developer', id, queuedAt];
+  const run = () => api.localSignalGenerationWorkflow(...args);
+  const claim = [args[0], { action: 'run', id }, queuedAt];
+  assert.equal((await run()).status, 'completed');
+  assert.deepEqual(calls, [claim, '60s', claim, '60s', claim, 'published']);
+  calls.length = 0;
+  globalThis.__localQueue.refusals = 61;
+  await assert.rejects(run(), /local_generation_failed/);
+  assert.equal(calls.filter((v) => v === '60s').length, 59);
+  assert.deepEqual(calls.at(-1), ['fail', ...args]);
+  calls.length = 0;
+  globalThis.__localQueue.code = 'budget_exceeded';
+  await assert.rejects(run(), /local_generation_failed/);
+  assert.deepEqual(calls, [claim, ['fail', ...args, 'budget_exceeded']]);
+});

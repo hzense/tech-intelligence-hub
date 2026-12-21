@@ -31,6 +31,7 @@ export class AiProbeError extends Error {
   declare readonly rejectionConfirmed?: boolean;
   declare readonly inputTokens?: number | null;
   declare readonly outputTokens?: number | null;
+  declare readonly retryAfterMs?: number;
   constructor(code: AiProbeErrorCode, httpStatus?: number, details?: AiRejectionDetails) {
     super(code);
     this.name = 'AiProbeError';
@@ -62,6 +63,7 @@ export class AiProbeError extends Error {
     }
     if (typeof details?.rejectionConfirmed === 'boolean')
       this.rejectionConfirmed = details.rejectionConfirmed;
+    if (details?.retryAfterMs !== undefined) this.retryAfterMs = details.retryAfterMs;
   }
 }
 interface AiRejectionDetails {
@@ -70,6 +72,7 @@ interface AiRejectionDetails {
   rejectionConfirmed?: boolean;
   inputTokens?: number | null;
   outputTokens?: number | null;
+  retryAfterMs?: number;
 }
 const fail = (code: AiProbeErrorCode, httpStatus?: number): never => {
   throw new AiProbeError(code, httpStatus);
@@ -105,8 +108,22 @@ function rejectionReason(status: number, body?: Record<string, unknown>): AiProb
   return 'provider_rejected';
 }
 
-function unconfirmedRejection(status: number): AiProbeError {
+// Do not retain raw headers. Ambiguous values must not accidentally shorten
+// the provider's cooling-off period (Date.parse("-60") accepts a year).
+function retryHint(status: number, header?: string | null): AiRejectionDetails {
+  if (!header || (status !== 429 && status !== 503)) return {};
+  const time = Date.parse(header);
+  const delay = /^\d+$/.test(header)
+    ? Number(header) * 1000
+    : Number.isFinite(time) && new Date(time).toUTCString() === header
+      ? Math.max(0, time - Date.now())
+      : NaN;
+  return { retryAfterMs: Number.isSafeInteger(delay) ? delay : Number.MAX_SAFE_INTEGER };
+}
+
+function unconfirmedRejection(status: number, retryAfter?: string | null): AiProbeError {
   return new AiProbeError('provider_rejected', status, {
+    ...retryHint(status, retryAfter),
     reason: rejectionReason(status),
     rejectionConfirmed: false,
   });
@@ -138,8 +155,14 @@ function hasRecognizableError(body: Record<string, unknown>, status: number): bo
 function hasContradictoryResult(body: Record<string, unknown>): boolean {
   // A non-2xx envelope can still contain a generated answer or an ambiguous
   // upstream result. Its presence must never be treated as proof of no work.
-  return [
+  const keys = [
     'choices',
+    'cost',
+    'input_tokens',
+    'output_tokens',
+    'prompt_tokens',
+    'completion_tokens',
+    'total_tokens',
     'output',
     'outputs',
     'message',
@@ -153,22 +176,37 @@ function hasContradictoryResult(body: Record<string, unknown>): boolean {
     'results',
     'response',
     'data',
-  ].some((key) => Object.hasOwn(body, key));
+  ];
+  if (keys.some((key) => Object.hasOwn(body, key))) return true;
+  // Some gateways nest usage or a partial response inside error or metadata.
+  const nested = body.error;
+  if (!nested || typeof nested !== 'object') return false;
+  const { message, ...details } = nested as Record<string, unknown>;
+  if (message !== undefined && typeof message !== 'string') return true;
+  const pending: object[] = [details];
+  while (pending.length) {
+    for (const [key, value] of Object.entries(pending.pop()!)) {
+      if (key === 'usage' || keys.includes(key)) return true;
+      if (value && typeof value === 'object') pending.push(value);
+    }
+  }
+  return false;
 }
 
-/** Probe-only summary. The complete bounded JSON is discarded after extracting
+/** The complete bounded JSON is discarded after extracting
  * fixed categories and numeric usage; neither raw text nor provider metadata escapes.
  */
 async function summarizeRejection(
   bytes: Uint8Array,
   status: number,
   url: URL,
+  retryAfter?: string | null,
 ): Promise<AiProbeError> {
   try {
-    if (bytes.byteLength > aiRejectionMaximumBytes) return unconfirmedRejection(status);
+    if (bytes.byteLength > aiRejectionMaximumBytes) return unconfirmedRejection(status, retryAfter);
     const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-      return unconfirmedRejection(status);
+      return unconfirmedRejection(status, retryAfter);
     const body = parsed as Record<string, unknown>;
     const usage = body.usage;
     const validUsage =
@@ -186,6 +224,7 @@ async function summarizeRejection(
     const numberOrNull = (value: unknown) =>
       Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null;
     return new AiProbeError('provider_rejected', status, {
+      ...retryHint(status, retryAfter),
       reason: rejectionReason(status, body),
       providerCostMicrousd: cost,
       inputTokens: numberOrNull(row.prompt_tokens),
@@ -202,7 +241,7 @@ async function summarizeRejection(
         (cost === null || cost === 0),
     });
   } catch {
-    return unconfirmedRejection(status);
+    return unconfirmedRejection(status, retryAfter);
   }
 }
 
@@ -349,7 +388,7 @@ export interface PinnedAiRequest {
   body: string | undefined;
   apiKey: string;
   signal: AbortSignal;
-  /** Server-owned opt-in for capability probes, never supplied by the model or UI. */
+  /** Server-owned opt-in for bounded rejection receipts, never supplied by the model or UI. */
   captureRejectionDiagnostics?: boolean;
 }
 export type AiWireRequest = (request: PinnedAiRequest) => Promise<Response>;
@@ -415,7 +454,7 @@ export function createAiWireRequest(
         if (status < 200 || status >= 300) {
           if (!input.captureRejectionDiagnostics) return stop('provider_rejected');
           const uncertain = () => {
-            finish(unconfirmedRejection(status));
+            finish(unconfirmedRejection(status, response.headers['retry-after']));
             response.destroy();
             request.destroy();
           };
@@ -440,9 +479,12 @@ export function createAiWireRequest(
           response.on('end', () => {
             if (settled) return;
             if (length && bytes !== Number(length)) return uncertain();
-            void summarizeRejection(Buffer.concat(chunks), status, input.url).then((error) =>
-              finish(error),
-            );
+            void summarizeRejection(
+              Buffer.concat(chunks),
+              status,
+              input.url,
+              response.headers['retry-after'],
+            ).then((error) => finish(error));
           });
           return;
         }
@@ -631,7 +673,7 @@ export function createPinnedAiFetch(
         !response.body
       ) {
         void response.body?.cancel().catch(() => {});
-        throw unconfirmedRejection(response.status);
+        throw unconfirmedRejection(response.status, response.headers.get('retry-after'));
       }
       const reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
@@ -641,14 +683,21 @@ export function createPinnedAiFetch(
           const part = await withAbort(reader.read(), signal);
           if (part.done) break;
           bytes += part.value.byteLength;
-          if (bytes > aiRejectionMaximumBytes) throw unconfirmedRejection(response.status);
+          if (bytes > aiRejectionMaximumBytes)
+            throw unconfirmedRejection(response.status, response.headers.get('retry-after'));
           chunks.push(part.value);
         }
-        if (length && bytes !== Number(length)) throw unconfirmedRejection(response.status);
-        throw await summarizeRejection(Buffer.concat(chunks), response.status, url);
+        if (length && bytes !== Number(length))
+          throw unconfirmedRejection(response.status, response.headers.get('retry-after'));
+        throw await summarizeRejection(
+          Buffer.concat(chunks),
+          response.status,
+          url,
+          response.headers.get('retry-after'),
+        );
       } catch (error) {
         if (error instanceof AiProbeError) throw error;
-        throw unconfirmedRejection(response.status);
+        throw unconfirmedRejection(response.status, response.headers.get('retry-after'));
       } finally {
         void reader.cancel().catch(() => {});
       }

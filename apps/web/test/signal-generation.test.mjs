@@ -686,6 +686,49 @@ test('catalog malformed and transport failures are definite failures without a g
   }
 });
 
+test('only GET-only catalog failures settle as no-call, even when the POST error looks identical', async () => {
+  for (const [failure, diagnostic, expectedMethods] of [
+    ['catalog', 'generation_provider_rejected', ['GET', 'GET', 'GET']],
+    ['model', 'generation_invalid_model', ['GET']],
+    ['post', 'generation_provider_rejected', ['GET', 'POST']],
+  ]) {
+    const methods = [];
+    const provider = providerFixture(result, {
+      pause: async () => {},
+      request: async ({ method }) => {
+        methods.push(method);
+        if (failure === 'model') return Response.json({ data: [] });
+        if (method === 'POST' || failure === 'catalog')
+          return Response.json({ error: { code: 503 } }, { status: 503 });
+        return Response.json({
+          data: [
+            {
+              id: stage.model_id,
+              supported_parameters: ['max_tokens', 'structured_outputs', 'response_format'],
+            },
+          ],
+        });
+      },
+    });
+    const f = coreFixture({
+      invoke: () =>
+        provider.invoke({
+          connection: { ...connection, base_url: 'https://openrouter.ai/api/v1' },
+          allowedHosts: ['openrouter.ai'],
+        }),
+    });
+    await f.execute('admin', { action: 'run', id: f.run().id });
+    assert.deepEqual(methods, expectedMethods);
+    assert.equal(f.finishes.length, 1);
+    const [receipt] = f.finishes;
+    assert.equal(receipt.errorCode, diagnostic);
+    assert.equal(receipt.outcome, failure === 'post' ? 'unknown' : 'failed');
+    assert.equal(receipt.providerNotInvoked, failure === 'post' ? undefined : true);
+    assert.equal(receipt.providerRejected, undefined);
+    assert.equal(receipt.providerCostMicrousd, undefined);
+  }
+});
+
 test('token exhaustion has a distinct diagnostic, preserves billed usage and never retries', async () => {
   for (const content of ['', JSON.stringify(result)]) {
     const f = providerFixture(result, {
@@ -854,6 +897,62 @@ test('capability probes retain their separate connection-specific deadline', asy
   assert.equal(calls, 1);
 });
 
+test('one generation POST can recover from a confirmed 429 with the identical payload', async () => {
+  const calls = [],
+    delays = [];
+  const f = providerFixture(result, {
+    pause: async (ms) => {
+      delays.push(ms);
+    },
+    request: async ({ body }) => {
+      calls.push(body);
+      if (calls.length === 1) return Response.json({ error: { code: 429 } }, { status: 429 });
+      return Response.json({
+        id: 'fixture',
+        model: stage.model_id,
+        choices: [
+          {
+            message: { role: 'assistant', content: JSON.stringify(result) },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 200, completion_tokens: 100, total_tokens: 300 },
+      });
+    },
+  });
+  const reply = await f.invoke();
+  assert.equal(reply.success, true);
+  assert.equal(reply.input_tokens, 200);
+  assert.equal(reply.rejection_confirmed, undefined);
+  assert.deepEqual(delays, [2000]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0], calls[1]);
+});
+
+test('generation replays only uncharged 429 and never turns uncertain outcomes into refusals', async () => {
+  for (const [status, extra, attempts, confirmed] of [
+    [402, {}, 1, true],
+    [429, {}, 3, true],
+    [429, { usage: { prompt_tokens: 3 } }, 1, false],
+    [429, { choices: [] }, 1, false],
+    [503, {}, 1, false],
+  ]) {
+    let count = 0;
+    const f = providerFixture(result, {
+      pause: async () => {},
+      request: async () => {
+        count++;
+        return Response.json({ error: { code: status }, ...extra }, { status });
+      },
+    });
+    const reply = await f.invoke();
+    assert.equal(count, attempts);
+    assert.equal(reply.error_code, confirmed ? 'generation_failed' : 'generation_unknown');
+    assert.equal(reply.diagnostic.code, 'generation_provider_rejected');
+    assert.equal(reply.rejection_confirmed, confirmed ? true : undefined);
+  }
+});
+
 test('transport and SDK failures keep bounded classifications without raw messages or retries', async () => {
   for (const code of [
     'provider_rejected',
@@ -891,12 +990,87 @@ test('transport and SDK failures keep bounded classifications without raw messag
   assert.equal((await f.invoke()).diagnostic.code, 'generation_sdk_error');
 });
 
+test('excess provider drafts retain the first five valid distinct titles without a second call', async () => {
+  const draft = (number) => ({
+    ...candidate,
+    title: `示例处理器发布第${number}项研究成果`,
+    summary: '研究人员介绍了新处理器。',
+    date_basis: 'source_published',
+    signal_type: 'research',
+    topic_ids: [],
+    resources: [],
+    persons: [],
+  });
+  const provider = providerFixture({
+    candidates: [
+      {
+        ...draft(1),
+        claims: [{ text: '虚构', evidence: [{ fragment_id: 'fragment-1', quote: 'fabricated' }] }],
+      },
+      draft(1),
+      { ...draft(1), title: '  示例处理器发布第１项研究成果 ' },
+      { ...draft(2), title: 'Unsupported English-only headline' },
+      { ...draft(2), topic_ids: ['unknown-topic'] },
+      ...[2, 3, 4, 5, 6].map(draft),
+    ],
+    reason: 'private analysis',
+  });
+  const value = await provider.invoke({ topics: [], outputContract: GENERATION_CHINESE_CONTRACT });
+  assert.equal(value.success, true);
+  assert.equal(provider.calls.length, 1);
+  assert.equal(value.input_tokens, 200);
+  assert.equal(value.output_tokens, 100);
+  assert.deepEqual(
+    value.output.candidates.map((row) => row.title),
+    [1, 2, 3, 4, 5].map((n) => draft(n).title),
+  );
+  assert.deepEqual(
+    value.output.candidates.map((row) => row.index),
+    [0, 1, 2, 3, 4],
+  );
+  assert.deepEqual(value.output.rejected, []);
+  assert.doesNotMatch(JSON.stringify(value), /private analysis|fabricated|unknown-topic/);
+});
+
+test('oversupply preserves bounded rejection diagnostics and still fails when all candidates are invalid', async () => {
+  for (const valid of [false, true]) {
+    const candidates = Array(20).fill({ ...candidate, claims: [] });
+    if (valid) candidates.splice(18, 2, candidate, candidate);
+    const f = providerFixture({ ...result, candidates });
+    const value = await f.invoke();
+    assert.equal(value.success, valid);
+    assert.equal(f.calls.length, 1);
+    assert.equal(value.diagnostic.code, valid ? null : 'generation_invalid_output');
+    assert.deepEqual(
+      value.output.candidates.map((row) => row.index),
+      valid ? [0] : [],
+    );
+    assert.deepEqual(
+      value.output.rejected.map((row) => row.index),
+      valid ? [1, 2, 3, 4] : [0, 1, 2, 3, 4],
+    );
+    assert.ok(value.output.rejected.every(({ errors }) => errors[0].field === 'claims'));
+  }
+});
+
+test('guard the full provider response before selecting the first five drafts', async () => {
+  const f = providerFixture({
+    ...result,
+    candidates: [...Array(5).fill(candidate), { ...candidate, summary: apiKey }],
+  });
+  const value = await f.invoke();
+  assert.equal(value.success, false);
+  assert.equal(f.calls.length, 1);
+  assert.equal(value.diagnostic.code, 'generation_output_rejected');
+  assert.equal(value.output, undefined);
+  assert.equal(JSON.stringify(value).includes(apiKey), false);
+});
+
 test('invalid candidate structure and evidence have a separate output classification', async () => {
   for (const bad of [
     { not_candidates: apiKey },
     { ...result, candidates: [{ ...candidate, title: '中'.repeat(81) }] },
     { ...result, candidates: [{ ...candidate, summary: '中'.repeat(501) }] },
-    { ...result, candidates: Array.from({ length: 6 }, () => ({ ...candidate })) },
     {
       ...result,
       candidates: [
@@ -913,13 +1087,9 @@ test('invalid candidate structure and evidence have a separate output classifica
     assert.equal(value.success, false);
     assert.equal(
       value.diagnostic.code,
-      !Array.isArray(bad.candidates)
-        ? 'generation_invalid_envelope'
-        : bad.candidates.length > 5
-          ? 'generation_too_many_candidates'
-          : 'generation_invalid_output',
+      !Array.isArray(bad.candidates) ? 'generation_invalid_envelope' : 'generation_invalid_output',
     );
-    if (Array.isArray(bad.candidates) && bad.candidates.length <= 5) {
+    if (Array.isArray(bad.candidates)) {
       assert.equal(value.output.candidates.length, 0);
       assert.equal(value.output.rejected.length, 1);
     } else assert.equal(value.output, undefined);
@@ -935,7 +1105,7 @@ test('envelope failures keep bounded actionable codes without raw output, automa
     [null, 'generation_invalid_envelope'],
     [{ ...result, candidates: apiKey }, 'generation_invalid_candidates'],
     [
-      { ...result, candidates: Array.from({ length: 6 }, () => candidate) },
+      { ...result, candidates: Array.from({ length: 21 }, () => candidate) },
       'generation_too_many_candidates',
     ],
     [{ ...result, reason: null }, 'generation_invalid_reason'],
@@ -1574,6 +1744,82 @@ test('preflight source or progress failures settle as no-call without pretending
     assert.equal(f.finishes[0].providerCostMicrousd, undefined);
   }
 });
+test('only an explicit non-billable rejection without usage or output can free the reservation', async () => {
+  const refusal = {
+    success: false,
+    error_code: 'generation_failed',
+    diagnostic: { code: 'generation_provider_rejected' },
+    rejection_confirmed: true,
+    input_tokens: null,
+    output_tokens: null,
+    provider_cost_microusd: null,
+  };
+  let sourceReads = 0;
+  const rejected = coreFixture({
+    source: async () => {
+      if (++sourceReads > 1) throw new Error('source_unavailable');
+      return { fence: 1, output };
+    },
+    invoke: async () => refusal,
+  });
+  await rejected.execute('admin', { action: 'run', id: rejected.run().id });
+  assert.equal(sourceReads, 1);
+  assert.equal(rejected.finishes[0].providerRejected, true);
+  for (const change of [
+    {},
+    { rejection_confirmed: undefined },
+    { rejection_confirmed: 'true' },
+    { success: true },
+    { error_code: 'generation_unknown' },
+    { diagnostic: { code: 'generation_timeout' } },
+    { output: { candidates: [] } },
+    { input_tokens: 1 },
+    { output_tokens: 1 },
+    { input_tokens: 0, output_tokens: 0 },
+    { provider_cost_microusd: -1 },
+    { provider_cost_microusd: 0 },
+    { provider_cost_microusd: 123 },
+  ]) {
+    const f = coreFixture({ invoke: async () => ({ ...refusal, ...change }) });
+    await f.execute('admin', { action: 'run', id: f.run().id });
+    assert.equal(f.finishes.length, 1);
+    const [receipt] = f.finishes;
+    assert.equal(receipt.providerRejected, Object.keys(change).length ? undefined : true);
+    assert.equal(receipt.providerNotInvoked, undefined);
+    const cost = change.provider_cost_microusd;
+    assert.equal(receipt.providerCostMicrousd, cost >= 0 ? cost : undefined);
+    if (cost >= 0) assert.equal(receipt.chargedMicrousd, cost);
+  }
+});
+test('missing or contradictory catalog failure evidence cannot waive model charges', async () => {
+  for (const change of [
+    { catalog_failed: undefined },
+    { catalog_failed: 'true' },
+    { rejection_confirmed: true },
+    { diagnostic: { code: 'generation_invalid_output' } },
+    { error_code: 'generation_unknown' },
+    { output: { candidates: [] } },
+    { input_tokens: 1 },
+    { output_tokens: 1 },
+    { provider_cost_microusd: 123 },
+  ]) {
+    const f = coreFixture({
+      invoke: async () => ({
+        success: false,
+        error_code: 'generation_failed',
+        diagnostic: { code: 'generation_provider_rejected' },
+        catalog_failed: true,
+        input_tokens: null,
+        output_tokens: null,
+        ...change,
+      }),
+    });
+    await f.execute('admin', { action: 'run', id: f.run().id });
+    assert.equal(f.finishes[0].providerNotInvoked, undefined);
+    assert.equal(f.finishes[0].providerRejected, undefined);
+    assert.equal(f.finishes[0].providerCostMicrousd, change.provider_cost_microusd);
+  }
+});
 test('an uncertain provider invocation never carries no-call settlement evidence', async () => {
   let calls = 0;
   const f = coreFixture({
@@ -1587,6 +1833,7 @@ test('an uncertain provider invocation never carries no-call settlement evidence
   assert.equal(calls, 1);
   assert.equal(f.finishes[0].outcome, 'unknown');
   assert.equal(f.finishes[0].providerNotInvoked, undefined);
+  assert.equal(f.finishes[0].providerRejected, undefined);
 });
 test('duplicate eligibility only controls creation and cannot discard an in-flight result', async () => {
   let duplicate = false;

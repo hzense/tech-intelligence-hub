@@ -346,6 +346,10 @@ export async function deleteGeneration(owner: string, id: string) {
   return store.deleteSignalGeneration({ pool: generationPool, owner, id });
 }
 
+export async function generationQueueState(owner: string, id: string, queuedAt: string) {
+  return store.readSignalGenerationQueueState({ pool: generationPool, owner, id, queuedAt });
+}
+
 export async function queueGeneration(owner: string, id: string) {
   if (!generationConfigured() || process.env.HZENSE_GENERATION_WORKFLOW_ENABLED !== '1')
     throw new GenerationError('not_configured');
@@ -354,12 +358,18 @@ export async function queueGeneration(owner: string, id: string) {
   return generationDto(await store.queueSignalGeneration({ pool: generationPool, owner, id }));
 }
 
-export async function failQueuedGeneration(owner: string, id: string, queuedAt?: string) {
+export async function failQueuedGeneration(
+  owner: string,
+  id: string,
+  queuedAt?: string,
+  errorCode?: 'budget_exceeded',
+) {
   await store.failQueuedSignalGeneration({
     pool: generationPool,
     owner,
     id,
     ...(queuedAt === undefined ? {} : { queuedAt }),
+    ...(errorCode === undefined ? {} : { errorCode }),
   });
 }
 

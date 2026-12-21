@@ -9,6 +9,8 @@ import {
   claimSignalGeneration,
   finishSignalGeneration,
   getSignalGenerationDailyUsage,
+  queueSignalGeneration,
+  readSignalGenerationQueueState,
 } from '../src/signal-generation-store.mjs';
 import {
   claimCandidateEnrichment,
@@ -151,6 +153,37 @@ suite('generation and enrichment share settled budgets with existing column perm
       charged_microusd: '64',
       budget_used_microusd: '395',
     });
+  });
+
+  it('preflights the shared generation and enrichment slot using only the existing grants', async () => {
+    const queued = await queueSignalGeneration(args(await generation('pending', 0, 0)));
+    const request = { ...args(queued.id), queuedAt: queued.progress_at.toISOString() };
+    expect(await readSignalGenerationQueueState(request)).toBe('ready');
+
+    const task = await generation('pending', 0, 0);
+    const claim = await claimSignalGeneration(args(task));
+    expect(await readSignalGenerationQueueState(request)).toBe('busy');
+    await finishSignalGeneration({
+      ...args(task),
+      token: claim.run.lease_token,
+      outcome: 'failed',
+      errorCode: 'provider_failed',
+    });
+
+    const parent = await generation('completed', 0, 0);
+    const enrichmentId = await enrichment(parent, 'pending', 0, 0);
+    await claimCandidateEnrichment(args(enrichmentId));
+    expect(await readSignalGenerationQueueState(request)).toBe('busy');
+    await expect(claimSignalGeneration(request)).rejects.toMatchObject({ code: 'worker_busy' });
+    await pool.query(
+      "UPDATE public.candidate_enrichment_runs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [enrichmentId],
+    );
+    expect(await readSignalGenerationQueueState(request)).toBe('ready');
+    await pool.query('UPDATE public.signal_generation_runs SET deleted_at=now() WHERE id=$1', [
+      queued.id,
+    ]);
+    expect(await readSignalGenerationQueueState(request)).toBe('stale');
   });
 
   it('generation and enrichment admit against the same settled balance and protect unknown costs', async () => {

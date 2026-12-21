@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { resolveQueuedSignalGeneration } from '../src/signal-generation-store.mjs';
+import {
+  failQueuedSignalGeneration,
+  readSignalGenerationQueueState,
+  resolveQueuedSignalGeneration,
+} from '../src/signal-generation-store.mjs';
 
 const queuedAt = '2026-10-03T09:49:31.947Z';
 function fixture(overrides = {}) {
@@ -27,12 +31,15 @@ function fixture(overrides = {}) {
   const client = {
     query: vi.fn(async (sql, params) => {
       queries.push({ sql, params });
+      if (sql.startsWith('SELECT 1 FROM public.signal_generation_runs'))
+        return { rows: [{ current: 1 }] };
+      if (sql.startsWith('SELECT count(*)::integer AS n')) return { rows: [{ n: 0 }] };
       if (sql.includes('FOR UPDATE'))
         return { rows: [{ ...row, queued_matches: params[2] === row.progress_at?.toISOString() }] };
       if (sql.startsWith('UPDATE public.signal_generation_runs')) {
         Object.assign(row, {
           status: 'failed',
-          error_code: 'generation_dispatch_failed',
+          error_code: sql.includes('error_code=$3') ? params[2] : 'generation_dispatch_failed',
           finished_at: new Date('2026-10-03T12:00:00.000Z'),
         });
         return { rows: [{ ...row }] };
@@ -51,7 +58,51 @@ function fixture(overrides = {}) {
   };
 }
 
+it('preflights one queue fence without locking, expiring leases or loading private content', async () => {
+  const { args, queries } = fixture();
+  expect(await readSignalGenerationQueueState(args)).toBe('ready');
+  expect(queries[0].sql).toContain('READ ONLY');
+  expect(queries.find(({ sql }) => sql.includes('progress_at')).params).toEqual([
+    args.id,
+    args.owner,
+    queuedAt,
+  ]);
+  expect(queries.map(({ sql }) => sql).join('\n')).not.toMatch(
+    /snapshot|configuration|result|lease_token|FOR UPDATE|SELECT \*|pg_advisory|UPDATE |INSERT |DELETE /,
+  );
+  expect(queries.at(-1).sql).toBe('COMMIT');
+});
+
 describe('explicit resolution of a never-claimed generation dispatch', () => {
+  it.each([
+    [undefined, 'generation_dispatch_failed'],
+    ['budget_exceeded', 'budget_exceeded'],
+  ])('preserves the fenced worker receipt %s on manual resolution', async (errorCode, expected) => {
+    const { args, row, queries } = fixture();
+    await failQueuedSignalGeneration({ ...args, errorCode });
+    const update = queries.find(({ sql }) => sql.startsWith('UPDATE '));
+    expect(update.params).toEqual([row.id, queuedAt, expected]);
+    expect(update.sql).toContain("status='pending' AND deleted_at IS NULL");
+    expect(update.sql).toContain("progress_phase='queued' AND progress_at=$2::timestamptz");
+    expect(update.sql).toContain('reserved_microusd=0 AND charged_microusd=0');
+    expect(await resolveQueuedSignalGeneration(args)).toMatchObject({
+      status: 'failed',
+      error_code: expected,
+    });
+    expect(queries.filter(({ sql }) => sql.startsWith('UPDATE '))).toHaveLength(1);
+  });
+
+  it.each([null, 'provider_rejected', 'worker_busy', 'budget_exceeded\n', {}])(
+    'rejects arbitrary queue failure details %j before writing',
+    async (errorCode) => {
+      const { args, pool } = fixture();
+      await expect(failQueuedSignalGeneration({ ...args, errorCode })).rejects.toMatchObject({
+        code: 'invalid_request',
+      });
+      expect(pool.connect).not.toHaveBeenCalled();
+    },
+  );
+
   it('locks the owner task and preserves every field except the failure receipt', async () => {
     const { row, queries, client, args } = fixture();
     const before = { ...row };
@@ -95,6 +146,9 @@ describe('explicit resolution of a never-claimed generation dispatch', () => {
     'rejects a non-canonical queuedAt %s before acquiring a database connection',
     async (value) => {
       const { args, pool } = fixture();
+      await expect(
+        readSignalGenerationQueueState({ ...args, queuedAt: value }),
+      ).rejects.toMatchObject({ code: 'invalid_request' });
       await expect(
         resolveQueuedSignalGeneration({ ...args, queuedAt: value }),
       ).rejects.toMatchObject({

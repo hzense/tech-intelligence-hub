@@ -52,7 +52,7 @@ test('short steps poll detached work and never replay an uncertain invocation', 
                   ? 'export async function sleep(value){globalThis.__workflowTest.waits.push(value);}'
                   : args.path.endsWith('/signal-generation')
                     ? "export async function failQueuedGeneration(owner,id,queuedAt){const f=globalThis.__workflowTest;f.failed.push([owner,id,queuedAt]);if(f.row?.status==='pending'&&f.row.queuedAt===queuedAt)f.row.status='failed';}"
-                    : "export async function startGenerationSandbox(owner,id,queuedAt){const f=globalThis.__workflowTest;f.calls.push([owner,id,queuedAt]);if(f.startError)throw new Error('secret');return f.noStart?null:{sandboxName:'sandbox',commandId:'command'};} export async function pollGenerationSandbox(handle){const f=globalThis.__workflowTest;f.polls.push(handle);const n=f.next.shift();if(n instanceof Error)throw n;if(f.pollError)throw new Error('query unavailable');return n??f.fallback??'finished';} export async function stopGenerationSandbox(handle){globalThis.__workflowTest.stops.push(handle);}",
+                    : "export async function startGenerationSandbox(owner,id,queuedAt){const f=globalThis.__workflowTest;f.calls.push([owner,id,queuedAt]);if(f.startError)throw new Error('secret');if(f.launches?.length)return f.launches.shift();return f.noStart?null:{sandboxName:'sandbox',commandId:'command'};} export async function pollGenerationSandbox(handle){const f=globalThis.__workflowTest;f.polls.push(handle);const n=f.next.shift();if(n instanceof Error)throw n;if(f.pollError)throw new Error('query unavailable');return n??f.fallback??'finished';} export async function stopGenerationSandbox(handle){globalThis.__workflowTest.stops.push(handle);}",
           }));
         },
       },
@@ -96,6 +96,30 @@ test('short steps poll detached work and never replay an uncertain invocation', 
     assert.deepEqual(f.failed, [['owner', 'task', 'dispatch']]);
     assert.equal(f.row.status, 'failed');
     assert.deepEqual(f.calls, [['owner', 'task', 'dispatch']]);
+    f = setup({ launches: ['busy', 'setup_failed', 'setup_failed'] });
+    assert.equal(await signalGenerationWorkflow('owner', 'task', 'dispatch'), 'finished');
+    assert.deepEqual(f.waits, ['60s', '10s', '30s', '30s']);
+    assert.deepEqual(f.calls, Array(4).fill(['owner', 'task', 'dispatch']));
+    assert.equal(f.polls.length, 1);
+    assert.equal(f.publications.length, 1);
+    f = setup({ launches: ['setup_failed', 'setup_failed', 'setup_failed'] });
+    assert.equal(await signalGenerationWorkflow('owner', 'task', 'dispatch'), 'setup_failed');
+    assert.deepEqual(f.waits, ['10s', '30s']);
+    assert.equal(f.calls.length, 3);
+    assert.deepEqual(f.failed, [['owner', 'task', 'dispatch']]);
+    assert.deepEqual(f.publications, []);
+    f = setup({ launches: Array(60).fill('busy') });
+    assert.equal(await signalGenerationWorkflow('owner', 'task', 'dispatch'), 'queue_expired');
+    assert.equal(f.waits.length, 59);
+    assert.equal(f.polls.length, 0);
+    assert.equal(f.failed.length, 1);
+    f = setup({ launches: ['setup_failed'], noStart: true });
+    assert.equal(
+      await signalGenerationWorkflow('owner', 'task', 'dispatch'),
+      'already_started_or_finished',
+    );
+    assert.equal(f.failed.length, 0);
+    assert.equal(f.calls.length, 2);
     f = setup({ startError: true });
     await assert.rejects(signalGenerationWorkflow('owner', 'task'), /generation_dispatch_failed/);
     assert.equal(f.failed.length, 1);

@@ -141,6 +141,9 @@ export interface SignalGenerationSummary {
 export function readSignalGenerationSummaries(
   args: Owned & { ids: string[]; legacyReadOnly?: boolean },
 ): Promise<SignalGenerationSummary[]>;
+export function readSignalGenerationQueueState(
+  args: RunArgs & { queuedAt: string },
+): Promise<'ready' | 'stale' | 'busy'>;
 export function claimSignalGeneration(
   args: RunArgs & {
     queuedAt?: string;
@@ -148,6 +151,7 @@ export function claimSignalGeneration(
     currentLimits: { batchLimitMicrousd: number; dailyLimitMicrousd: number };
   },
 ): Promise<{ claimed: boolean; run: SignalGenerationRun }>;
+export function isGenerationCatalogFailureCode(code: unknown): boolean;
 export function finishSignalGeneration(
   args: RunArgs & {
     token: string;
@@ -156,6 +160,7 @@ export function finishSignalGeneration(
     chargedMicrousd?: number;
     providerCostMicrousd?: number;
     providerNotInvoked?: true;
+    providerRejected?: true;
     errorCode?: string | null;
   },
 ): Promise<SignalGenerationRun>;
@@ -169,7 +174,9 @@ export function updateSignalGenerationProgress(
     phase: 'generating' | 'validating' | 'saving';
   },
 ): Promise<void>;
-export function failQueuedSignalGeneration(args: RunArgs & { queuedAt?: string }): Promise<void>;
+export function failQueuedSignalGeneration(
+  args: RunArgs & { queuedAt?: string; errorCode?: 'budget_exceeded' },
+): Promise<void>;
 export function resolveQueuedSignalGeneration(
   args: RunArgs & { queuedAt: string },
 ): Promise<SignalGenerationRun>;
