@@ -1,5 +1,9 @@
 import { Buffer } from 'node:buffer';
-import { reviewedOrganizationNames, reviewedOrganizationType } from './organization-aliases.mjs';
+import {
+  organizationNameKey,
+  reviewedOrganizationNames,
+  reviewedOrganizationType,
+} from './organization-aliases.mjs';
 import { isExcludedPublicPerson } from './person-resource-policy.mjs';
 import { resourceNameMention } from './resource-name-evidence.mjs';
 import { createClaimSourceMatcher } from './source-publication-date.mjs';
@@ -67,15 +71,22 @@ const action =
 // Only recognize these additional actions for a whole, reviewed subject.
 // "Cisco ASA" is a product and must never establish Cisco as the actor.
 const organizationAction =
-  /\s+(?:(?:has|have|today)\s+)?(?:add(?:ed|s)|disclose[ds]|warn(?:ed|s)|confirm(?:ed|s)|patch(?:ed|es)|fix(?:ed|es)|update[ds]|accelerate[ds]|extend(?:ed|s)|move[ds]|issued)\b(?!\s+(?:are|were|have|will)\b)|\s*(?:已|正式|今日)?(?:修复|披露|通报|确认|警告|更新|调整|提前|延长|推迟|新增|纳入|(?:将|把)(?=[^，。！？\r\n]{1,70}(?:提前|推迟|延长|列入|加入|纳入|调整)))(?!者|团队|人员|公告|通知|中心|工具|方案|程序)/iu;
+  /\s+(?:(?:(?:has|have|today)\s+)?(?:add(?:ed|s)|disclose[ds]|warn(?:ed|s)|confirm(?:ed|s)|patch(?:ed|es)|fix(?:ed|es)|update[ds]|accelerate[ds]|extend(?:ed|s)|move[ds]|revise[ds]|fast-track(?:ed|s)|issued|brought forward|pushed back|urged|acknowledged)|is (?:warning|urging|moving|accelerating|bringing forward|pushing back))\b(?!\s+(?:are|were|have|will)\b)|\s*(?:已|正式|今日)?(?:修复|披露|通报|确认|警告|更新|调整|提前|延长|推迟|新增|纳入|(?:将|把)(?=[^，。！？\r\n]{1,70}(?:提前|推迟|延长|列入|加入|纳入|调整)))(?!者|团队|人员|公告|通知|中心|工具|方案|程序)/iu;
 
-function reviewedSubject(actor) {
-  const label = actor.trim().replace(/^the\s+/iu, '');
+function reviewedSubject(actor, declared) {
+  const label = actor
+    .trim()
+    .replace(
+      /^(?:(?:on )?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)|today|yesterday|本周[一二三四五六日]|今日|昨日|近日)[,，]\s*/iu,
+      '',
+    )
+    .replace(/^the\s+/iu, '');
+  if (!reviewedOrganizationType(label)) return;
   const pair = /^(.+?)\s*[(（]([^()（）]+)[)）]$/u.exec(label);
-  const name = pair?.[1] ?? label;
-  const aliases = reviewedOrganizationNames(name);
-  // Both parts of a parenthetical acronym must already identify the same entity.
-  return aliases && (!pair || aliases.includes(pair[2])) ? name : undefined;
+  if (!pair || declared?.has(key(label))) return label;
+  // Use only a spelling actually present in this evidence. A declared
+  // acronym may appear second in the original's full subject.
+  return declared?.has(key(pair[2])) ? pair[2].trim() : pair[1];
 }
 
 function participantAction(quote) {
@@ -85,6 +96,32 @@ function participantAction(quote) {
 
 function subject(quote, match = action.exec(quote)) {
   return match ? quote.slice(0, match.index).trim() : null;
+}
+
+// A model may quote only the action ("has moved its ..."). Restore just its
+// immediately preceding reviewed subject within the same sentence. Never
+// replace a quote with an unrelated reference or borrow a name from the title.
+function organizationReference(ref, fragments, supports) {
+  if (supports(ref)) return ref;
+  const text = fragments.get(ref.fragment_id);
+  if (!text || ref.quote.trim().length < 8) return;
+  const start = text.indexOf(ref.quote);
+  if (start <= 0 || text.indexOf(ref.quote, start + 1) !== -1) return;
+  // Only inspect a short prefix. supportedReference revalidates the true
+  // sentence boundary in the original fragment, including any earlier text.
+  const offset = Math.max(0, start - 240);
+  const prefix = text.slice(offset, start).trimEnd();
+  const actor = prefix
+    .split(/(?:\.\s+|[。！？!?\r\n])/u)
+    .at(-1)
+    .trim();
+  if (!reviewedSubject(actor)) return;
+  const quote = text
+    .slice(offset + prefix.length - actor.length, start + ref.quote.length)
+    .trimEnd();
+  if (participantAction(quote)?.index !== actor.length) return;
+  const expanded = { fragment_id: ref.fragment_id, quote };
+  if (supports(expanded)) return expanded;
 }
 
 function personBinding(person, reference) {
@@ -136,9 +173,9 @@ function namedOrganizationType(name) {
   return undefined;
 }
 
-function organizationActor(actor) {
+function organizationActor(actor, declared) {
   const name =
-    reviewedSubject(actor) ??
+    reviewedSubject(actor, declared) ??
     actor
       .replace(/^(?:[Rr]esearchers|[Ss]cientists|[Aa] team) (?:from|at) /u, '')
       .replace(/(?:的)?(?:研究人员|研究团队|团队)$/u, '');
@@ -196,6 +233,7 @@ export function completeGenerationResources(
   candidate,
   source,
   resolveOrganizationType = reviewedOrganizationType,
+  { publication = false } = {},
 ) {
   if (
     candidate.resources === undefined ||
@@ -208,6 +246,9 @@ export function completeGenerationResources(
   const resources = [...candidate.resources];
   const organizations = [...candidate.organizations];
   const used = new Set(resources.map(({ name }) => key(name)));
+  const represented = new Set(
+    resources.filter(({ type }) => type !== 'person').map(({ name }) => organizationNameKey(name)),
+  );
   const people = new Set(candidate.persons.map(({ name }) => key(name)));
   const declared = new Set(
     [
@@ -215,15 +256,23 @@ export function completeGenerationResources(
       ...candidate.persons.flatMap(({ organization }) => (organization ? [organization] : [])),
     ].map(key),
   );
-  const claims = candidate.claims
-    .flatMap((claim) =>
-      claim.evidence.filter(supports).map((evidence) => ({
-        claim,
-        evidence,
-        actor: subject(evidence.quote, participantAction(evidence.quote)),
-      })),
-    )
-    .filter(({ actor }) => actor);
+  // Generated payloads require literal spellings. Only a separate publication
+  // proposal may reconcile the pinned declarations with a reviewed alternate
+  // spelling quoted verbatim from the source.
+  const declaredOrganizations = new Set([...declared].map(organizationNameKey));
+  const isDeclared = (name) =>
+    declared.has(key(name)) ||
+    (publication &&
+      reviewedOrganizationType(name) &&
+      declaredOrganizations.has(organizationNameKey(name)));
+  const claims = candidate.claims.flatMap((claim) =>
+    claim.evidence.flatMap((ref) => {
+      const evidence = organizationReference(ref, fragments, supports);
+      if (!evidence) return [];
+      const actor = subject(evidence.quote, participantAction(evidence.quote));
+      return actor ? [{ claim, evidence, actor }] : [];
+    }),
+  );
   const proposals = new Map();
   function add(name, type, evidence, event_role = null) {
     if (
@@ -244,19 +293,21 @@ export function completeGenerationResources(
   function propose(name, type, evidence) {
     if (!name || [...name].length > 200 || people.has(key(name)) || used.has(key(name))) return;
     if (genericOrganization(name)) return;
+    const identity = organizationNameKey(name);
+    if (represented.has(identity)) return;
     const known = resolveOrganizationType(name);
     if (known === null || (known && type && known !== type)) {
-      proposals.set(key(name), { type: 'ambiguous' });
+      proposals.set(identity, { type: 'ambiguous' });
       return;
     }
     const resolved = type ?? known;
     if (resolved !== 'company' && resolved !== 'institution') return;
-    const previous = proposals.get(key(name));
+    const previous = proposals.get(identity);
     proposals.set(
-      key(name),
+      identity,
       previous && previous.type !== resolved
         ? { type: 'ambiguous' }
-        : { name, type: resolved, evidence },
+        : (previous ?? { name, type: resolved, evidence }),
     );
   }
   for (const person of candidate.persons) {
@@ -288,13 +339,13 @@ export function completeGenerationResources(
     }
   }
   for (const { claim, evidence, actor } of claims) {
-    const { name, type } = organizationActor(actor);
-    if (declared.size && !declared.has(key(name))) {
+    const { name, type } = organizationActor(actor, declared);
+    if (declared.size && !isDeclared(name)) {
       // Only a unique split into two pre-declared names is safe. "and" can be
       // part of a name such as "University of Science and Technology".
       const pairs = [...name.matchAll(/ and | 与 |[与和]/gu)]
         .map((match) => [name.slice(0, match.index), name.slice(match.index + match[0].length)])
-        .filter((pair) => pair.every((part) => declared.has(key(part))));
+        .filter((pair) => pair.every(isDeclared));
       if (pairs.length === 1)
         for (const part of pairs[0]) propose(part, namedOrganizationType(part), evidence);
       continue;

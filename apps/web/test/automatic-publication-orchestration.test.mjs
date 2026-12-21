@@ -138,7 +138,7 @@ async function workflowHarness(state) {
       contents: `
         export { signalGenerationWorkflow } from './workflows/signal-generation';
         export { localSignalGenerationWorkflow } from './workflows/local-signal-generation';
-        export { runAutomaticPublicationStep } from './workflows/automatic-publication';
+        export { runAutomaticPublicationStep, publicationRecheckWorkflow } from './workflows/automatic-publication';
       `,
       loader: 'ts',
       resolveDir: new URL('..', import.meta.url).pathname,
@@ -175,6 +175,45 @@ async function workflowHarness(state) {
     `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
   );
 }
+
+test('operator recheck validates the full selection, scopes each write and only returns status', async () => {
+  const state = scenario();
+  state.run.status = 'completed';
+  state.run.result.candidates.push({ ...state.run.result.candidates[0], index: 1 });
+  state.errorsRemaining = 0;
+  try {
+    const api = await workflowHarness(state);
+    const target = { runId, indexes: [1] };
+    const other = runId.replace(/^1/, '2');
+    for (const bad of [
+      target,
+      { runId: other },
+      { runId: other, indexes: [] },
+      { runId: other, indexes: [1, 1] },
+      { runId: other, indexes: [5] },
+    ])
+      await assert.rejects(
+        api.publicationRecheckWorkflow('PRIVATE_OWNER', [target, bad]),
+        /invalid_selection/,
+      );
+    assert.equal(state.publicationCalls.length, 0);
+    const confirmed = [{ state: 'processed', candidates: [{ index: 1, status: 'published' }] }];
+    for (let i = 0; i < 2; i++)
+      assert.deepEqual(await api.publicationRecheckWorkflow('PRIVATE_OWNER', [target]), confirmed);
+    assert.deepEqual(
+      state.publicationCalls.map((r) => r.candidateIndex),
+      [1],
+    );
+    state.run.snapshot.publication = undefined;
+    assert.deepEqual(await api.publicationRecheckWorkflow('PRIVATE_OWNER', [target]), [
+      { state: 'ineligible', candidates: [] },
+    ]);
+    assert.equal(state.paidCalls, 0);
+    assert.equal(state.dispatches, 0);
+  } finally {
+    delete globalThis.__automaticOrchestration;
+  }
+});
 
 test('production completion plus unknown publication commit retries only the publication receipt', async () => {
   const state = scenario({ commitBeforeError: true });

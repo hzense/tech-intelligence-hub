@@ -203,6 +203,22 @@ test('page labels never fill claims in another fragment or conflict with another
   }
 });
 
+test('a repeated headline name in a compact excerpt is still backed by its body, never by its title alone', () => {
+  const label = 'Published: Oct 23, 2026';
+  const source = sourceFor(
+    ['Example Lab announces a new launch', label, 'Example Lab launched its first satellite.'].join(
+      '\n\n',
+    ),
+  );
+  const name = ref('fragment-1', 'Example Lab');
+  const candidate = draft([ref('fragment-1', 'Example Lab launched its first satellite.')]);
+  const same = createClaimSourceMatcher(candidate, source);
+  assert.ok(same(name));
+  assert.equal(same(ref('fragment-1', 'announces a new launch')), false);
+  assert.equal(same(ref('fragment-1', label)), false);
+  assert.equal(sourcePublicationDateEvidence(draft([name]), source).date, '2026-10-23');
+});
+
 test('updated, copyright, event dates, missing years and invalid calendar dates are not publication dates', () => {
   const body = 'A company released an updated model for public evaluation.';
   for (const text of [
@@ -359,6 +375,71 @@ test('a publisher byline and matching metadata bind claims from separate section
   assert.ok(matches(ref('fragment-1', label), 'date'));
   assert.equal(matches(ref('fragment-4', metadata)), false);
   assert.equal(matches(ref('fragment-1', label)), false);
+});
+
+test('an article byline with reading time at a packing boundary keeps its metadata and headline together', () => {
+  const title = 'Example Lab research mission';
+  const label = 'First Published: Dec 20, 2026 | 3:25 PM IST';
+  const body = 'Example Lab launched its first satellite.';
+  const metadata = 'article:published_time: 2026-12-20T15:25:00+05:30';
+  const source = articleSource([[title, label, '3 min read'].join('\n\n'), body], [metadata]);
+  const candidate = draft([ref('fragment-1', title), ref('fragment-2', body)]);
+  const same = createClaimSourceMatcher(candidate, source);
+  assert.ok(same(ref('fragment-1', label), 'date'));
+  assert.ok(same(ref('fragment-3', metadata), 'date'));
+  assert.equal(same(ref('fragment-1', label)), false);
+  assert.equal(same(ref('fragment-3', metadata)), false);
+});
+
+test('document metadata requires an independent publication line inside the claim section', () => {
+  const label = '发布时间：2026-12-20 09:30';
+  const body = '该公司展示了第一台自主研制的人形机器人。';
+  const date = 'article:published_time: 2026-12-20T09:30:00+08:00';
+  const heading = '人形机器人展示';
+  const article = (line) => [heading, line, '记者 张三', body].join('\n\n');
+  const sourceWith = (line, more = []) =>
+    buildGenerationSource(
+      parseImportOutput({
+        fragments: [
+          { text: '新闻频道', locator: { region: 'html ancillary; paragraphs 1-1' } },
+          { text: article(line), locator: { paragraph: 2, region: 'paragraphs 2-5' } },
+          { text: date, locator: { region: 'html document; publication metadata' } },
+          ...more,
+        ],
+      }),
+    );
+  const source = sourceWith(label);
+  const candidate = draft([ref('fragment-2', body)]);
+  const metadata = ref('fragment-3', date);
+  const same = createClaimSourceMatcher(candidate, source);
+  assert.ok(same(metadata, 'date'));
+  assert.ok(same(ref('fragment-2', label), 'date'));
+  assert.equal(same(metadata), false);
+  assert.equal(same(ref('fragment-1', '新闻频道')), false);
+  const completed = completeSourcePublicationDates(assess(source, [candidate]), source);
+  assert.equal(completed.candidates[0].event_date, '2026-12-20');
+  assert.deepEqual(completed.candidates[0].event_date_evidence, [metadata]);
+
+  const other = { text: '另一篇报道介绍了完全不同的产品。', locator: { region: 'paragraphs 6-6' } };
+  const separate = sourceWith(label, [other]);
+  const borrowed = draft([ref('fragment-4', other.text)]);
+  assert.equal(createClaimSourceMatcher(borrowed, separate)(metadata, 'date'), false);
+  assert.equal(sourcePublicationDateEvidence(borrowed, separate), undefined);
+  for (const ambiguous of [
+    sourceWith('2026-12-20'),
+    sourceWith('更新时间：2026-12-20'),
+    sourceWith('发布时间：2026-12-19'),
+    sourceWith('发布时间：未知'),
+    sourceWith(label, [{ ...other, text: article(label) }]),
+    sourceWith(label, [{ ...other, text: '3 min read' }]),
+    sourceWith(label, [{ ...other, locator: { region: 'html article 1; paragraphs 6-6' } }]),
+    sourceWith(label, [
+      { text: 'pubdate: 2026-12-19', locator: { region: 'html document; publication metadata' } },
+    ]),
+  ]) {
+    assert.equal(sourcePublicationDateEvidence(candidate, ambiguous), undefined);
+    assert.equal(createClaimSourceMatcher(candidate, ambiguous)(metadata, 'date'), false);
+  }
 });
 
 test('a conflict, malformed timestamp or unrelated suffix still blocks metadata date evidence', () => {

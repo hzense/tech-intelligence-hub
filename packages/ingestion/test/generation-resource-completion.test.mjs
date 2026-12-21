@@ -155,6 +155,13 @@ test('links a security action to its verified actor using the spelling in the so
       '微软提前迁移截止日期',
       'company',
     ],
+    [
+      'Microsoft',
+      'On Friday, Microsoft revised its migration deadline.',
+      '微软调整迁移截止日期',
+      'company',
+    ],
+    ['思科', '近日，思科已修复产品漏洞。', 'Cisco 更新产品版本', 'company'],
     ['微软', '微软将迁移截止日期提前至明年。', 'Microsoft 调整迁移期限', 'company'],
     ['思科', '思科已修复产品漏洞。', 'Cisco 更新产品版本', 'company'],
     [
@@ -178,6 +185,53 @@ test('links a security action to its verified actor using the spelling in the so
   const text = 'CISA added two entries to its catalog.';
   const { completed } = fixture(text, { summary: '美国网络安全和基础设施安全局更新目录。' });
   assert.deepEqual(completed.organizations, ['CISA']);
+});
+
+test('only restores a uniquely anchored, adjacent reviewed actor for a quoted action', () => {
+  for (const [name, predicate, title] of [
+    ['Microsoft', 'has brought forward its PQC migration deadline.', '微软提前迁移截止日期'],
+    ['Cisco', 'is warning about an issue in its VPN software.', '思科警告产品漏洞'],
+    ['微软', '将迁移计划提前至明年。', 'Microsoft 调整迁移期限'],
+  ]) {
+    const text = name === '微软' ? name + predicate : name + ' ' + predicate;
+    const { completed } = fixture('研发动态。' + text, { title }, predicate);
+    assert.deepEqual(completed.organizations, [name]);
+    assert.deepEqual(completed.resources, [resource(name, 'company', ref(text))]);
+    assert.deepEqual(completed.claims[0].evidence, [ref(predicate)]);
+  }
+  const phrase = 'is warning about a vulnerability';
+  for (const text of [
+    'Cisco ASA ' + phrase,
+    'If Cisco ' + phrase,
+    'According to a reporter, Cisco ' + phrase,
+    'Cisco ' + phrase + '?',
+    'Cisco ' + phrase + ' and ' + phrase,
+    'Cisco ' + phrase + ' in a rumor.',
+    'Cisco\n' + phrase,
+    'Cisco. ' + phrase,
+    'Other ' + phrase,
+  ]) {
+    const { completed } = fixture(text, { title: 'Cisco 发出警告' }, phrase);
+    assert.deepEqual(completed.resources, [], text);
+  }
+});
+
+test('keeps the quoted participant spelling and resolves only reviewed, explicit parenthetical names', () => {
+  const audited = 'Amazon Web Services (AWS) launched a service.';
+  const { completed } = fixture(audited, { organizations: ['AWS'] });
+  assert.deepEqual(completed.resources, [resource('AWS', 'company', ref(audited))]);
+  const second = 'AWS launched a service.';
+  const same = fixture(audited + ' ' + second, {
+    title: 'AWS 推出新服务',
+    claims: [{ text: 'AWS 发布新服务。', evidence: [ref(audited), ref(second)] }],
+  });
+  assert.deepEqual(same.completed.resources, [
+    resource('Amazon Web Services', 'company', ref(audited)),
+  ]);
+  for (const name of ['Amazon (AWS)', 'Amazon Web Services (Europe)', 'Other Group (AWS)']) {
+    const { completed } = fixture(name + ' launched a service.', { organizations: ['AWS'] });
+    assert.deepEqual(completed.resources, []);
+  }
 });
 
 test('a vendor mention, unsupported action or ambiguous identity cannot fill the organization', () => {
@@ -272,6 +326,19 @@ test('only separates co-participants at an unambiguous boundary of declared name
     organizations.map((name) => resource(name, 'institution', ref(text))),
   );
   assert.deepEqual(fixture(text, { organizations: [organizations[0]] }).completed.resources, []);
+  const joint = 'Cisco and Amazon Web Services jointly launched a service.';
+  const { original, source } = fixture(joint, { organizations: ['Cisco', 'AWS'] });
+  assert.deepEqual(completeGenerationResources(original, source).resources, []);
+  const proposal = completeGenerationResources(original, source, undefined, { publication: true });
+  assert.deepEqual(proposal.resources, [
+    resource('Cisco', 'company', ref(joint)),
+    resource('Amazon Web Services', 'company', ref(joint)),
+  ]);
+  const unrelated = { ...original, organizations: ['Cisco', 'Amazon'] };
+  assert.equal(
+    completeGenerationResources(unrelated, source, undefined, { publication: true }),
+    unrelated,
+  );
 });
 
 test('does not turn a facility, product, media attribution, background entity or clipped conditional into an organization', () => {

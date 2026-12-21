@@ -9,57 +9,72 @@ import { automaticPublicationPreview } from '../lib/automatic-publication.ts';
 const { structuredClone } = globalThis;
 /* global document */
 
+async function serveFixture(contents) {
+  const compiled = await build({
+    stdin: {
+      contents,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outfile: '/fixture/entry.js',
+    platform: 'browser',
+    format: 'esm',
+    jsx: 'automatic',
+    define: { 'process.env': '{}', 'process.env.NODE_ENV': '"production"' },
+    logLevel: 'silent',
+    plugins: [
+      {
+        name: 'standalone-link',
+        setup(builder) {
+          builder.onResolve({ filter: /^next\/navigation$/ }, () => ({
+            path: 'navigation',
+            namespace: 'navigation',
+          }));
+          builder.onLoad({ filter: /.*/, namespace: 'navigation' }, () => ({
+            contents:
+              "export function useRouter(){return {refresh(){document.body.dataset.refreshed='true'}}}",
+          }));
+          builder.onResolve({ filter: /^next\/link$/ }, () => ({
+            path: 'link',
+            namespace: 'fixture',
+          }));
+          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+            contents:
+              "import React from 'react'; export default function Link({prefetch,...props}){return React.createElement('a',props)}",
+            loader: 'js',
+            resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+          }));
+        },
+      },
+    ],
+  });
+  const assets = new Map(
+    compiled.outputFiles.map((f) => [`/${f.path.split('/').at(-1)}`, f.contents]),
+  );
+  const server = createServer((req, res) => {
+    if (assets.has(req.url)) {
+      res.setHeader('Content-Type', req.url.endsWith('.css') ? 'text/css' : 'text/javascript');
+      res.end(assets.get(req.url));
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html');
+    res.end(
+      '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/entry.css"><div id="root"></div><script type="module" src="/entry.js"></script>',
+    );
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return server;
+}
+
 test(
   'publication metadata UI: manual completion, one-click publication, reread, withdrawal and same-key recovery',
   { skip: process.env.HZENSE_CANDIDATE_REVIEW_BROWSER_TEST !== '1' },
   async (t) => {
-    const compiled = await build({
-      stdin: {
-        contents: `import {createRoot} from 'react-dom/client';import {EditorialPublicationEditor} from './components/editorial-publication-editor';createRoot(document.getElementById('root')).render(<EditorialPublicationEditor runId="11111111-1111-4111-8111-111111111111" candidateIndex={0}/>);`,
-        resolveDir: fileURLToPath(new URL('..', import.meta.url)),
-        loader: 'tsx',
-      },
-      bundle: true,
-      write: false,
-      outfile: '/fixture/entry.js',
-      platform: 'browser',
-      format: 'esm',
-      jsx: 'automatic',
-      define: { 'process.env': '{}', 'process.env.NODE_ENV': '"production"' },
-      logLevel: 'silent',
-      plugins: [
-        {
-          name: 'standalone-link',
-          setup(builder) {
-            builder.onResolve({ filter: /^next\/link$/ }, () => ({
-              path: 'link',
-              namespace: 'fixture',
-            }));
-            builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-              contents:
-                "import React from 'react'; export default function Link({prefetch,...props}){return React.createElement('a',props)}",
-              loader: 'js',
-              resolveDir: fileURLToPath(new URL('..', import.meta.url)),
-            }));
-          },
-        },
-      ],
-    });
-    const assets = new Map(
-      compiled.outputFiles.map((f) => [`/${f.path.split('/').at(-1)}`, f.contents]),
+    const server = await serveFixture(
+      `import {createRoot} from 'react-dom/client';import {EditorialPublicationEditor} from './components/editorial-publication-editor';createRoot(document.getElementById('root')).render(<EditorialPublicationEditor runId="11111111-1111-4111-8111-111111111111" candidateIndex={0}/>);`,
     );
-    const server = createServer((req, res) => {
-      if (assets.has(req.url)) {
-        res.setHeader('Content-Type', req.url.endsWith('.css') ? 'text/css' : 'text/javascript');
-        res.end(assets.get(req.url));
-        return;
-      }
-      res.setHeader('Content-Type', 'text/html');
-      res.end(
-        '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/entry.css"><div id="root"></div><script type="module" src="/entry.js"></script>',
-      );
-    });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     let browser;
     try {
       browser = await chromium.launch({ headless: true });
@@ -832,6 +847,65 @@ test(
         },
       );
       await t.test(
+        'shows only this unchanged candidate’s write refusal after a pending reread',
+        async () => {
+          const before = data;
+          const pending = {
+            ...data,
+            action: null,
+            revision: 0,
+            requestId: null,
+            publicId: null,
+            sourceOptions: ['https://example.com/news'],
+            automaticPublication: { eligible: true, status: 'pending', reasons: [] },
+          };
+          data = pending;
+          const reject = async (route) =>
+            route.fulfill({
+              json: {
+                state: 'processed',
+                candidates: [
+                  {
+                    index: 1,
+                    status: 'needs_attention',
+                    writeRejected: true,
+                    reasons: ['另一条候选的提示'],
+                  },
+                  {
+                    index: 0,
+                    status: 'needs_attention',
+                    writeRejected: true,
+                    reasons: ['阻止重复自动发布', '需人工核对'],
+                  },
+                ],
+              },
+            });
+          await page.route('**/api/admin/signals/auto-publish', reject);
+          await page.reload();
+          const section = page.getByRole('region', { name: '自动发布状态' });
+          const retry = section.getByRole('button', { name: '重新检查本任务并发布（不调用 AI）' });
+          await retry.click();
+          await expect(section.getByText('阻止重复自动发布')).toBeVisible();
+          await expect(section.getByText('需人工核对')).toBeVisible();
+          await expect(section.getByText('另一条候选的提示')).toHaveCount(0);
+          data = { ...pending, sourceOptions: ['https://example.com/changed'] };
+          await retry.click();
+          await expect(section.getByText('等待执行自动发布检查。')).toBeVisible();
+          await expect(section.getByText('阻止重复自动发布')).toHaveCount(0);
+          data = {
+            ...data,
+            action: 'withdraw',
+            revision: 2,
+            automaticPublication: { eligible: true, status: 'skipped', reasons: ['已有撤回记录'] },
+          };
+          await retry.click();
+          await expect(section.getByText('已有撤回记录')).toBeVisible();
+          await expect(section.getByText('需人工核对')).toHaveCount(0);
+          await page.unroute('**/api/admin/signals/auto-publish', reject);
+          data = before;
+        },
+      );
+      await t.test(
         'collection date refusal explains the old date and keeps the candidate on recheck',
         async () => {
           data = {
@@ -953,5 +1027,76 @@ test(
       await browser?.close();
       await new Promise((resolve) => server.close(resolve));
     }
+  },
+);
+
+test(
+  'publication recheck invalidates stale confirmations and submits only the displayed non-draft candidates',
+  { skip: process.env.HZENSE_CANDIDATE_REVIEW_BROWSER_TEST !== '1' },
+  async (t) => {
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const oldRun = '22222222-2222-4222-8222-222222222222';
+    const server = await serveFixture(`
+      import {createRoot} from 'react-dom/client';
+      import {useState} from 'react';
+      import {PublicationRecheck} from './components/publication-recheck';
+      function Parent() {
+        const [page, setPage] = useState(1);
+        const [changed, setChanged] = useState(false);
+        const runId = page === 1 ? '${oldRun}' : '${runId}';
+        const candidates = [
+          {runId, index: changed ? 3 : 1, title: '当前候选', status: 'unpublished'},
+          {runId, index: 2, title: '我的草稿', status: 'draft'},
+          {runId, index: 4, title: '另一候选', status: 'unpublished'},
+        ];
+        return <>
+          <button onClick={()=>setPage(2)}>下一页</button>
+          <button onClick={()=>setChanged(true)}>更新本页</button>
+          <PublicationRecheck key={page} candidates={candidates}/>
+        </>;
+      }
+      createRoot(document.getElementById('root')).render(<Parent/>);
+    `);
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const posts = [];
+    await page.route('**/api/admin/signals/auto-publish', async (route) => {
+      posts.push({ method: route.request().method(), body: route.request().postDataJSON() });
+      await route.fulfill({
+        json: {
+          state: 'processed',
+          candidates: [
+            { index: 3, status: 'published', reasons: [] },
+            { index: 4, status: 'needs_attention', reasons: ['同名信号曾经发布'] },
+          ],
+        },
+      });
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const prepare = button('复检并发布本页合格信号（2）');
+    const confirm = button('确认复检并发布');
+    for (const change of ['取消', '下一页', '更新本页']) {
+      await prepare.click();
+      await expect(confirm).toBeVisible();
+      await button(change).click();
+      await expect(confirm).toHaveCount(0);
+    }
+    await prepare.click();
+    await expect(confirm).toBeVisible();
+    assert.deepEqual(posts, []);
+    await confirm.click();
+    await expect(page.getByRole('status')).toContainText(
+      '复检结束，已发布 1 条，待处理 1 条，结果待核对 0 条',
+    );
+    await expect(page.locator('body')).toHaveAttribute('data-refreshed', 'true');
+    assert.deepEqual(posts, [{ method: 'POST', body: { runId, indexes: [3, 4] } }]);
+    await page.getByText('查看本次逐条结果').click();
+    await expect(page.getByRole('listitem')).toHaveText([
+      '当前候选 · 已发布',
+      '另一候选 · 同名信号曾经发布',
+    ]);
   },
 );

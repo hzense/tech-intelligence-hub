@@ -92,18 +92,24 @@ async function material(owner: string, runId: string, index: number) {
   // Derive a proposal from the original's own citations only. Supplemental
   // sources have independent provenance and may not borrow the original URL.
   let loadedRevision: Awaited<ReturnType<typeof readEditorialSignal>> | undefined;
-  if (!prefill && source && candidate === original.candidate && candidate.resources !== undefined) {
-    const completed = completeGenerationResources(candidate, source, (name) => {
-      const key = organizationNameKey(name);
-      const matches = resourceCatalog.filter(
-        (entry) => entry.type !== 'person' && organizationNameKey(entry.name) === key,
-      );
-      const reviewed = reviewedOrganizationType(name);
-      if (!matches.length) return reviewed;
-      const type = matches[0]?.type;
-      if (matches.length !== 1 || (reviewed && reviewed !== type)) return null;
-      return type === 'company' || type === 'institution' ? type : null;
-    });
+  const originalOnly = !prefill && source && candidate === original.candidate;
+  if (originalOnly && candidate.resources !== undefined) {
+    const completed = completeGenerationResources(
+      candidate,
+      source,
+      (name) => {
+        const key = organizationNameKey(name);
+        const matches = resourceCatalog.filter(
+          (entry) => entry.type !== 'person' && organizationNameKey(entry.name) === key,
+        );
+        const reviewed = reviewedOrganizationType(name);
+        if (!matches.length) return reviewed;
+        const type = matches[0]?.type;
+        if (matches.length !== 1 || (reviewed && reviewed !== type)) return null;
+        return type === 'company' || type === 'institution' ? type : null;
+      },
+      { publication: true },
+    );
     if (completed !== candidate) {
       // Older drafts can already have an administrator's assertion for this
       // name. Never replace that choice, or silently extend a saved revision.
@@ -180,6 +186,16 @@ async function material(owner: string, runId: string, index: number) {
             ...content.organizations,
           ],
           resources,
+        }).filter(({ type, name }) => {
+          // A single quoted, reviewed organization can cover both its full
+          // name and acronym. Keep the source spelling and the catalog's own
+          // identity check. Never do this for people or supplementary data.
+          if (!originalOnly || type === 'person' || !reviewedOrganizationType(name)) return true;
+          const matches = resources.filter(
+            (row) =>
+              row.type !== 'person' && organizationNameKey(row.name) === organizationNameKey(name),
+          );
+          return matches.length !== 1 || matches[0]?.type !== reviewedOrganizationType(name);
         });
   if (resources !== undefined) {
     content.resources = resources.map((resource) => ({ ...resource, entity_id: null }));

@@ -39,15 +39,27 @@ for (const [type, ...names] of groups) {
   }
 }
 
+// Directory entries may carry the full name and the acronym in one label.
+// Both sides must independently belong to the same reviewed group. Never
+// strip an arbitrary qualifier such as "(China)" or "(Research Lab)".
+function reviewedEntry(label) {
+  const exact = organizations.get(label);
+  if (exact) return exact;
+  const pair = /^([^()]+)\(([^()]+)\)$/u.exec(label);
+  if (!pair) return;
+  const first = organizations.get(pair[1].trim());
+  return first && first === organizations.get(pair[2].trim()) ? first : undefined;
+}
+
 export function organizationNameKey(name) {
-  const normalized = normalize(name);
-  return organizations.get(normalized)?.key ?? normalized;
+  const label = normalize(name);
+  return reviewedEntry(label)?.key ?? label;
 }
 
 export function reviewedOrganizationType(name) {
-  return organizations.get(normalize(name))?.type;
+  return reviewedEntry(normalize(name))?.type;
 }
 
 export function reviewedOrganizationNames(name) {
-  return organizations.get(normalize(name))?.names;
+  return reviewedEntry(normalize(name))?.names;
 }

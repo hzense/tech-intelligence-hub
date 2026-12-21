@@ -119,16 +119,56 @@ function metadataDate(value) {
 
 const articleRegion =
   /^html article ([1-9]\d{0,5}); (publication metadata|paragraphs \d+-\d+|paragraph \d+ chars \d+-\d+)$/;
+const authorLine = /^(?:by\s+|(?:作者|记者|来源)\s*[:：]?\s*)[^。！？!?\n]{1,100}$/i;
+
+// A document-level property has no article identity on its own. On pages
+// without a semantic article, corroborate it only within the single packed
+// section that independently states when it was published. Never extend the
+// section to another heading, a related story, or a list of cards.
+function documentBylineSection(source) {
+  let section;
+  for (const fragment of source.fragments) {
+    const region = fragment.locator?.region ?? '';
+    if (region.startsWith('html ancillary;') || region.endsWith('; publication metadata')) continue;
+    const parts = paragraphs(fragment.text);
+    for (const [index, part] of parts.entries()) {
+      if (readingTime.test(part.text) || metadataDate(part.text)) return;
+      if (!publicationLabel.test(part.text)) continue;
+      const body = parts.at(-1).text;
+      if (
+        section ||
+        !/^paragraphs \d+-\d+$/.test(region) ||
+        index > 1 ||
+        (index === 1 && updateLabel.test(parts[0].text)) ||
+        index === parts.length - 1 ||
+        !parts.slice(index + 1, -1).every(({ text }) => authorLine.test(text)) ||
+        body.length < 16 ||
+        authorLine.test(body) ||
+        /^#{1,6}\s/.test(body) ||
+        dateMetadata(body)
+      )
+        return;
+      section = fragment;
+    }
+  }
+  return section;
+}
 
 function articleMetadataScopes(source) {
   const articles = new Map();
+  const documentMetadata = [];
   for (const fragment of source.fragments) {
     const region = fragment.locator?.region;
+    if (region === 'html document; publication metadata') documentMetadata.push(fragment);
     const match = typeof region === 'string' && articleRegion.exec(region);
     if (!match) continue;
     const article = articles.get(match[1]) ?? { metadata: [], body: [] };
     article[match[2] === 'publication metadata' ? 'metadata' : 'body'].push(fragment);
     articles.set(match[1], article);
+  }
+  if (!articles.size && documentMetadata.length) {
+    const section = documentBylineSection(source);
+    if (section) articles.set('document', { metadata: documentMetadata, body: [section] });
   }
   const hints = [],
     boundFragments = new Set();
@@ -296,8 +336,13 @@ function referenceScope(reference, index, date = false) {
   if (!text || !reference.quote) return null;
   if (dateOnly) return date && text.includes(reference.quote) ? dateOnly : null;
   if (!ranges.length) return whole && text.includes(reference.quote) ? whole : null;
+  // A name repeated in the heading of a compact, explicitly dated excerpt
+  // remains unambiguous if it is also quoted in the body. The heading alone
+  // cannot date a claim, and the same shortcut must not apply across cards.
+  const label = ranges.length === 1 && ranges[0].kind === 'label' ? ranges[0] : null;
   let from = 0,
     scope = null;
+  if (!date && label && text.indexOf(reference.quote, label.start) !== -1) from = label.labelStart;
   for (;;) {
     const start = text.indexOf(reference.quote, from);
     if (start === -1) break;
@@ -372,9 +417,17 @@ export function createClaimSourceMatcher(candidate, source) {
     const ranges = [];
     for (const i of footers) {
       if (i < 2) continue;
-      // One reading-time byline followed by prose is not a card list.
+      // A byline may end a fragment just before the next heading. Preserve
+      // a validated publication line directly followed by a reading time.
       const dated = metadataDate(parts[i + 1]?.text ?? '');
-      if (footerCounts.get(article) === 1 && parts[i + 1] && !dated) continue;
+      if (
+        footerCounts.get(article) === 1 &&
+        !dated &&
+        (parts[i + 1] ||
+          (index.get(id)?.ranges[0]?.kind === 'article_metadata' &&
+            publicationLabel.test(parts[i - 1].text)))
+      )
+        continue;
       const bodyEnd = parts[i - 1].end;
       ranges.push({
         kind: 'news_card',

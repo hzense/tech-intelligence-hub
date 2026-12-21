@@ -69,6 +69,7 @@ async function compile() {
       export async function queueGeneration(owner,id){globalThis.${key}.queues.push({owner,id});return {id,status:'pending',progress_phase:'queued',progress_at:${JSON.stringify(queuedAt)}}}
       export async function failQueuedGeneration(owner,id,at){globalThis.${key}.cleanups.push({owner,id,at})}
     `,
+    './publication-recheck': `export async function recheckPublicationStep(owner,id){globalThis.${key}.rechecks.push([owner,id]);throw Error('recheck unavailable')}`,
     './signal-generation':
       'export async function signalGenerationWorkflow(){throw Error("Worker must not execute")}',
     './local-signal-generation':
@@ -123,6 +124,7 @@ async function setup(t, publicationMode, env = production()) {
     claims: 0,
     refusals: 0,
     discoveries: 0,
+    rechecks: [],
     starts: [],
     updates: [],
     creates: [],
@@ -318,4 +320,23 @@ test('scheduled worker admission rejects invalid local modes and admits explicit
   state.run.snapshot.kind = 'source_collection';
   await claim(owner, runId);
   assert.equal(state.claims, 2, 'Production scheduled worker admission remains unchanged');
+});
+
+test('only scheduled automatic discovery rechecks; an outage cannot replay discovery or alter settlement', async (t) => {
+  const { state, automationWorkflow } = await setup(t, 'automatic');
+  state.run.snapshot.discovery = { keywords: [], lookbackDays: 2, maxSources: 1 };
+  for (const [trigger, mode] of [
+    ['manual', 'automatic'],
+    ['scheduled', 'manual'],
+    ['scheduled', 'automatic'],
+  ]) {
+    state.run.trigger = trigger;
+    state.run.snapshot.publicationMode = mode;
+    state.run.status = 'running';
+    assert.equal(await automationWorkflow(owner, runId), 'no_new_sources');
+  }
+  assert.deepEqual(state.rechecks, [[owner, runId]]);
+  assert.equal(state.discoveries, 3);
+  assert.equal(state.creates.length, 0);
+  assert.equal(state.updates.length, 3);
 });

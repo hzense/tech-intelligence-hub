@@ -13,6 +13,37 @@ export { previewEditorialResources } from './editorial-resource-store.mjs';
 export { EditorialSignalError } from './editorial-signal-contract.mjs';
 const columns =
   'request_id,run_id,owner_id,candidate_index,revision,material_hash,action,content,created_at';
+
+// Normalize both sides in Postgres so the lock and the comparison agree on
+// Unicode, whitespace and case regardless of the application server's locale.
+const publicationTitle = (expression) =>
+  `lower(regexp_replace(normalize(${expression}, NFKC), '[[:space:]]+', ' ', 'g'))`;
+
+async function guardAutomaticDuplicate(client, owner, content, automatic) {
+  if (!content.sourceUrls.length) return;
+  const identity = [owner, content.eventDate, content.title];
+  // Two generation runs have distinct run locks. Serialize matching titles
+  // across those runs, including a manual publication already in progress.
+  await client.query(
+    `SELECT pg_advisory_xact_lock(hashtextextended(
+       'editorial-publication:' || $1::text || ':' || $2::text || ':' || ${publicationTitle('$3::text')}, 0))`,
+    identity,
+  );
+  if (!automatic) return;
+  // Use a separate READ COMMITTED statement after the lock wait. Include
+  // historical publications so automation cannot undo an edit or withdrawal.
+  // Neither a shared article nor a matching title alone identifies an event.
+  const duplicate = await client.query(
+    `SELECT 1 FROM public.editorial_signal_revisions
+      WHERE owner_id=$1 AND action='publish' AND content->>'eventDate'=$2
+        AND (content->'sourceUrls') ?| $4::text[]
+        AND ${publicationTitle("content->>'title'")}=${publicationTitle('$3::text')}
+      LIMIT 1`,
+    [...identity, content.sourceUrls],
+  );
+  if (duplicate.rows.length) fail('automatic_publication_duplicate');
+}
+
 async function hasPublicationBasis(client) {
   const row = (
     await client.query(
@@ -49,7 +80,7 @@ export async function saveEditorialSignal({
   let committing = false;
   let discard = false;
   try {
-    await client.query('BEGIN');
+    await client.query(automatic ? 'BEGIN ISOLATION LEVEL READ COMMITTED' : 'BEGIN');
     await client.query('SET LOCAL search_path=pg_catalog,pg_temp');
     await client.query("SET LOCAL lock_timeout='5s'");
     await client.query("SET LOCAL statement_timeout='15s'");
@@ -133,6 +164,7 @@ export async function saveEditorialSignal({
       { automatic },
     );
     let content = r.action === 'withdraw' ? latest.content : r.content;
+    if (r.action === 'publish') await guardAutomaticDuplicate(client, owner, content, automatic);
     if (r.action !== 'withdraw') {
       const topics = (
         await client.query(
