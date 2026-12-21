@@ -18,6 +18,7 @@ import {
   getSignalGenerationDisplay,
   listSignalGenerationDisplays,
   readSignalGenerationProgress,
+  readSignalGenerationQueueState,
   listSignalGenerations,
   claimSignalGeneration,
   finishSignalGeneration,
@@ -350,6 +351,9 @@ suite('private AI generation PostgreSQL ledger', () => {
     const a = { ...owned, queuedAt: first.progress_at.toISOString() };
     const b = { ...owned, queuedAt: second.progress_at.toISOString() };
     expect(new Date(b.queuedAt).getTime()).toBeGreaterThan(new Date(a.queuedAt).getTime());
+    expect(await readSignalGenerationQueueState(a)).toBe('stale');
+    expect(await readSignalGenerationQueueState({ ...b, owner: 'other' })).toBe('stale');
+    expect(await readSignalGenerationQueueState(b)).toBe('ready');
     await failQueuedSignalGeneration(a);
     await failQueuedSignalGeneration(owned); // Legacy dispatch has no authority.
     expect((await getSignalGeneration({ ...owned, readOnly: true })).status).toBe('pending');
@@ -357,6 +361,7 @@ suite('private AI generation PostgreSQL ledger', () => {
     expect((await claimSignalGeneration(owned)).claimed).toBe(false);
     const claims = await Promise.all([claimSignalGeneration(b), claimSignalGeneration(b)]);
     expect(claims.filter((claim) => claim.claimed)).toHaveLength(1);
+    expect(await readSignalGenerationQueueState(b)).toBe('stale');
     await failQueuedSignalGeneration(b);
     expect((await getSignalGeneration({ ...owned, readOnly: true })).status).toBe('running');
   });
@@ -365,6 +370,31 @@ suite('private AI generation PostgreSQL ledger', () => {
     const queued = await queueSignalGeneration(args(task));
     await failQueuedSignalGeneration({ ...args(task), queuedAt: queued.progress_at.toISOString() });
     expect((await getSignalGeneration({ ...args(task), readOnly: true })).status).toBe('failed');
+  });
+  it('records a pre-claim budget refusal only for its own queue and preserves it on cleanup', async () => {
+    const task = await createSignalGeneration(input());
+    const first = await queueSignalGeneration(args(task));
+    const current = await queueSignalGeneration(args(task));
+    const request = { ...args(task), queuedAt: current.progress_at.toISOString() };
+    const refusal = { ...request, errorCode: 'budget_exceeded' };
+    await failQueuedSignalGeneration({ ...refusal, queuedAt: first.progress_at.toISOString() });
+    await expect(
+      claimSignalGeneration({
+        ...request,
+        currentLimits: { batchLimitMicrousd: 9, dailyLimitMicrousd: 100 },
+      }),
+    ).rejects.toMatchObject({ code: 'budget_exceeded' });
+    await failQueuedSignalGeneration(refusal);
+    await failQueuedSignalGeneration(request);
+    const resolved = await resolveQueuedSignalGeneration(request);
+    expect(resolved).toEqual({
+      ...current,
+      status: 'failed',
+      error_code: 'budget_exceeded',
+      finished_at: expect.any(Date),
+    });
+    expect((await claimSignalGeneration(request)).claimed).toBe(false);
+    expect(await getSignalGeneration({ ...args(task), readOnly: true })).toEqual(resolved);
   });
   it('resolves a never-claimed dispatch idempotently, retains its ledger, and fences late workers', async () => {
     const task = await createSignalGeneration(input());
@@ -1128,30 +1158,36 @@ suite('private AI generation PostgreSQL ledger', () => {
       expect(saved.reserved_microusd).toBe('10');
     },
   );
-  it('confirmed no-call failure records zero and releases budget without erasing the reservation', async () => {
-    const value = input();
-    value.configuration.reserveMicrousd = 100;
-    const a = await claimed(value);
-    const saved = await finishSignalGeneration({
-      ...args(a),
-      token: a.lease_token,
-      outcome: 'failed',
-      errorCode: 'preflight_failed',
-      providerNotInvoked: true,
-    });
-    expect(saved.charged_microusd).toBe('0');
-    expect(saved.reserved_microusd).toBe('100');
-    expect(await getSignalGenerationDailyUsage({ pool, owner })).toMatchObject({
-      charged_microusd: '0',
-      budget_used_microusd: '0',
-    });
-    const next = input();
-    next.request.batchId = a.batch_id;
-    next.configuration.reserveMicrousd = 100;
-    expect((await claimSignalGeneration(args(await createSignalGeneration(next)))).claimed).toBe(
-      true,
-    );
-  });
+  it.each([
+    { errorCode: 'preflight_failed', providerNotInvoked: true },
+    { errorCode: 'generation_invalid_model', providerNotInvoked: true },
+    { errorCode: 'generation_provider_rejected', providerRejected: true },
+  ])(
+    'confirmed $errorCode records zero and releases budget without erasing the reservation',
+    async (evidence) => {
+      const value = input();
+      value.configuration.reserveMicrousd = 100;
+      const a = await claimed(value);
+      const saved = await finishSignalGeneration({
+        ...args(a),
+        token: a.lease_token,
+        outcome: 'failed',
+        ...evidence,
+      });
+      expect(saved.charged_microusd).toBe('0');
+      expect(saved.reserved_microusd).toBe('100');
+      expect(await getSignalGenerationDailyUsage({ pool, owner })).toMatchObject({
+        charged_microusd: '0',
+        budget_used_microusd: '0',
+      });
+      const next = input();
+      next.request.batchId = a.batch_id;
+      next.configuration.reserveMicrousd = 100;
+      expect((await claimSignalGeneration(args(await createSignalGeneration(next)))).claimed).toBe(
+        true,
+      );
+    },
+  );
   it.each(['completed', 'failed'])(
     'settled %s API cost frees batch/day capacity in production and local-real scopes',
     async (outcome) => {
@@ -1451,7 +1487,7 @@ suite('private AI generation PostgreSQL ledger', () => {
       ...args(a),
       token: a.lease_token,
       outcome: 'failed',
-      errorCode: 'provider_rejected',
+      errorCode: 'generation_provider_rejected',
     });
     const b = await createSignalGeneration(
       input({ owner: 'second', configuration: value.configuration }),

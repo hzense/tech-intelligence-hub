@@ -19,6 +19,9 @@ export const GENERATION_LIMITS = Object.freeze({
   references: 8,
   quoteCharacters: 500,
 });
+// Providers that ignore schema maxItems may still return usable drafts.
+// Only the wire response gets this allowance. The saved batch always has five slots.
+const providerCandidateLimit = 20;
 /** Shared local estimate; other providers may tokenize differently. Treat special tokens as text. */
 export function estimateGenerationTokens(text) {
   return countTokens(text, { disallowedSpecial: new Set() });
@@ -664,7 +667,14 @@ function normalizeResources(
 }
 
 /** Structural/quotation validation only: this does not establish factual or public eligibility. */
-function normalizeCandidates(value, source, partial = false, topics, outputContract) {
+function normalizeCandidates(
+  value,
+  source,
+  partial,
+  topics,
+  outputContract,
+  candidateLimit = GENERATION_LIMITS.candidates,
+) {
   if (
     outputContract !== undefined &&
     ![
@@ -686,7 +696,7 @@ function normalizeCandidates(value, source, partial = false, topics, outputContr
   boundedBytes(value, GENERATION_LIMITS.outputBytes, 'generation_output_too_large');
   const reason = string(value.reason, 1000);
   const rejected = [];
-  const candidates = list(value.candidates, GENERATION_LIMITS.candidates).map(
+  const candidates = list(value.candidates, candidateLimit, 0, undefined, 'candidates').map(
     (candidate, index) => {
       const errors = [];
       const check = (field, work, code = 'invalid_field') => {
@@ -901,9 +911,24 @@ function normalizeCandidates(value, source, partial = false, topics, outputContr
       };
     },
   );
+  let accepted = candidates.filter(Boolean);
+  if (candidates.length > GENERATION_LIMITS.candidates) {
+    // Validate before selecting. A malformed row or duplicate title must not
+    // displace a later valid draft. Never reindex an existing saved batch.
+    const titles = new Set();
+    accepted = accepted.filter(({ title }) => {
+      const key = title.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+      if (titles.has(key) || titles.size === GENERATION_LIMITS.candidates) return false;
+      titles.add(key);
+      return true;
+    });
+    // v1 shares contiguous slots between private drafts and safe diagnostics.
+    rejected.splice(GENERATION_LIMITS.candidates - accepted.length);
+    for (const [index, row] of [...accepted, ...rejected].entries()) row.index = index;
+  }
   const result = {
     classification: 'private',
-    candidates: candidates.filter(Boolean),
+    candidates: accepted,
     reason: partial && rejected.length ? REJECTED_CANDIDATES_REASON : reason,
     ...(partial ? { validation_version: 1, rejected } : {}),
   };
@@ -925,12 +950,17 @@ export function assessGeneratedCandidates(value, source, topics, outputContract)
   return normalizeCandidates(value, source, true, topics, outputContract);
 }
 
+/** Only for newly received provider outputs, never for historical reads or edits. */
+export function assessProviderCandidates(value, source, topics, outputContract) {
+  return normalizeCandidates(value, source, true, topics, outputContract, providerCandidateLimit);
+}
+
 /** Validate only the bounded envelope in the SDK; business validation runs after usage is captured. */
 export function validateGenerationEnvelope(value) {
   // Fixed paths only: never put unexpected model keys or values into diagnostics.
   record(value, ['candidates', 'reason'], undefined, 'envelope');
   string(value.reason, 1000, undefined, 'reason');
-  list(value.candidates, GENERATION_LIMITS.candidates, 0, undefined, 'candidates');
+  list(value.candidates, providerCandidateLimit, 0, undefined, 'candidates');
   boundedBytes(value, GENERATION_LIMITS.outputBytes, 'generation_output_too_large');
   return value;
 }

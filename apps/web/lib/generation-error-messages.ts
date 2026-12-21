@@ -1,7 +1,7 @@
 // Only application-owned messages are rendered. Never use provider text or an
 // unrecognized error code as a user-visible explanation.
 const generationErrorMessages: Record<string, string> = {
-  generation_dispatch_failed: '后台任务未能开始或排队已超时，未自动重试。请核对任务与配置。',
+  generation_dispatch_failed: '后台任务未能开始或排队已超时。请核对原任务状态和执行配置。',
   generation_timeout:
     '生成达到本次任务的截止时间，未能确认完整结果。请先对账原任务，不要重复调用。',
   generation_provider_rejected: '供应商拒绝了生成请求。请核对模型与接口配置；该分类不代表未计费。',
@@ -21,7 +21,7 @@ const generationErrorMessages: Record<string, string> = {
   generation_invalid_candidates:
     '模型输出的 candidates 字段不是候选数组，未保存为可用候选。未自动重试，请核对原任务及费用。',
   generation_too_many_candidates:
-    '模型输出超过单次最多 5 条候选的限制，未采用结果。未自动截断或重试，请核对原任务及费用。',
+    '模型返回的候选数量超出该任务的处理上限，未采用结果。单次最多保留 5 条候选，请核对原任务及费用。',
   generation_invalid_reason:
     '模型输出的 reason 字段格式不符合约定，未保存为可用候选。未展示原始文本或自动重试，请核对原任务及费用。',
   generation_output_too_large:

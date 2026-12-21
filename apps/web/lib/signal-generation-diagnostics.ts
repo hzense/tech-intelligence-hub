@@ -1,6 +1,6 @@
 /** Background step deadline; independent of the request and capability probe.
  * Runs in a detached 30-minute Sandbox; short Workflow steps never wait for AI.
- * Database lease is 32 minutes. No provider retries or token-limit changes.
+ * Database lease is 32 minutes. Safe backoff stays inside this deadline.
  */
 export const generationTimeoutMs = 1_500_000;
 

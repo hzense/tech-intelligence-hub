@@ -969,6 +969,52 @@ export async function readSignalGenerationSummaries({ pool, owner, ids, legacyRe
     true,
   );
 }
+function validateQueueFence(owner, id, queuedAt) {
+  uuid(id);
+  ownerId(owner);
+  if (
+    typeof queuedAt !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(queuedAt) ||
+    !Number.isFinite(Date.parse(queuedAt)) ||
+    new Date(queuedAt).toISOString() !== queuedAt
+  )
+    fail();
+}
+
+async function generationCapacity(client) {
+  const enrichment = await candidateEnrichmentLedgerAvailable(client);
+  const active = (
+    await client.query(
+      enrichment
+        ? `SELECT
+          (SELECT count(*) FROM public.signal_generation_runs WHERE status IN ('running','unknown','cancelled') AND lease_until>clock_timestamp()) +
+          (SELECT count(*) FROM public.candidate_enrichment_runs WHERE status IN ('running','unknown') AND lease_until>clock_timestamp()) AS n`
+        : `SELECT count(*)::integer AS n FROM public.signal_generation_runs
+      WHERE status IN ('running','unknown','cancelled') AND lease_until>clock_timestamp()`,
+    )
+  ).rows[0];
+  return { enrichment, busy: active.n > 0 };
+}
+
+/** Advisory only. The worker must still claim the dispatch and budget under the lock. */
+export async function readSignalGenerationQueueState({ pool, owner, id, queuedAt }) {
+  validateQueueFence(owner, id, queuedAt);
+  return transaction(
+    pool,
+    async (client) => {
+      const current = await client.query(
+        `SELECT 1 FROM public.signal_generation_runs
+        WHERE id=$1 AND owner_id=$2 AND status='pending' AND deleted_at IS NULL
+          AND progress_phase='queued' AND progress_at=$3::timestamptz`,
+        [id, owner, queuedAt],
+      );
+      if (!current.rows.length) return 'stale';
+      return (await generationCapacity(client)).busy ? 'busy' : 'ready';
+    },
+    true,
+  );
+}
+
 export async function claimSignalGeneration({
   pool,
   owner,
@@ -1009,18 +1055,8 @@ export async function claimSignalGeneration({
       ).rows[0].current;
       if (row.progress_phase !== 'queued' || !current) return { claimed: false, run: row };
     }
-    const enrichment = await candidateEnrichmentLedgerAvailable(client);
-    const active = (
-      await client.query(
-        enrichment
-          ? `SELECT
-          (SELECT count(*) FROM public.signal_generation_runs WHERE status IN ('running','unknown','cancelled') AND lease_until>clock_timestamp()) +
-          (SELECT count(*) FROM public.candidate_enrichment_runs WHERE status IN ('running','unknown') AND lease_until>clock_timestamp()) AS n`
-          : `SELECT count(*)::integer AS n FROM public.signal_generation_runs
-      WHERE status IN ('running','unknown','cancelled') AND lease_until>clock_timestamp()`,
-      )
-    ).rows[0];
-    if (active.n > 0) fail('worker_busy');
+    const { enrichment, busy } = await generationCapacity(client);
+    if (busy) fail('worker_busy');
     const day = (
       await client.query("SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date::text AS day")
     ).rows[0].day;
@@ -1065,6 +1101,23 @@ export async function claimSignalGeneration({
     return { claimed: true, run: row };
   });
 }
+// Catalog GET failures can share a diagnostic with a failed generation POST.
+// The executor must also supply explicit evidence that no model call started.
+export function isGenerationCatalogFailureCode(code) {
+  return [
+    'generation_timeout',
+    'generation_provider_rejected',
+    'generation_network_error',
+    'generation_dns_failed',
+    'generation_blocked_target',
+    'generation_redirect_blocked',
+    'generation_response_too_large',
+    'generation_invalid_response',
+    'generation_invalid_model',
+    'generation_capability_failed',
+    'generation_sdk_error',
+  ].includes(code);
+}
 export async function finishSignalGeneration({
   pool,
   owner,
@@ -1075,6 +1128,7 @@ export async function finishSignalGeneration({
   chargedMicrousd = 0,
   providerCostMicrousd,
   providerNotInvoked,
+  providerRejected,
   errorCode = null,
 }) {
   uuid(token);
@@ -1082,16 +1136,25 @@ export async function finishSignalGeneration({
   if (providerCostMicrousd !== undefined) integer(providerCostMicrousd);
   // Trusted executor evidence, never a client-supplied billing override. Do not
   // infer this from a zero estimate, an error message or an expired lease.
-  if (
-    providerNotInvoked !== undefined &&
-    (providerNotInvoked !== true ||
+  const release = providerNotInvoked !== undefined || providerRejected !== undefined;
+  if (release) {
+    const noCall =
+      providerNotInvoked === true &&
+      providerRejected === undefined &&
+      (errorCode === 'preflight_failed' || isGenerationCatalogFailureCode(errorCode));
+    const refused =
+      providerRejected === true &&
+      providerNotInvoked === undefined &&
+      errorCode === 'generation_provider_rejected';
+    if (
+      (!noCall && !refused) ||
       outcome !== 'failed' ||
-      errorCode !== 'preflight_failed' ||
       chargedMicrousd !== 0 ||
       providerCostMicrousd !== undefined ||
-      result !== undefined)
-  )
-    fail();
+      result !== undefined
+    )
+      fail();
+  }
   if (
     !['completed', 'failed', 'unknown'].includes(outcome) ||
     (errorCode !== null &&
@@ -1143,14 +1206,13 @@ export async function finishSignalGeneration({
       await client.query('SELECT $1::timestamptz>clock_timestamp() AS live', [row.lease_until])
     ).rows[0].live;
     if (!live) fail('stale_attempt');
-    const charged =
-      providerNotInvoked === true
-        ? 0n
-        : providerCostMicrousd !== undefined
-          ? BigInt(providerCostMicrousd)
-          : BigInt(chargedMicrousd) > BigInt(row.reserved_microusd)
-            ? BigInt(chargedMicrousd)
-            : BigInt(row.reserved_microusd);
+    const charged = release
+      ? 0n
+      : providerCostMicrousd !== undefined
+        ? BigInt(providerCostMicrousd)
+        : BigInt(chargedMicrousd) > BigInt(row.reserved_microusd)
+          ? BigInt(chargedMicrousd)
+          : BigInt(row.reserved_microusd);
     return (
       await client.query(
         `UPDATE public.signal_generation_runs SET status=$2,result=$3::jsonb,
@@ -1248,30 +1310,25 @@ export async function updateSignalGenerationProgress({ pool, owner, id, token, p
   });
 }
 
-export async function failQueuedSignalGeneration({ pool, owner, id, queuedAt }) {
+export async function failQueuedSignalGeneration({ pool, owner, id, queuedAt, errorCode }) {
+  if (errorCode !== undefined && errorCode !== 'budget_exceeded') fail();
   return transaction(pool, async (client) => {
     await run(client, owner, id, true);
     await client.query(
       `UPDATE public.signal_generation_runs SET status='failed',
-      error_code='generation_dispatch_failed',finished_at=clock_timestamp()
+      error_code=$3,finished_at=clock_timestamp()
       WHERE id=$1 AND status='pending' AND deleted_at IS NULL
-        AND progress_phase='queued' AND progress_at=$2::timestamptz`,
-      [id, queuedAt ?? null],
+        AND progress_phase='queued' AND progress_at=$2::timestamptz
+        AND started_at IS NULL AND lease_token IS NULL AND lease_until IS NULL AND budget_day IS NULL
+        AND reserved_microusd=0 AND charged_microusd=0`,
+      [id, queuedAt ?? null, errorCode ?? 'generation_dispatch_failed'],
     );
   });
 }
 
 /** Explicitly end one never-claimed dispatch without changing any execution or accounting data. */
 export async function resolveQueuedSignalGeneration({ pool, owner, id, queuedAt }) {
-  uuid(id);
-  ownerId(owner);
-  if (
-    typeof queuedAt !== 'string' ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(queuedAt) ||
-    !Number.isFinite(Date.parse(queuedAt)) ||
-    new Date(queuedAt).toISOString() !== queuedAt
-  )
-    fail();
+  validateQueueFence(owner, id, queuedAt);
   return transaction(pool, async (client) => {
     // Compare the dispatch fence in PostgreSQL, without losing timestamp precision
     // when pg decodes progress_at as a JavaScript Date. The row lock serializes
@@ -1297,7 +1354,11 @@ export async function resolveQueuedSignalGeneration({ pool, owner, id, queuedAt 
     )
       fail('task_active');
     if (row.progress_phase !== 'queued') fail('stale_attempt');
-    if (row.status === 'failed' && row.error_code === 'generation_dispatch_failed') return row;
+    if (
+      row.status === 'failed' &&
+      ['generation_dispatch_failed', 'budget_exceeded'].includes(row.error_code)
+    )
+      return row;
     if (row.status !== 'pending') fail('stale_attempt');
     const resolved = (
       await client.query(

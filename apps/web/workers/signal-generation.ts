@@ -1,4 +1,5 @@
 import { readFile, unlink } from 'node:fs/promises';
+import { SignalGenerationError } from '../../../packages/database/src/signal-generation-store.mjs';
 import { executeGeneration, failQueuedGeneration } from '../lib/server/signal-generation';
 import {
   executeCandidateEnrichment,
@@ -30,7 +31,14 @@ async function main() {
     await (
       kind === 'candidate-enrichment'
         ? failQueuedCandidateEnrichment(owner, id)
-        : failQueuedGeneration(owner, id, queuedAt)
+        : failQueuedGeneration(
+            owner,
+            id,
+            queuedAt,
+            error instanceof SignalGenerationError && error.code === 'budget_exceeded'
+              ? 'budget_exceeded'
+              : undefined,
+          )
     ).catch(() => undefined);
     return 1;
   }

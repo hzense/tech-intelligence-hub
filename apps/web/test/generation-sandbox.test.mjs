@@ -35,9 +35,9 @@ test('Sandbox dispatch confines secrets, never waits for AI, and polling cannot 
                 : path === 'node:fs/promises'
                   ? "export async function readFile(){return Buffer.from('trusted-code');}"
                   : path === '@vercel/sandbox'
-                    ? `const f=globalThis.__sandboxTest; const sandbox={name:'test-sandbox',async writeFiles(files){f.files=files;}, async runCommand(args){f.commands.push(args); if(f.fail)throw new Error('SECRET');return {cmdId:'cmd'};},async getCommand(id){f.polled.push(id);return {exitCode:null,async wait({signal}){f.observations++;if(f.exit===null){await new Promise(resolve=>setTimeout(resolve,1100));signal.throwIfAborted();}return {exitCode:f.exit};}};},async stop(){f.stops++;}}; export const Sandbox={async create(args){f.created.push(args);return sandbox;},async get(args){f.gets.push(args);return sandbox;}};`
+                    ? `const f=globalThis.__sandboxTest; const sandbox={name:'test-sandbox',async writeFiles(files){if(f.writeFails)throw Error('setup');f.files=files;}, async runCommand(args){f.commands.push(args); if(f.fail)throw new Error('SECRET');return {cmdId:'cmd'};},async getCommand(id){f.polled.push(id);return {exitCode:null,async wait({signal}){f.observations++;if(f.exit===null){await new Promise(resolve=>setTimeout(resolve,1100));signal.throwIfAborted();}return {exitCode:f.exit};}};},async stop(){f.stops++;}}; export const Sandbox={async create(args){f.created.push(args);if(f.createFails)throw Error('setup');return sandbox;},async get(args){f.gets.push(args);return sandbox;}};`
                     : path.endsWith('/signal-generation')
-                      ? "export const generationConfigured=()=>true;export async function generationDetail(){return {status:globalThis.__sandboxTest.status,progress_phase:'queued',progress_at:'2026-09-28T00:00:00.000Z'};}"
+                      ? "export const generationConfigured=()=>true;export async function generationQueueState(owner,id,at){const f=globalThis.__sandboxTest;if(f.readFails)throw Object.assign(Error('db'),{code:'database_unavailable'});return f.status==='pending'&&at==='2026-09-28T00:00:00.000Z'?f.busy?'busy':'ready':'stale'}"
                       : path.endsWith('/candidate-enrichment')
                         ? 'export const candidateEnrichmentConfigured=()=>true;export async function candidateEnrichmentDetail(){return {status:globalThis.__sandboxTest.enrichmentStatus};}'
                         : path.endsWith('/signal-generation-config')
@@ -111,12 +111,28 @@ test('Sandbox dispatch confines secrets, never waits for AI, and polling cannot 
     );
     assert.equal(f.created.length, 1);
     f.status = 'pending';
+    const launch = () => worker.startGenerationSandbox('owner', 'task', '2026-09-28T00:00:00.000Z');
+    f.busy = true;
+    assert.equal(await launch(), 'busy');
+    f.busy = false;
+    f.readFails = true;
+    assert.equal(await launch(), 'setup_failed');
+    assert.equal(f.created.length, 1, 'no allocation while waiting on capacity or storage');
+    f.readFails = false;
+    f.createFails = true;
+    assert.equal(await launch(), 'setup_failed');
+    f.createFails = false;
+    f.writeFails = true;
+    assert.equal(await launch(), 'setup_failed');
+    assert.equal(f.commands.length, 1, 'setup failure did not send a command');
+    assert.equal(f.stops, 2, 'dispose a sandbox with incomplete files');
+    f.writeFails = false;
     f.fail = true;
     await assert.rejects(
       worker.startGenerationSandbox('owner', 'task', '2026-09-28T00:00:00.000Z'),
       /generation_dispatch_failed/,
     );
-    assert.equal(f.stops, 1);
+    assert.equal(f.stops, 2, 'a command with unknown outcome must be left alone');
     f.fail = false;
     const enrichment = await worker.startCandidateEnrichmentSandbox('owner', 'enrichment');
     assert.deepEqual(enrichment, { sandboxName: 'test-sandbox', commandId: 'cmd' });

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Sandbox } from '@vercel/sandbox';
 import { observeSandboxCommandExit } from './sandbox-command';
-import { generationConfigured, generationDetail } from './signal-generation';
+import { generationConfigured, generationQueueState } from './signal-generation';
 import { candidateEnrichmentConfigured, candidateEnrichmentDetail } from './candidate-enrichment';
 import { readGenerationConfiguration } from '../signal-generation-config';
 import { readAiBackendConfiguration } from '../admin-ai-core';
@@ -28,16 +28,16 @@ export const generationWorkerEnvironmentKeys = [
 ] as const;
 export type GenerationSandboxHandle = { sandboxName: string; commandId: string };
 
+// Only raised before runCommand. A lost command acknowledgement must never
+// enter the setup retry path, even if the command has not yet claimed the row.
+class SandboxSetupFailure extends Error {}
+
 async function startSandbox(
   owner: string,
   id: string,
   kind: 'signal-generation' | 'candidate-enrichment',
-  pending: () => Promise<boolean>,
   queuedAt?: string,
-): Promise<GenerationSandboxHandle | null> {
-  // Validates ownership before any infrastructure allocation. The worker performs
-  // the atomic claim/budget reservation; duplicate dispatch cannot call AI twice.
-  if (!(await pending())) return null;
+): Promise<GenerationSandboxHandle> {
   const config = readGenerationConfiguration(process.env);
   const ai = readAiBackendConfiguration(process.env);
   const source = generationImportConfiguration();
@@ -63,6 +63,8 @@ async function startSandbox(
         ),
       ],
     },
+  }).catch(() => {
+    throw new SandboxSetupFailure('generation_dispatch_failed');
   });
   try {
     await sandbox.writeFiles(
@@ -77,7 +79,7 @@ async function startSandbox(
     );
   } catch {
     await sandbox.stop({ signal: AbortSignal.timeout(15000) }).catch(() => undefined);
-    throw new Error('generation_dispatch_failed');
+    throw new SandboxSetupFailure('generation_dispatch_failed');
   }
   try {
     const command = await sandbox.runCommand({
@@ -98,24 +100,23 @@ export async function startGenerationSandbox(
   owner: string,
   id: string,
   queuedAt?: string,
-): Promise<GenerationSandboxHandle | null> {
+): Promise<GenerationSandboxHandle | 'busy' | 'setup_failed' | null> {
   if (!generationConfigured()) throw new Error('not_configured');
-  return startSandbox(
-    owner,
-    id,
-    'signal-generation',
-    async () => {
-      const run = await generationDetail(owner, id);
-      return (
-        run?.status === 'pending' &&
-        run.progress_phase === 'queued' &&
-        !!queuedAt &&
-        !!run.progress_at &&
-        new Date(run.progress_at).toISOString() === queuedAt
-      );
-    },
-    queuedAt,
-  );
+  if (!queuedAt) return null;
+  // Avoid allocating a Sandbox for a busy slot. The worker still performs
+  // the atomic claim and checks this exact queue receipt under the DB lock.
+  const state = await generationQueueState(owner, id, queuedAt).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'database_unavailable')
+      return 'setup_failed' as const;
+    throw error;
+  });
+  if (state !== 'ready') return state === 'stale' ? null : state;
+  try {
+    return await startSandbox(owner, id, 'signal-generation', queuedAt);
+  } catch (error) {
+    if (error instanceof SandboxSetupFailure) return 'setup_failed';
+    throw error;
+  }
 }
 
 export async function startCandidateEnrichmentSandbox(
@@ -123,12 +124,8 @@ export async function startCandidateEnrichmentSandbox(
   id: string,
 ): Promise<GenerationSandboxHandle | null> {
   if (!candidateEnrichmentConfigured()) throw new Error('not_configured');
-  return startSandbox(
-    owner,
-    id,
-    'candidate-enrichment',
-    async () => (await candidateEnrichmentDetail(owner, id))?.status === 'pending',
-  );
+  if ((await candidateEnrichmentDetail(owner, id))?.status !== 'pending') return null;
+  return startSandbox(owner, id, 'candidate-enrichment');
 }
 export async function pollGenerationSandbox(handle: GenerationSandboxHandle) {
   const signal = AbortSignal.timeout(15000);

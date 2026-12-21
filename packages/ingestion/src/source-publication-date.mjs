@@ -93,18 +93,25 @@ export const publicationMetaKeys = Object.freeze([
   'citation_publication_date',
 ]);
 
+// A zone qualifies a local clock only. Never convert an ambiguous abbreviation
+// such as IST to an offset or infer the calendar day from the current timezone.
+const clockZone =
+  /^(?:Z|UTC|GMT|[ECMP][SD]?T|CET|CEST|BST|IST|JST|KST|HKT|SGT|AE[SD]T|(?:UTC|GMT)[+-](?:0?\d|1[0-4])|(?:(?:UTC|GMT)\s*)?[+-](?:(?:0\d|1[0-3]):?[0-5]\d|14:?00))$/i;
+
 function metadataDate(value) {
   value = value.trim();
   if (value.length > 500) return null;
   const plain = parseDate(value);
   if (plain) return plain;
-  // Preserve the date explicitly written by the publisher, not a timezone-shifted date.
-  // Match a whole clock suffix, never a partial date followed by prose or an update.
+  // News bylines often separate the date and clock with a pipe. Require a
+  // complete clock and validate the entire suffix, including any parentheses.
   const match =
-    /^(.+?)(?:T|,?\s+(?:at\s+)?)(\d{1,2}):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:\s*([ap]\.?m\.?))?(?:\s*(?:Z|UTC|GMT|[ECMP][SD]?T|CET|CEST|[+-](?:(?:0\d|1[0-3]):?[0-5]\d|14:?00)))?$/i.exec(
+    /^(.+?)(?:T|,?\s+(?:at\s+)?|[|｜·]\s*)(\d{1,2}):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:\s*([ap]\.?m\.?))?(.*)$/i.exec(
       value,
     );
   if (!match) return null;
+  const zone = match[4].trim();
+  if (zone && !clockZone.test(zone.replace(/^\((.+)\)$/, '$1'))) return null;
   const hour = Number(match[2]);
   if (match[3] ? hour < 1 || hour > 12 : hour > 23) return null;
   return parseDate(match[1]);

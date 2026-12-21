@@ -1,4 +1,9 @@
 import {
+  confirmedRefusal,
+  createSignalAiFetch,
+  type SignalAiDependencies,
+} from './signal-ai-fetch.ts';
+import {
   generateText,
   Output,
   jsonSchema,
@@ -35,7 +40,7 @@ import {
   type GenerationOutputContract,
   GENERATION_METADATA_CONTRACT,
   normalizeGenerationTopics,
-  assessGeneratedCandidates,
+  assessProviderCandidates,
   validateGenerationEnvelope,
   SignalGenerationError,
   estimateGenerationTokens,
@@ -50,12 +55,7 @@ import type {
   AiConnection,
   AiProfileStage,
 } from '../../../packages/database/src/ai-config-store.mjs';
-import {
-  createPinnedAiFetch,
-  AiProbeError,
-  type AiResolver,
-  type AiWireRequest,
-} from './ai-provider-transport.ts';
+import { AiProbeError } from './ai-provider-transport.ts';
 import {
   generationTimeoutMs,
   generationElapsedMs,
@@ -65,6 +65,7 @@ import {
 
 export interface GenerationProviderInput {
   source: GenerationSource;
+  canRetry?: () => Promise<boolean>;
   /** Immutable enabled catalog captured when the task was created; absent on legacy tasks. */
   topics?: GenerationTopic[];
   outputContract?: GenerationOutputContract;
@@ -75,10 +76,13 @@ export interface GenerationProviderInput {
 }
 export interface GenerationProviderResult {
   success: boolean;
-  output?: ReturnType<typeof assessGeneratedCandidates>;
+  output?: ReturnType<typeof assessProviderCandidates>;
   input_tokens: number | null;
   output_tokens: number | null;
   provider_cost_microusd?: number | null;
+  /** The read-only model directory failed before the SDK could attempt generation. */
+  catalog_failed?: true;
+  rejection_confirmed?: true;
   error_code?: 'generation_failed' | 'generation_unknown';
   diagnostic?: { code: GenerationDiagnosticCode | null; elapsed_ms: number; timeout_ms: number };
 }
@@ -347,17 +351,17 @@ export function generationInput(
   return { system, prompt, schema, inputTokens };
 }
 
-/** Same bounded, pinned HTTPS transport as configuration probes. No tools or automatic retries. */
-export function createSignalGenerationInvoker(
-  dependencies: { resolve?: AiResolver; request?: AiWireRequest } = {},
-) {
+/** No tools or SDK retries. The transport handles confirmed rate refusals only. */
+export function createSignalGenerationInvoker(dependencies: SignalAiDependencies = {}) {
   return async (input: GenerationProviderInput): Promise<GenerationProviderResult> => {
     const started = performance.now();
     const usage = { input_tokens: null as number | null, output_tokens: null as number | null };
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let expired = false;
+    let checkingCatalog = false;
     let generationAttempted = false;
+    let refused = false;
     let providerCost: number | null = null;
     const complete = (
       result: GenerationProviderResult,
@@ -400,7 +404,7 @@ export function createSignalGenerationInvoker(
           reject(new Error('generation_unknown'));
         }, generationTimeoutMs);
       });
-      const transport = createPinnedAiFetch(
+      const transport = createSignalAiFetch(
         {
           baseUrl: input.connection.base_url,
           apiKey: input.apiKey,
@@ -409,6 +413,7 @@ export function createSignalGenerationInvoker(
           requestPurpose: 'signal-generation',
         },
         dependencies,
+        input.canRetry,
       );
       const provider = createOpenAICompatible({
         name: 'hzense-generation',
@@ -419,13 +424,24 @@ export function createSignalGenerationInvoker(
           // Catalog GET failures are definite no-generation outcomes. Once the
           // SDK attempts a POST, retain conservative unknown-outcome handling.
           if (init?.method === 'POST') generationAttempted = true;
-          const response = await transport(url, init);
+          const response = await transport(url, init).catch((error: unknown) => {
+            if (
+              init?.method === 'POST' &&
+              error instanceof AiProbeError &&
+              error.code === 'provider_rejected'
+            ) {
+              providerCost = error.providerCostMicrousd ?? null;
+              refused = confirmedRefusal(error);
+            }
+            throw error;
+          });
           if (init?.method === 'POST')
             providerCost = await readApiCostMicrousd(response, input.connection.base_url);
           return response;
         },
       });
       const operation = async (): Promise<GenerationProviderResult> => {
+        checkingCatalog = true;
         const routerOptions = await openRouterOptions(
           input.connection.base_url,
           input.stage.model_id,
@@ -433,6 +449,7 @@ export function createSignalGenerationInvoker(
           'structured',
           { inputTokens: requestInput.inputTokens, outputTokens: input.stage.max_output_tokens },
         );
+        checkingCatalog = false;
         const result = await generateText({
           model: provider.chatModel(input.stage.model_id),
           output: Output.object({
@@ -482,7 +499,7 @@ export function createSignalGenerationInvoker(
             { success: false, ...usage, error_code: 'generation_failed' },
             'generation_output_rejected',
           );
-        const assessed = assessGeneratedCandidates(
+        const assessed = assessProviderCandidates(
           result.output,
           input.source,
           input.topics,
@@ -512,6 +529,17 @@ export function createSignalGenerationInvoker(
       };
       return await Promise.race([operation(), deadline]);
     } catch (error) {
+      if (refused && !expired) {
+        return complete(
+          {
+            success: false,
+            ...usage,
+            error_code: 'generation_failed',
+            ...(providerCost === null ? { rejection_confirmed: true as const } : {}),
+          },
+          'generation_provider_rejected',
+        );
+      }
       if (NoObjectGeneratedError.isInstance(error) && error.usage) {
         usage.input_tokens = safeTokens(error.usage.inputTokens);
         usage.output_tokens = safeTokens(error.usage.outputTokens);
@@ -522,6 +550,7 @@ export function createSignalGenerationInvoker(
         {
           success: false,
           ...usage,
+          ...(checkingCatalog && !generationAttempted ? { catalog_failed: true as const } : {}),
           error_code:
             generationAttempted && (expired || usage.input_tokens === null)
               ? 'generation_unknown'

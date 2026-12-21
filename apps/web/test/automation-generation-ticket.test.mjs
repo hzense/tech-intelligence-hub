@@ -54,7 +54,7 @@ test('automation queue receipts reach real child workflow and Sandbox admission 
       export function generationConfigured(){return true}
       export async function executeGeneration(_owner,request){const row={id:request.id,status:'pending',progress_phase:'created'};globalThis.__automationTicket.generations[request.id]=row;return structuredClone(row)}
       export async function queueGeneration(_owner,id){const f=globalThis.__automationTicket;f.queueCalls++;const row=f.generations[id];row.progress_phase='queued';row.progress_at=new Date('2026-10-02T12:00:00.123Z');return structuredClone(row)}
-      export async function generationDetail(_owner,id){return structuredClone(globalThis.__automationTicket.generations[id])}
+      export async function generationQueueState(_owner,id,queuedAt){const row=globalThis.__automationTicket.generations[id];return row.status==='pending'&&row.progress_phase==='queued'&&row.progress_at.toISOString()===queuedAt?'ready':'stale'}
       export async function failQueuedGeneration(_owner,id,queuedAt){const f=globalThis.__automationTicket;f.finalChecks.push({id,queuedAt})}
     `,
     enrichment:

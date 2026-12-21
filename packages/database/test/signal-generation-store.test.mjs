@@ -82,48 +82,51 @@ it('rejects unknown budget scopes before touching a database', async () => {
     ).rejects.toMatchObject({ code: 'invalid_configuration' });
   }
 });
-it.each([undefined, 0, 1, 30])(
-  'persists API amount %s without changing reservation',
-  async (amount) => {
-    const token = randomUUID();
-    const id = randomUUID();
-    let saved;
-    const client = {
-      query: async (sql, params) => {
-        if (sql.includes('FOR UPDATE'))
-          return {
-            rows: [
-              {
-                id,
-                lease_token: token,
-                status: 'running',
-                lease_until: new Date(Date.now() + 60000),
-                reserved_microusd: '10',
-              },
-            ],
-          };
-        if (sql.includes(' AS live')) return { rows: [{ live: true }] };
-        if (sql.startsWith('UPDATE public.signal_generation_runs')) {
-          saved = params;
-          return { rows: [{ charged_microusd: params[4] }] };
-        }
-        return { rows: [] };
-      },
-      release() {},
-    };
-    const row = await finishSignalGeneration({
-      pool: { connect: async () => client },
-      owner: 'admin',
-      id,
-      token,
-      outcome: 'failed',
-      chargedMicrousd: 3,
-      ...(amount === undefined ? {} : { providerCostMicrousd: amount }),
-    });
-    expect(row.charged_microusd).toBe(String(amount ?? 10));
-    expect(saved[4]).toBe(String(amount ?? 10));
-  },
-);
+it.each([
+  ...[undefined, 0, 1, 30].map((amount) => ({
+    settlement: { providerCostMicrousd: amount, chargedMicrousd: 3 },
+    expected: amount ?? 10,
+  })),
+  { settlement: { errorCode: 'generation_network_error', providerNotInvoked: true }, expected: 0 },
+  { settlement: { errorCode: 'generation_network_error' }, expected: 10 },
+])('settles $settlement without changing the reservation', async ({ settlement, expected }) => {
+  const token = randomUUID();
+  const id = randomUUID();
+  let saved;
+  const client = {
+    query: async (sql, params) => {
+      if (sql.includes('FOR UPDATE'))
+        return {
+          rows: [
+            {
+              id,
+              lease_token: token,
+              status: 'running',
+              lease_until: new Date(Date.now() + 60000),
+              reserved_microusd: '10',
+            },
+          ],
+        };
+      if (sql.includes(' AS live')) return { rows: [{ live: true }] };
+      if (sql.startsWith('UPDATE public.signal_generation_runs')) {
+        saved = params;
+        return { rows: [{ charged_microusd: params[4] }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const row = await finishSignalGeneration({
+    pool: { connect: async () => client },
+    owner: 'admin',
+    id,
+    token,
+    outcome: 'failed',
+    ...settlement,
+  });
+  expect(row.charged_microusd).toBe(String(expected));
+  expect(saved[4]).toBe(String(expected));
+});
 it('rejects contradictory no-call settlement claims before connecting', async () => {
   const connect = vi.fn(() => {
     throw new Error('must not connect');
@@ -134,6 +137,9 @@ it('rejects contradictory no-call settlement claims before connecting', async ()
     { outcome: 'completed' },
     { outcome: 'unknown' },
     { errorCode: 'generation_unknown' },
+    { errorCode: 'generation_invalid_output' },
+    { errorCode: 'generation_network_error', outcome: 'unknown' },
+    { errorCode: 'generation_network_error', providerCostMicrousd: 1 },
     { chargedMicrousd: 1 },
     { providerCostMicrousd: 0 },
     { result: {} },
@@ -147,6 +153,36 @@ it('rejects contradictory no-call settlement claims before connecting', async ()
         outcome: 'failed',
         errorCode: 'preflight_failed',
         providerNotInvoked: true,
+        ...change,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_request' });
+  }
+  expect(connect).not.toHaveBeenCalled();
+});
+it('rejects contradictory provider refusal settlement claims before connecting', async () => {
+  const connect = vi.fn();
+  for (const change of [
+    { providerRejected: false },
+    { providerRejected: 'true' },
+    { providerNotInvoked: true },
+    { outcome: 'completed' },
+    { outcome: 'unknown' },
+    { errorCode: 'preflight_failed' },
+    { errorCode: 'generation_timeout' },
+    { chargedMicrousd: 1 },
+    { providerCostMicrousd: 0 },
+    { providerCostMicrousd: 1 },
+    { result: {} },
+  ]) {
+    await expect(
+      finishSignalGeneration({
+        pool: { connect },
+        owner: 'admin',
+        id: randomUUID(),
+        token: randomUUID(),
+        outcome: 'failed',
+        errorCode: 'generation_provider_rejected',
+        providerRejected: true,
         ...change,
       }),
     ).rejects.toMatchObject({ code: 'invalid_request' });

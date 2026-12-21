@@ -39,6 +39,28 @@ describe('reviewed organization names at preview and commit', () => {
   const agency = entry('institution-space', 'NASA');
   const company = entry('company-space', 'NASA', 'company');
 
+  it('reuses reviewed vendor names without merging products or choosing among duplicate records', async () => {
+    const cisco = entry('company-cisco', 'Cisco Systems', 'company');
+    const microsoft = entry('company-microsoft', 'Microsoft', 'company');
+    const rows = [cisco, microsoft];
+    for (const [name, id] of [
+      ['思科', cisco.id],
+      ['微软公司', microsoft.id],
+    ]) {
+      expect(await preview(draft(name, 'company'), rows)).toMatchObject({
+        status: 'reuse',
+        matches: [{ id }],
+      });
+    }
+    for (const name of ['Cisco ASA', 'Microsoft Exchange']) {
+      expect((await preview(draft(name, 'company'), rows)).status).toBe('new');
+    }
+    expect(
+      (await preview(draft('Cisco', 'company'), [...rows, entry('second', '思科', 'company')]))
+        .status,
+    ).toBe('ambiguous');
+  });
+
   it('resolves reviewed whole names including seed entries without rewriting evidence or hiding other matches', async () => {
     const option = await preview(draft('美国国家航空航天局'), [company, agency]);
     expect(option.status).toBe('reuse');

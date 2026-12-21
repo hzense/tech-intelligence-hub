@@ -115,6 +115,8 @@ export function assessGeneratedCandidates(
   topics?: GenerationTopic[],
   outputContract?: GenerationOutputContract,
 ): GeneratedCandidates;
+/** Only for newly received provider outputs, never for historical reads or edits. */
+export const assessProviderCandidates: typeof assessGeneratedCandidates;
 export function validateGenerationEnvelope(value: unknown): unknown;
 export function buildGenerationSource(importOutput: unknown): GenerationSource;
 export interface GenerationSourceInspection {

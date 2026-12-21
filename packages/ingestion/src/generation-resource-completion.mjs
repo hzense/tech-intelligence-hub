@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { reviewedOrganizationType } from './organization-aliases.mjs';
+import { reviewedOrganizationNames, reviewedOrganizationType } from './organization-aliases.mjs';
 import { isExcludedPublicPerson } from './person-resource-policy.mjs';
 import { resourceNameMention } from './resource-name-evidence.mjs';
 import { createClaimSourceMatcher } from './source-publication-date.mjs';
@@ -35,7 +35,7 @@ function supportedReference(ref, fragments) {
   const suffix = text.slice(start + ref.quote.length, start + ref.quote.length + 500);
   if (/^[\p{Script=Latin}\p{N}_]/u.test(suffix) && /[\p{Script=Latin}\p{N}_]$/u.test(ref.quote))
     return false;
-  const predicate = action.exec(quote);
+  const predicate = participantAction(quote);
   if (!predicate && /\p{Script=Han}$/u.test(ref.quote) && /^\p{Script=Han}/u.test(suffix))
     return false;
   const sentence = /[。.]$/u.test(quote)
@@ -44,7 +44,7 @@ function supportedReference(ref, fragments) {
   // The cut must not turn a noun into a verb, e.g. 发布会 → 发布. Check
   // the same predicate at the same offset without expanding stored evidence.
   if (predicate) {
-    const full = action.exec(sentence);
+    const full = participantAction(sentence);
     if (full?.index !== predicate.index || full[0] !== predicate[0]) return false;
   }
   if (
@@ -63,8 +63,27 @@ function supportedReference(ref, fragments) {
 const action =
   /\s+(?:(?:has|have|today|jointly)\s+)?(?:announce[ds]|introduce[ds]|present(?:ed|s)|develop(?:ed|s)|release[ds]|launch(?:ed|es)|built|created|designed|tested|demonstrated|unveiled|acquired|signed|completed|discovered|published|co-authored|led|joined|raised|secured)\b|\s*(?:已|正式|今日|共同|联合)?(?:宣布|推出|发布|公布|开源|研制|研发|开发|设计|建成|发现|完成|展示|揭晓|签署|收购|获得|获批|牵头|参与|发表)(?!会|者|师|部|处|组|中心|团队|人员|主管|负责人)/iu;
 
-function subject(quote) {
-  const match = action.exec(quote);
+// A security advisory or a policy change need not use a launch verb.
+// Only recognize these additional actions for a whole, reviewed subject.
+// "Cisco ASA" is a product and must never establish Cisco as the actor.
+const organizationAction =
+  /\s+(?:(?:has|have|today)\s+)?(?:add(?:ed|s)|disclose[ds]|warn(?:ed|s)|confirm(?:ed|s)|patch(?:ed|es)|fix(?:ed|es)|update[ds]|accelerate[ds]|extend(?:ed|s)|move[ds]|issued)\b(?!\s+(?:are|were|have|will)\b)|\s*(?:已|正式|今日)?(?:修复|披露|通报|确认|警告|更新|调整|提前|延长|推迟|新增|纳入|(?:将|把)(?=[^，。！？\r\n]{1,70}(?:提前|推迟|延长|列入|加入|纳入|调整)))(?!者|团队|人员|公告|通知|中心|工具|方案|程序)/iu;
+
+function reviewedSubject(actor) {
+  const label = actor.trim().replace(/^the\s+/iu, '');
+  const pair = /^(.+?)\s*[(（]([^()（）]+)[)）]$/u.exec(label);
+  const name = pair?.[1] ?? label;
+  const aliases = reviewedOrganizationNames(name);
+  // Both parts of a parenthetical acronym must already identify the same entity.
+  return aliases && (!pair || aliases.includes(pair[2])) ? name : undefined;
+}
+
+function participantAction(quote) {
+  const match = organizationAction.exec(quote);
+  return match && reviewedSubject(quote.slice(0, match.index)) ? match : action.exec(quote);
+}
+
+function subject(quote, match = action.exec(quote)) {
   return match ? quote.slice(0, match.index).trim() : null;
 }
 
@@ -118,9 +137,11 @@ function namedOrganizationType(name) {
 }
 
 function organizationActor(actor) {
-  const name = actor
-    .replace(/^(?:[Rr]esearchers|[Ss]cientists|[Aa] team) (?:from|at) /u, '')
-    .replace(/(?:的)?(?:研究人员|研究团队|团队)$/u, '');
+  const name =
+    reviewedSubject(actor) ??
+    actor
+      .replace(/^(?:[Rr]esearchers|[Ss]cientists|[Aa] team) (?:from|at) /u, '')
+      .replace(/(?:的)?(?:研究人员|研究团队|团队)$/u, '');
   const company =
     /^(?:(?:人工智能|自动驾驶|航天|芯片|软件|科技|云计算)公司\s*|(?:AI|self-driving|technology|satellite|software|cloud) (?:company|firm) )(.+)$/iu.exec(
       name,
@@ -130,10 +151,16 @@ function organizationActor(actor) {
     );
   return company
     ? { name: company[1], type: 'company' }
-    : { name, type: namedOrganizationType(name) };
+    : { name, type: namedOrganizationType(name) ?? reviewedOrganizationType(name) };
 }
 
 function corroboratedName(name, candidate, claim) {
+  const fields = [candidate.title, candidate.summary, claim.text];
+  // A translation may corroborate who the draft is about. The source must
+  // still contain the actor's exact original name, which is the one we save.
+  const aliases = reviewedOrganizationNames(name);
+  if (aliases)
+    return aliases.some((alias) => fields.some((text) => resourceNameMention(alias, text)));
   if (
     !/^(?:[A-Z][a-zA-Z0-9.-]*(?: (?:of|for|[A-Z][a-zA-Z0-9.-]*))*|[\p{Script=Han}]{4,32})$/u.test(
       name,
@@ -146,9 +173,7 @@ function corroboratedName(name, candidate, claim) {
     )
   )
     return false;
-  return [candidate.title, candidate.summary, claim.text].some((text) =>
-    resourceNameMention(name, text),
-  );
+  return fields.some((text) => resourceNameMention(name, text));
 }
 
 // A location, industry or other description can be repeated verbatim in every
@@ -192,9 +217,11 @@ export function completeGenerationResources(
   );
   const claims = candidate.claims
     .flatMap((claim) =>
-      claim.evidence
-        .filter(supports)
-        .map((evidence) => ({ claim, evidence, actor: subject(evidence.quote) })),
+      claim.evidence.filter(supports).map((evidence) => ({
+        claim,
+        evidence,
+        actor: subject(evidence.quote, participantAction(evidence.quote)),
+      })),
     )
     .filter(({ actor }) => actor);
   const proposals = new Map();

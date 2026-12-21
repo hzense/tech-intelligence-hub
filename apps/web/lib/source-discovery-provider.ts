@@ -1,14 +1,14 @@
+import {
+  confirmedRefusal,
+  createSignalAiFetch,
+  type SignalAiDependencies,
+} from './signal-ai-fetch.ts';
 import { discoveryRules, discoverySkillVersion } from '@hzense/content/source-discovery-skill';
 import type { DiscoverySourceHint } from './source-discovery-hints.ts';
 import type { GenerationAccess } from './signal-generation-core.ts';
 import { generationCost } from './signal-generation-core.ts';
 import type { AutomationConfig } from '../../../packages/database/src/automation-contract.mjs';
-import {
-  AiProbeError,
-  createPinnedAiFetch,
-  type AiResolver,
-  type AiWireRequest,
-} from './ai-provider-transport.ts';
+import { AiProbeError } from './ai-provider-transport.ts';
 import { openRouterOptions, portableJsonSchema } from './ai-model-compatibility.ts';
 import { discoveryArticleLimit, discoveryJsonSchema } from './source-discovery-output.ts';
 import {
@@ -90,9 +90,7 @@ export function discoveryEstimate(access: GenerationAccess) {
     7000 * discoverySearchLimit
   );
 }
-export function createDiscoveryInvoker(
-  dependencies: { resolve?: AiResolver; request?: AiWireRequest } = {},
-) {
+export function createDiscoveryInvoker(dependencies: SignalAiDependencies = {}) {
   return async (input: {
     access: GenerationAccess;
     config: AutomationConfig;
@@ -104,6 +102,7 @@ export function createDiscoveryInvoker(
     knownEvents?: readonly DiscoveryKnownEvent[];
     allowedHosts: readonly string[];
     beforeCall(receipt: DiscoveryRequestReceipt): Promise<void>;
+    canRetry?: () => Promise<boolean>;
   }) => {
     assertDiscoveryConnection(input.access);
     if (!input.access.apiKey || !input.config.discovery)
@@ -115,7 +114,7 @@ export function createDiscoveryInvoker(
     let diagnostics: DiscoveryDiagnostics | undefined;
     try {
       const { connection, profile, apiKey } = input.access;
-      const transport = createPinnedAiFetch(
+      const transport = createSignalAiFetch(
         {
           baseUrl: connection.base_url,
           apiKey,
@@ -123,9 +122,12 @@ export function createDiscoveryInvoker(
           signal: controller.signal,
         },
         dependencies,
+        input.canRetry,
       );
       const window = discoveryWindow(input.config, input.now);
       const searchInput = {
+        task: '先调用 web_search 搜索原文。逐条核实引用和发布日期，保留每条合格事件。首轮不足时在本次额度内换检索词再搜。',
+        maxSearches: discoverySearchLimit,
         topics: input.topics,
         keywords: input.config.discovery.keywords,
         ...window,
@@ -230,6 +232,8 @@ export function createDiscoveryInvoker(
         costSource: cost === null ? ('estimate' as const) : ('provider' as const),
       };
     } catch (error) {
+      if (called && error instanceof AiProbeError && error.providerCostMicrousd != null)
+        cost = error.providerCostMicrousd;
       const code =
         error instanceof Error &&
         [
@@ -256,7 +260,7 @@ export function createDiscoveryInvoker(
       const rejectedHttpStatus =
         cost === null &&
         error instanceof AiProbeError &&
-        error.code === 'provider_rejected' &&
+        confirmedRefusal(error) &&
         rejectedRequestStatuses.includes(error.httpStatus ?? 0)
           ? error.httpStatus
           : undefined;
