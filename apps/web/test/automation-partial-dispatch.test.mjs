@@ -31,6 +31,8 @@ async function compile() {
     '../lib/local-development':
       'export function isLocalAutomationSchedulerEnabled(){return false} export function isLocalRealAutomationEnabled(){return false}',
     '../lib/automatic-publication': 'export function automaticPublicationAvailable(){return false}',
+    './publication-recheck':
+      'export async function recheckPublicationStep(){throw Error("unexpected publication recheck")}',
     './signal-generation':
       'export async function signalGenerationWorkflow(){throw Error("unexpected worker")}',
     './local-signal-generation':

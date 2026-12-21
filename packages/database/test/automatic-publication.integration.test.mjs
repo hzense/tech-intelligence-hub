@@ -41,15 +41,17 @@ suite('automatic publication: pinned opt-in and append-only post-publication cha
     if (created) await admin.query(`DROP DATABASE "${name}"`);
     await admin?.end();
   });
+  let publicationNumber = 0;
   async function fixture({
     pinned = true,
     sourceUrls = ['https://example.com/news'],
     collection,
     eventDate = '2026-10-21',
+    title = `机构发布第${++publicationNumber}款新产品`,
   } = {}) {
     const id = randomUUID();
     const content = {
-      title: '机构发布新产品',
+      title,
       summary: '该机构发布新产品，并介绍相关能力与应用方向。',
       eventDate,
       dateBasis: 'source_published',
@@ -302,6 +304,81 @@ suite('automatic publication: pinned opt-in and append-only post-publication cha
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((r) => r.status === 'rejected')[0].reason.code).toBe('revision_conflict');
+  });
+  it('serializes matching events in different runs and keeps edited or withdrawn history protected', async () => {
+    const title = '机构发布 AI 模型';
+    const first = await fixture({ title });
+    const second = await fixture({
+      title: '机构发布　ａｉ  模型',
+      sourceUrls: ['https://example.com/other', 'https://example.com/news'],
+    });
+    // Both connections may have a stricter session default. The lock wait must
+    // not leave the second writer with a snapshot taken before the first commit.
+    const isolated = {
+      async connect() {
+        const client = await pool.connect();
+        await client.query("SET default_transaction_isolation='repeatable read'");
+        return { query: client.query.bind(client), release: () => client.release(true) };
+      },
+    };
+    const pair = [first, second];
+    const results = await Promise.allSettled(
+      pair.map((args) => saveEditorialSignal({ ...args, pool: isolated })),
+    );
+    expect(results.filter((row) => row.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((row) => row.status === 'rejected')?.reason.code).toBe(
+      'automatic_publication_duplicate',
+    );
+    const winner = results[0].status === 'fulfilled' ? first : second;
+    const blocked = winner === first ? second : first;
+    const previous = await saveEditorialSignal(winner);
+    expect(previous.revision).toBe(1);
+    await saveEditorialSignal({
+      ...winner,
+      automatic: false,
+      request: {
+        ...winner.request,
+        requestId: randomUUID(),
+        expectedRevision: 1,
+        consent: true,
+        action: 'withdraw',
+      },
+    });
+    await expect(saveEditorialSignal(blocked)).rejects.toThrow('automatic_publication_duplicate');
+    expect(
+      (
+        await readEditorialSignalStatuses({
+          pool,
+          owner: blocked.owner,
+          runIds: [blocked.request.runId],
+        })
+      )[0].candidates,
+    ).toEqual([]);
+    expect(await saveEditorialSignal(winner)).toEqual(previous);
+    const manual = await saveEditorialSignal({
+      ...blocked,
+      automatic: false,
+      request: { ...blocked.request, consent: true },
+    });
+    expect(manual.publication_basis).toBe('manual_confirmation');
+  });
+  it('distinguishes stories, dates and original links, including earlier manual publication', async () => {
+    const title = '研究机构发布年度报告';
+    const args = await fixture({ title });
+    await saveEditorialSignal({
+      ...args,
+      automatic: false,
+      request: { ...args.request, consent: true },
+    });
+    await expect(saveEditorialSignal(await fixture({ title }))).rejects.toThrow(
+      'automatic_publication_duplicate',
+    );
+    for (const other of [
+      { title: '研究机构公布资助项目' },
+      { title, eventDate: '2026-10-20' },
+      { title, sourceUrls: ['https://example.com/different-article'] },
+    ])
+      expect((await saveEditorialSignal(await fixture(other))).revision).toBe(1);
   });
   it('does not upgrade historical tasks or overwrite human drafts', async () => {
     await expect(saveEditorialSignal(await fixture({ pinned: false }))).rejects.toThrow(

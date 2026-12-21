@@ -2298,6 +2298,7 @@ test('resource contract generates evidence-backed resource drafts in the same si
   assert.match(wire.messages[0].content, /仍须保留其他有依据的人物、组织、主张及其证据/);
   assert.match(wire.messages[0].content, /即使没有简介或详细角色也要保留对应资源/);
   assert.match(wire.messages[0].content, /空间站、实验载体或报道媒体当作执行单位/);
+  assert.match(wire.messages[0].content, /组织原名和相应动作.*产品名含厂商品牌.*全称与简称/);
   const request = generationInput(
     source,
     stage.prompt,

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import type { AutomaticPublicationResult } from '@/lib/automatic-publication';
 import {
   editorialMissing,
   editorialNames,
@@ -264,7 +265,35 @@ export function EditorialPublicationEditor({
       if (!result.response.ok) throw new Error('automatic_publication_unconfirmed');
       const current = await api(endpoint, { cache: 'no-store' });
       if (!current.response.ok) throw new Error('publication_read_failed');
-      adopt(current.body as EditorialDashboard);
+      const latest = current.body as EditorialDashboard;
+      const attempt = result.body as AutomaticPublicationResult;
+      const refusal =
+        attempt.state === 'processed' &&
+        attempt.candidates.find(
+          (item) =>
+            item.index === candidateIndex &&
+            item.status === 'needs_attention' &&
+            item.writeRejected,
+        );
+      // The GET is authoritative for persisted edits. A fresh preview cannot
+      // detect a refusal that was only visible inside the publication transaction.
+      if (
+        refusal &&
+        refusal.reasons.length &&
+        latest.action === null &&
+        latest.revision === 0 &&
+        latest.automaticPublication?.eligible &&
+        latest.automaticPublication.status === 'pending' &&
+        latest.materialHash === data.materialHash &&
+        JSON.stringify(latest.sourceOptions) === JSON.stringify(data.sourceOptions)
+      ) {
+        latest.automaticPublication = {
+          ...latest.automaticPublication,
+          status: 'needs_attention',
+          reasons: refusal.reasons,
+        };
+      }
+      adopt(latest);
       setNeedsRefresh(false);
       setNotice(
         current.body.action === 'publish'

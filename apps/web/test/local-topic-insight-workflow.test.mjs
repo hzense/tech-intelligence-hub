@@ -84,6 +84,8 @@ async function compile() {
     '../lib/server/import-service': `export async function executeImportAdmin(){${unexpected}} export async function runImportItem(){${unexpected}}`,
     '../lib/import-admission': `export function importAdmissionCode(){${unexpected}}`,
     '../lib/server/signal-generation': `export async function executeGeneration(){${unexpected}} export async function failQueuedGeneration(){${unexpected}} export async function queueGeneration(){${unexpected}}`,
+    './publication-recheck':
+      'export async function recheckPublicationStep(){throw Error("unexpected publication recheck")}',
     './signal-generation': `export async function signalGenerationWorkflow(){${unexpected}}`,
     './local-signal-generation': `export async function localSignalGenerationWorkflow(){${unexpected}}`,
     '../lib/automatic-publication': 'export const automaticPublicationAvailable=()=>false;',

@@ -420,6 +420,8 @@ test('real automation workflow carries its unchanged hash IDs through the real g
       export async function queueGeneration(owner,id){return globalThis.__identityWorkflow.queue(owner,id)}
       export async function failQueuedGeneration(){throw Error('unexpected dispatch failure')}
     `,
+    './publication-recheck':
+      'export async function recheckPublicationStep(){throw Error("unexpected publication recheck")}',
     './signal-generation':
       'export async function signalGenerationWorkflow(){throw Error("scheduler must not execute a worker")}',
     '../lib/server/source-discovery':

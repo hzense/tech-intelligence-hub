@@ -44,6 +44,8 @@ async function loadDispatchers() {
       export async function deleteGeneration(){}
       export async function inspectGenerationInput(){}
     `,
+    './publication-recheck':
+      'export async function recheckPublicationStep(){throw Error("unexpected publication recheck")}',
     './signal-generation': 'export async function signalGenerationWorkflow(){}',
     './local-topic-insight':
       'export async function runLocalTopicInsightStep(){return "local_topic_completed"}',

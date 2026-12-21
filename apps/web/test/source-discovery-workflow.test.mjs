@@ -62,6 +62,8 @@ test('source discovery orchestrates originals and private candidates without dro
       export async function queueGeneration(_owner,id){const f=globalThis.__sourceFlow;f.queued.push(id);if(f.switchToMockAfterQueue)process.env.HZENSE_LOCAL_AI_MODE='mock';if(f.queueErrors[id])throw Object.assign(Error('queue failed'),{code:f.queueErrors[id]});return f.queueReceipts[id]??{status:'pending',progress_phase:'queued',progress_at:new Date('2026-10-02T12:00:00.123Z')}}
       export async function failQueuedGeneration(owner,id,queuedAt){const f=globalThis.__sourceFlow;f.closedQueues.push([owner,id,queuedAt]);if(f.cleanupError)throw Error('cleanup unavailable')}
     `,
+    './publication-recheck':
+      'export async function recheckPublicationStep(){throw Error("unexpected publication recheck")}',
     './signal-generation': 'export async function signalGenerationWorkflow(){}',
     './local-signal-generation': 'export async function localSignalGenerationWorkflow(){}',
     './local-topic-insight':

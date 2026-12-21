@@ -15,6 +15,7 @@ import {
 import { start } from 'workflow/api';
 import { signalGenerationWorkflow } from './signal-generation';
 import { localSignalGenerationWorkflow } from './local-signal-generation';
+import { recheckPublicationStep } from './publication-recheck';
 import { runLocalTopicInsightStep } from './local-topic-insight';
 import {
   isLocalAutomationSchedulerEnabled,
@@ -276,6 +277,16 @@ export async function automationWorkflow(owner: string, id: string) {
       }
     }
     return status;
+  } finally {
+    // The collection and its billing are already settled. Never turn a
+    // publication outage into another discovery or generation attempt.
+    if (run.recheck) {
+      try {
+        await recheckPublicationStep(owner, run.id);
+      } catch {
+        // The isolated step records the failure. A later schedule can try again.
+      }
+    }
   }
 }
 
@@ -345,7 +356,19 @@ async function claim(owner: string, id: string) {
     id,
     limits: automationLimits(),
   });
-  return run ? { id: run.id, kind: run.snapshot.kind, lease_token: run.lease_token, local } : null;
+  return run
+    ? {
+        id: run.id,
+        kind: run.snapshot.kind,
+        lease_token: run.lease_token,
+        local,
+        recheck:
+          run.trigger === 'scheduled' &&
+          run.snapshot.kind === 'source_collection' &&
+          run.snapshot.publicationMode === 'automatic' &&
+          !!run.snapshot.discovery,
+      }
+    : null;
 }
 claim.maxRetries = 0;
 async function findSources(owner: string, id: string) {

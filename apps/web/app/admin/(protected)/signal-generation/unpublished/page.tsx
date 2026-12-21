@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { PublicationRecheck } from '@/components/publication-recheck';
 import controls from '@/components/admin-controls.module.css';
 import table from '@/components/admin-task-table.module.css';
 import generation from '@/components/admin-signal-generation.module.css';
@@ -49,6 +50,7 @@ export default async function UnpublishedCandidatesPage({
           {result ? `共 ${result.total} 条` : '数量待核对'}
         </span>
       </div>
+      {result && <PublicationRecheck key={page} candidates={result.candidates} />}
       {!result ? (
         <p role="alert">暂时无法核对发布状态，请刷新重试。</p>
       ) : result.candidates.length > 0 ? (

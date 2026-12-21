@@ -437,7 +437,27 @@ test('permanent validation errors are isolated; uncertain commits fail only publ
   await assert.rejects(publish('owner', id), /^Error: automatic_publication_unavailable$/);
   assert.equal(state.run.status, 'completed');
 });
-test('retry endpoint requires same-origin authenticated POST and only run identity', async () => {
+test('duplicate history prevents publication for that candidate only, with a safe reason', async () => {
+  const { state } = setup();
+  state.run.result.candidates.push({ ...state.run.result.candidates[0], index: 1 });
+  const publish = createAutomaticPublisher({
+    enabled: () => true,
+    run: async () => state.run,
+    read: async () => dashboard(),
+    publish: async (_owner, request) => {
+      if (request.candidateIndex === 0)
+        throw Object.assign(new Error('private data'), { code: 'automatic_publication_duplicate' });
+    },
+  });
+  const result = await publish('owner', id);
+  const [blocked, published] = result.candidates;
+  assert.equal(blocked.status, 'needs_attention');
+  assert.equal(blocked.writeRejected, true);
+  assert.match(blocked.reasons[0], /阻止重复自动发布/);
+  assert.doesNotMatch(blocked.reasons[0], /private data/);
+  assert.deepEqual(published, { index: 1, status: 'published', reasons: [] });
+});
+test('retry endpoint accepts only authenticated same-origin run identity and optional bounded indexes', async () => {
   const calls = [];
   let authenticated = true;
   const handler = createAutomaticPublicationHandler({
@@ -461,6 +481,11 @@ test('retry endpoint requires same-origin authenticated POST and only run identi
     });
   assert.equal((await handler(request({ runId: id }))).status, 200);
   assert.deepEqual(calls, [['owner', id]]);
+  for (const indexes of [null, [], [1, 1], ['0'], [0, 5], [-1], [1.5], '1']) {
+    assert.equal((await handler(request({ runId: id, indexes }))).status, 400);
+  }
+  assert.equal((await handler(request({ runId: id, indexes: [1, 3] }))).status, 200);
+  assert.deepEqual(calls.pop(), ['owner', id, [1, 3]]);
   assert.equal((await handler(request({ runId: id, automatic: true }))).status, 400);
   assert.equal((await handler(request({}, {}, 'GET'))).status, 405);
   assert.equal(
@@ -488,4 +513,16 @@ test('both local and production workflows run separate retriable publication aft
   assert.match(production, /await runAutomaticPublicationStep\(owner, id\)/);
   assert.match(step, /runAutomaticPublicationStep\.maxRetries = 3/);
   assert.doesNotMatch(step, /executeGeneration|invokeSignalGeneration|apiKey/);
+});
+
+test('page recheck is limited to visible indexes, including when a task spans two pages', async () => {
+  const { state, publish } = setup();
+  state.run.result.candidates.push({ ...state.run.result.candidates[0], index: 1 });
+  assert.deepEqual((await publish('owner', id, [])).candidates, []);
+  const result = await publish('owner', id, [1]);
+  assert.deepEqual(
+    result.candidates.map((c) => c.index),
+    [1],
+  );
+  assert.equal(state.calls.filter(([kind]) => kind === 'publish').length, 1);
 });

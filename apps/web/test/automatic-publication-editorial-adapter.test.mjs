@@ -296,6 +296,45 @@ function articleWithSeparateMetadata(state, date = '2026-10-25') {
   }));
 }
 
+test('historical publication reconciles a reviewed organization alias without editing the original or bypassing the catalog', async (t) => {
+  const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
+  articleWithSeparateMetadata(state);
+  const { run } = state;
+  const quote = 'Amazon Web Services launched a new service.';
+  run.snapshot.source.fragments[0].text = quote;
+  run.source_hash = signalGenerationSourceHash(run.snapshot.source);
+  const candidate = run.result.candidates[0];
+  Object.assign(candidate, {
+    title: 'AWS 发布新服务',
+    summary: 'AWS 公布了新服务。',
+    organizations: ['AWS'],
+    claims: [{ text: 'AWS 发布新服务。', evidence: [{ fragment_id: 'fragment-1', quote }] }],
+  });
+  const original = structuredClone(run);
+  const entity = {
+    id: 'company-aws',
+    name: 'Amazon Web Services (AWS)',
+    type: 'company',
+    status: 'active',
+    aliases: [],
+  };
+  state.entities = [entity, { ...entity, id: 'company-aws-copy', name: 'AWS' }];
+  const blocked = await publishGeneratedSignals(owner, runId);
+  assert.equal(blocked.candidates[0].status, 'needs_attention');
+  assert.match(blocked.candidates[0].reasons.join(' '), /资源身份/);
+  assert.equal(state.writes.length, 0);
+  state.entities = [entity];
+  const ready = await editorialDashboard(owner, runId, 0);
+  assert.deepEqual(ready.missingResourceDetails, []);
+  assert.equal(ready.automaticPublication.status, 'pending');
+  assert.deepEqual(ready.content.organizations, ['Amazon Web Services']);
+  assert.equal(ready.content.resources[0].entity_id, entity.id);
+  assert.equal(ready.content.resources[0].evidence[0].quote, quote);
+  assert.equal((await publishGeneratedSignals(owner, runId)).candidates[0].status, 'published');
+  assert.equal(state.writes.length, 1);
+  assert.deepEqual(run, original);
+});
+
 test('historical review uses the full pinned article date and exact participant evidence without mutating the run', async (t) => {
   const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
   articleWithSeparateMetadata(state);
@@ -315,6 +354,41 @@ test('historical review uses the full pinned article date and exact participant 
   assert.equal(state.writes[0].request.content.eventDate, '2026-10-25');
   assert.equal(state.writes[0].request.content.resources[0].entity_id, 'institution-nasa');
   assert.deepEqual(state.run, original);
+});
+
+test('historical document date needs local corroboration and remains subject to the pinned window', async (t) => {
+  const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
+  articleWithSeparateMetadata(state);
+  const { run } = state;
+  const [body, metadata] = run.snapshot.source.fragments;
+  const claim = body.text;
+  body.locator.region = 'paragraphs 1-3';
+  metadata.locator.region = 'html document; publication metadata';
+  Object.assign(run.result.candidates[0], {
+    event_date: '2026-10-25',
+    event_date_evidence: [{ fragment_id: metadata.id, quote: metadata.text }],
+  });
+  run.source_hash = signalGenerationSourceHash(run.snapshot.source);
+  const unbound = await publishGeneratedSignals(owner, runId);
+  assert.match(unbound.candidates[0].reasons.join(' '), /发布日期证据/);
+  body.text = ['Research news', 'Published: Oct 25, 2026', claim].join('\n\n');
+  run.source_hash = signalGenerationSourceHash(run.snapshot.source);
+  const pinned = run.snapshot.publication.collection;
+  run.snapshot.publication.collection = {
+    ...pinned,
+    windowStart: '2026-10-22T00:00:37.200Z',
+    windowEnd: '2026-10-24T00:00:37.200Z',
+  };
+  const stale = await publishGeneratedSignals(owner, runId);
+  assert.match(stale.candidates[0].reasons.join(' '), /不在本次采集范围/);
+  assert.equal(state.writes.length, 0);
+  run.snapshot.publication.collection = pinned;
+  const original = structuredClone(run);
+  const preview = await editorialDashboard(owner, runId, 0);
+  assert.equal(preview.automaticPublication.status, 'pending');
+  assert.equal((await publishGeneratedSignals(owner, runId)).candidates[0].status, 'published');
+  assert.equal(state.writes.length, 1);
+  assert.deepEqual(run, original);
 });
 
 for (const field of ['person', 'date']) {

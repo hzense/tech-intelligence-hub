@@ -177,8 +177,34 @@ export type AutomaticPublicationResult = {
     index: number;
     status: 'published' | 'needs_attention' | 'skipped';
     reasons: string[];
+    writeRejected?: true;
   }>;
 };
+
+const publicationRefusals = new Map([
+  ['revision_conflict', '发布记录已更新，请重新读取。'],
+  ['request_id_conflict', '本次发布与已有请求不一致，请核对发布记录。'],
+  ['material_changed', '候选材料已变化，请重新读取并核对。'],
+  ['confirmation_required', '发布资料尚未齐全，请核对后人工确认。'],
+  ['chinese_content_required', '标题和摘要须以中文为主，可保留英文专有名词；修改后再发布。'],
+  ['resource_details_incomplete', '请补全关联人物或组织的资源资料。'],
+  ['resource_identity_ambiguous', '存在同名资源，请核对并选择正确身份。'],
+  ['resource_source_required', '请核对人物和组织对应的公开来源。'],
+  ['entity_reference_invalid', '所选资源已不可用，请核对资源身份。'],
+  ['topic_reference_invalid', '领域标签已变更，请重新选择。'],
+  ['excluded_person', '人物不收录国家元首或政府首脑，请核对人物信息。'],
+  ['automatic_publication_invalid', '自动发布条件不满足，请核对原任务。'],
+  ['automatic_publication_not_authorized', '此任务未授权自动发布。'],
+  ['automatic_publication_source_invalid', '公开来源与原任务授权的链接不一致。'],
+  [
+    'automatic_publication_date_out_of_window',
+    '原文发布日期不在本次采集范围内；保留为候选，不自动发布。',
+  ],
+  [
+    'automatic_publication_duplicate',
+    '同一来源、同一发布日期的同名信号曾经发布，已阻止重复自动发布。',
+  ],
+]);
 
 export function createAutomaticPublisher(deps: {
   enabled(): boolean;
@@ -186,7 +212,11 @@ export function createAutomaticPublisher(deps: {
   read(owner: string, runId: string, index: number): Promise<EditorialDashboard>;
   publish(owner: string, request: Record<string, unknown>): Promise<unknown>;
 }) {
-  return async (owner: string, runId: string): Promise<AutomaticPublicationResult> => {
+  return async (
+    owner: string,
+    runId: string,
+    selected?: readonly number[],
+  ): Promise<AutomaticPublicationResult> => {
     if (!deps.enabled()) return { state: 'disabled', candidates: [] };
     const run = await deps.run(owner, runId);
     const policy = automaticPublicationPolicy(run.snapshot.publication);
@@ -214,6 +244,7 @@ export function createAutomaticPublisher(deps: {
     }
     const candidates: AutomaticPublicationResult['candidates'] = [];
     for (const index of indexes) {
+      if (selected && !selected.includes(index)) continue;
       // No dependency invokes a model. Each candidate has its own atomic receipt.
       const dashboard = await deps.read(owner, runId, index);
       const { state, content } = automaticPublicationPreview(dashboard, policy, deps.enabled());
@@ -247,36 +278,13 @@ export function createAutomaticPublisher(deps: {
           error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
         // Infrastructure/uncertain commits are retried by the publication step,
         // never by re-running the paid generation step.
-        if (
-          ![
-            'revision_conflict',
-            'request_id_conflict',
-            'material_changed',
-            'confirmation_required',
-            'chinese_content_required',
-            'resource_details_incomplete',
-            'resource_identity_ambiguous',
-            'resource_source_required',
-            'entity_reference_invalid',
-            'topic_reference_invalid',
-            'excluded_person',
-            'automatic_publication_invalid',
-            'automatic_publication_not_authorized',
-            'automatic_publication_source_invalid',
-            'automatic_publication_date_out_of_window',
-          ].includes(code)
-        )
-          throw new Error('automatic_publication_unavailable');
+        const reason = publicationRefusals.get(code);
+        if (!reason) throw new Error('automatic_publication_unavailable');
         candidates.push({
           index,
           status: 'needs_attention',
-          reasons: [
-            code === 'automatic_publication_date_out_of_window'
-              ? '原文发布日期不在本次采集范围内；保留为候选，不自动发布。'
-              : code === 'chinese_content_required'
-                ? '标题和摘要须以中文为主，可保留英文专有名词；修改后再发布。'
-                : '发布条件已变化或存在人工处理，请重新读取并核对。',
-          ],
+          reasons: [reason],
+          writeRejected: true,
         });
       }
     }

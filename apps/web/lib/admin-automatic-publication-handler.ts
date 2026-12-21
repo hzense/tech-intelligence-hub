@@ -4,7 +4,7 @@ import { importResponse, readImportJSON } from './import-io.ts';
 export function createAutomaticPublicationHandler(deps: {
   session(): Promise<{ user: { id: string } } | null>;
   origin(): string | undefined;
-  publish(owner: string, runId: string): Promise<unknown>;
+  publish(owner: string, runId: string, indexes?: number[]): Promise<unknown>;
 }) {
   return async (request: Request) => {
     try {
@@ -26,13 +26,25 @@ export function createAutomaticPublicationHandler(deps: {
         !body ||
         typeof body !== 'object' ||
         Array.isArray(body) ||
-        Object.keys(body).join(',') !== 'runId' ||
+        Object.keys(body).some((key) => key !== 'runId' && key !== 'indexes') ||
         !('runId' in body) ||
         typeof body.runId !== 'string' ||
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(body.runId)
       )
         return importResponse({ error: 'invalid_request' }, 400);
-      return importResponse(await deps.publish(session.user.id, body.runId));
+      if (!('indexes' in body))
+        return importResponse(await deps.publish(session.user.id, body.runId));
+      // A caller can narrow a run to the visible page, never supply publication material.
+      const indexes = body.indexes;
+      if (
+        !Array.isArray(indexes) ||
+        !indexes.length ||
+        indexes.length > 5 ||
+        new Set(indexes).size !== indexes.length ||
+        indexes.some((index) => !Number.isInteger(index) || index < 0 || index > 4)
+      )
+        return importResponse({ error: 'invalid_request' }, 400);
+      return importResponse(await deps.publish(session.user.id, body.runId, indexes));
     } catch {
       return importResponse({ error: 'unavailable' }, 503);
     }
