@@ -54,6 +54,11 @@ function fixture({ initialConfig, initialRuns = [], onConfigLock } = {}) {
           run.snapshot.kind === 'source_collection' && run.snapshot.publicationMode === 'automatic'
             ? 'automatic'
             : 'manual',
+        ...(run.snapshot.kind === 'source_collection' &&
+        run.snapshot.publicationMode === 'automatic' &&
+        run.snapshot.autoVerify === true
+          ? { autoVerify: true }
+          : {}),
       },
       result: null,
     };
@@ -182,10 +187,53 @@ describe('optional source-collection publication policy', () => {
   });
 
   it.each(['manual', 'automatic'])('accepts and preserves explicit %s source policy', (mode) => {
-    expect(normalizeAutomationConfig({ ...base, publicationMode: mode })).toEqual({
+    expect(normalizeAutomationConfig({ ...base, publicationMode: mode })).toStrictEqual({
       ...base,
       publicationMode: mode,
     });
+  });
+
+  it.each([null, undefined, false, 1, 'true', {}, []])(
+    'rejects any explicit autoVerify other than literal true: %j',
+    (autoVerify) => {
+      expect(() =>
+        normalizeAutomationConfig({ ...base, publicationMode: 'automatic', autoVerify }),
+      ).toThrow('invalid_request');
+    },
+  );
+
+  it('only accepts verification for discovery with automatic publication', () => {
+    const fixedUrl = {
+      ...base,
+      sourceUrls: ['https://example.com/news'],
+      publicationMode: 'automatic',
+    };
+    delete fixedUrl.discovery;
+    const insight = { ...base, kind: 'topic_insight', topicIds: ['topic-ai'] };
+    delete insight.discovery;
+    for (const config of [base, { ...base, publicationMode: 'manual' }, fixedUrl, insight]) {
+      expect(normalizeAutomationConfig(config)).toStrictEqual(config);
+      expect(() => normalizeAutomationConfig({ ...config, autoVerify: true })).toThrow(
+        'invalid_request',
+      );
+    }
+  });
+
+  it('pins verification to the saved discovery revision, including same-ID replay after opt-out', async () => {
+    const f = fixture();
+    const ordinary = { ...base, publicationMode: 'automatic' };
+    const verified = { ...ordinary, autoVerify: true };
+    const first = await save(f, verified);
+    expect(first.config).toStrictEqual(verified);
+    expect(
+      (await readAutomationDashboard({ pool: f.pool, owner })).configs[0].config,
+    ).toStrictEqual(verified);
+    const requestId = randomUUID();
+    expect((await trigger(f, requestId)).run.snapshot).toStrictEqual(verified);
+    await save(f, ordinary, first.revision);
+    expect((await trigger(f, requestId)).run.snapshot).toStrictEqual(verified);
+    f.runs[0].status = 'completed';
+    expect((await trigger(f, randomUUID(), 2)).run.snapshot).toStrictEqual(ordinary);
   });
 
   it.each([null, undefined, true, false, 1, '', 'auto', 'Automatic', 'automatic ', {}, []])(
@@ -383,10 +431,20 @@ describe('optional source-collection publication policy', () => {
     },
   );
 
-  it.each([undefined, 'manual', 'automatic'])(
-    'projects only safe %s policy metadata for dashboard and detail',
-    async (mode) => {
-      const config = { ...base, ...(mode === undefined ? {} : { publicationMode: mode }) };
+  it.each([
+    [undefined, false],
+    ['manual', false],
+    ['automatic', false],
+    ['automatic', true],
+  ])(
+    'projects only safe %s policy metadata for dashboard and detail (verification %s)',
+    async (mode, verify) => {
+      const optIn = verify ? { autoVerify: true } : {};
+      const config = {
+        ...base,
+        ...(mode === undefined ? {} : { publicationMode: mode }),
+        ...optIn,
+      };
       const f = fixture({ initialConfig: configRow(config) });
       const { run } = await trigger(f);
       const dashboard = await readAutomationDashboard({ pool: f.pool, owner });
@@ -396,6 +454,7 @@ describe('optional source-collection publication policy', () => {
           name: base.name,
           kind: base.kind,
           publicationMode: mode ?? 'manual',
+          ...optIn,
         });
         expect(display).not.toHaveProperty('config_snapshot');
         expect(display.snapshot).not.toHaveProperty('discovery');
@@ -412,8 +471,12 @@ describe('optional source-collection publication policy', () => {
           "'publicationMode',CASE WHEN snapshot->>'publicationMode'='automatic'",
         );
         expect(sql).toContain(
-          "AND snapshot->>'kind'='source_collection' THEN 'automatic' ELSE 'manual' END) AS snapshot",
+          "AND snapshot->>'kind'='source_collection' THEN 'automatic' ELSE 'manual' END)",
         );
+        expect(sql).toContain(
+          `CASE WHEN snapshot @> '{"kind":"source_collection","publicationMode":"automatic","autoVerify":true}'`,
+        );
+        expect(sql).toContain(`THEN '{"autoVerify":true}'::jsonb ELSE '{}'::jsonb END AS snapshot`);
         expect(sql).not.toMatch(/SELECT\s+(?:\*|snapshot\b)/);
       }
     },

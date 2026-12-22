@@ -41,7 +41,9 @@ const publicRunColumns = `id,status,phase,error_code,created_at,finished_at,
     THEN to_jsonb(reserved_microusd) END AS reserved_microusd,
   jsonb_build_object('name',snapshot->'name','kind',snapshot->'kind',
     'publicationMode',CASE WHEN snapshot->>'publicationMode'='automatic'
-      AND snapshot->>'kind'='source_collection' THEN 'automatic' ELSE 'manual' END) AS snapshot`;
+      AND snapshot->>'kind'='source_collection' THEN 'automatic' ELSE 'manual' END)
+    || CASE WHEN snapshot @> '{"kind":"source_collection","publicationMode":"automatic","autoVerify":true}'
+      THEN '{"autoVerify":true}'::jsonb ELSE '{}'::jsonb END AS snapshot`;
 // Match the bounded, first-valid-receipt-per-item presentation reader. Only
 // scalar counts leave PostgreSQL; raw diagnostics remain detail-only.
 const sourceReceiptCount = (phase, code) => `(

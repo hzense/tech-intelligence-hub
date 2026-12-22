@@ -103,7 +103,7 @@ test(
           id uuid PRIMARY KEY DEFAULT gen_random_uuid(), owner_id text NOT NULL,
           budget_day date, status text NOT NULL, reserved_microusd bigint NOT NULL,
           charged_microusd bigint NOT NULL, generation_version text NOT NULL,
-          deleted_at timestamptz, finished_at timestamptz, result jsonb
+          deleted_at timestamptz, finished_at timestamptz, result jsonb, snapshot jsonb NOT NULL DEFAULT '{}'
         );
         CREATE TABLE public.editorial_signal_revisions (
           run_id uuid NOT NULL, owner_id text NOT NULL, candidate_index integer NOT NULL,
@@ -391,10 +391,12 @@ test(
           const empty = await readStats();
           assert.deepEqual(await readUnpublishedCandidates(owner, pool, pool, 1), {
             candidates: [],
+            expired: 0,
             total: 0,
           });
           assert.deepEqual(await readUnpublishedCandidates(owner, pool, pool), {
             candidates: [],
+            expired: 0,
             total: 0,
           });
           const midnight = (
@@ -417,7 +419,7 @@ test(
             failed: 0,
             candidates: 0,
             todayCandidates: 0,
-            publication: { pending: 0, published: 0, withdrawn: 0, days: emptyDays },
+            publication: { expired: 0, pending: 0, published: 0, withdrawn: 0, days: emptyDays },
           });
           const id = randomUUID();
           const candidates = [0, 1, 2, 3].map((index) => ({
@@ -464,6 +466,7 @@ test(
             candidates: 5,
             todayCandidates: 4,
             publication: {
+              expired: 0,
               pending: 2,
               published: 2,
               withdrawn: 1,
@@ -494,9 +497,14 @@ test(
             { runId: id, index: 2, title: '修订后的标题', status: 'draft' },
             { runId: id, index: 3, title: '原始候选 3', status: 'unpublished' },
           ];
-          assert.deepEqual(await readPage(1), { candidates: originalPending, total: 2 });
+          assert.deepEqual(await readPage(1), {
+            candidates: originalPending,
+            expired: 0,
+            total: 2,
+          });
           assert.deepEqual(await readPage(), {
             candidates: [],
+            expired: 0,
             total: expected.publication.pending,
           });
           // Newer tasks fill the first page; the older pending candidates remain reachable.
@@ -515,8 +523,12 @@ test(
           const first = await readPage(1);
           assert.equal(first.candidates.length, unpublishedPageSize);
           assert.equal(first.total, unpublishedPageSize + 2);
-          assert.deepEqual(await readPage(2), { candidates: originalPending, total: first.total });
-          assert.deepEqual(await readPage(3), { candidates: [], total: first.total });
+          assert.deepEqual(await readPage(2), {
+            candidates: originalPending,
+            expired: 0,
+            total: first.total,
+          });
+          assert.deepEqual(await readPage(3), { candidates: [], expired: 0, total: first.total });
           await pool.query(
             `INSERT INTO public.editorial_signal_revisions
             (run_id,owner_id,candidate_index,revision,action) VALUES ($1,$2,2,2,'publish')`,
@@ -524,9 +536,112 @@ test(
           );
           assert.deepEqual(await readPage(2), {
             candidates: originalPending.slice(1),
+            expired: 0,
             total: unpublishedPageSize + 1,
           });
-          assert.deepEqual(await readPage(), { candidates: [], total: unpublishedPageSize + 1 });
+          assert.deepEqual(await readPage(), {
+            candidates: [],
+            expired: 0,
+            total: unpublishedPageSize + 1,
+          });
+        },
+      );
+      await t.test(
+        'archive requires a valid original window, matching evidence and no human action',
+        async () => {
+          await clear();
+          const sourceUrl = 'https://example.com/news';
+          const policy = {
+            mode: 'automatic',
+            policy: 'auto-publication-v1',
+            sourceUrls: [sourceUrl],
+            collection: {
+              runId: randomUUID(),
+              windowStart: '2026-11-01T22:30:00.000Z',
+              windowEnd: '2026-11-03T22:30:00.000Z',
+              sourceUrl,
+              discoveredPublishedAt: '2026-11-02',
+            },
+          };
+          const candidate = (index, date, quote = date) => ({
+            index,
+            title: '候选 ' + index,
+            classification: 'private',
+            status: 'needs_review',
+            date_basis: 'source_published',
+            event_date: date,
+            event_date_evidence: quote ? [{ fragment_id: 'fragment-1', quote }] : [],
+          });
+          const older = candidate(0, '2026-10-31', 'Published October 31, 2026');
+          const insertRun = async (candidates, publication = policy, overrides = {}) => {
+            const id = randomUUID();
+            await generation({
+              id,
+              result: { classification: 'private', candidates },
+              snapshot: { publication },
+              ...overrides,
+            });
+            return id;
+          };
+          const before = await insertRun([
+            older,
+            candidate(1, '2026-11-01'),
+            candidate(2, '2026-11-03'),
+            candidate(3, '2026-11-04'),
+          ]);
+          await insertRun([
+            candidate(0, null),
+            candidate(1, '2026-02-31'),
+            candidate(2, '2026-10-31', null),
+            candidate(3, '2026-10-31', 'Published 2026-10-01'),
+            { ...older, index: 4, date_basis: 'event' },
+          ]);
+          await insertRun([older], { ...policy, sourceUrls: ['https://example.com/different'] });
+          await insertRun([older], {
+            ...policy,
+            collection: { ...policy.collection, windowStart: '2026-02-31T22:30:00.000Z' },
+          });
+          await insertRun([older], { ...policy, mode: 'manual' });
+          await insertRun([older], policy, { owner_id: 'other' });
+          await insertRun([older], policy, { deleted_at: new Date() });
+          const revised = await insertRun([older, { ...older, index: 1 }, { ...older, index: 2 }]);
+          await pool.query(
+            `INSERT INTO public.editorial_signal_revisions
+          (run_id,owner_id,candidate_index,revision,action) VALUES
+          ($1,$2,0,1,'draft'),($1,$2,1,1,'publish'),($1,$2,2,1,'publish'),($1,$2,2,2,'withdraw')`,
+            [revised, owner],
+          );
+          const stats = await readSignalGenerationStats(owner, pool, restricted);
+          assert.equal(stats.candidates, 15);
+          assert.equal(stats.publication.pending, 11);
+          assert.equal(stats.publication.expired, 2);
+          assert.equal(stats.publication.published, 1);
+          assert.equal(stats.publication.withdrawn, 1);
+          const counts = await readUnpublishedCandidates(owner, pool, restricted);
+          assert.deepEqual(counts, { total: 11, expired: 2, candidates: [] });
+          const pending = await readUnpublishedCandidates(owner, pool, restricted, 1);
+          assert.equal(pending.candidates.length, 11);
+          assert.equal(pending.candidates.filter((c) => c.status === 'draft').length, 1);
+          const archive = await readUnpublishedCandidates(owner, pool, restricted, 1, 'expired');
+          assert.deepEqual(
+            archive.candidates.map((c) => [
+              c.runId,
+              c.index,
+              c.status,
+              c.expiry.date,
+              c.expiry.start,
+              c.expiry.end,
+            ]),
+            [
+              [before, 0, 'expired', '2026-10-31', '2026-11-01', '2026-11-03'],
+              [before, 3, 'expired', '2026-11-04', '2026-11-01', '2026-11-03'],
+            ],
+          );
+          assert.doesNotMatch(JSON.stringify(archive), /example.com|fragment-1|Published October/);
+          assert.deepEqual(
+            await readUnpublishedCandidates(owner, pool, restricted, 2, 'expired'),
+            counts,
+          );
         },
       );
     } finally {

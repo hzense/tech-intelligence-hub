@@ -121,3 +121,36 @@ test('a completed task with no accepted candidates has an empty available projec
   ]);
   assert.deepEqual(result[0].publication, { state: 'available', candidates: [] });
 });
+
+test('generation history checks expiry only for untouched candidates and never overrides a revision', async () => {
+  const results = await withGenerationPublications(
+    [run(1, [0, 1, 2, 3]), run(2)],
+    async () => [
+      {
+        run_id: id(1),
+        candidates: [receipt(0, 'draft'), receipt(1, 'publish'), receipt(2, 'withdraw')],
+      },
+      { run_id: id(2), candidates: [] },
+    ],
+    async (pending) => {
+      assert.deepEqual(pending, [
+        [id(1), 3],
+        [id(2), 0],
+      ]);
+      return { [id(1) + '/3']: { date: '2026-10-10' }, [id(1) + '/0']: { date: '2026-10-10' } };
+    },
+  );
+  assert.deepEqual(
+    results[0].publication.candidates.map((c) => c.status),
+    ['draft', 'published', 'withdrawn', 'expired'],
+  );
+  assert.equal(results[1].publication.candidates[0].status, 'unpublished');
+  const [unreadable] = await withGenerationPublications(
+    [run(3)],
+    async () => [{ run_id: id(3), candidates: [] }],
+    async () => {
+      throw Error('unavailable');
+    },
+  );
+  assert.deepEqual(unreadable.publication, unknown);
+});

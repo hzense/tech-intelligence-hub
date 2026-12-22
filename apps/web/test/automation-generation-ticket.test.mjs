@@ -24,6 +24,8 @@ test('automation queue receipts reach real child workflow and Sandbox admission 
     ),
   );
   const fixtures = {
+    verification:
+      'export async function verifyHeldCandidates(){throw Error("unexpected verification")}',
     automaticPublication:
       'export async function recheckPublicationStep(){throw Error("unexpected recheck")} export async function runAutomaticPublicationStep(){return {state:"disabled"}}',
     workflow: 'export async function sleep(){}',
@@ -82,6 +84,7 @@ test('automation queue receipts reach real child workflow and Sandbox admission 
   const mappings = {
     './publication-recheck': 'automaticPublication',
     './automatic-publication': 'automaticPublication',
+    './candidate-verification': 'verification',
     './local-topic-insight': 'localTopic',
     workflow: 'workflow',
     'workflow/api': 'api',

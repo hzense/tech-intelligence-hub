@@ -395,6 +395,8 @@ test('real automation workflow carries its unchanged hash IDs through the real g
   const workflowUrl = new URL('../workflows/automation.ts', import.meta.url);
   const workflowSource = await readFile(workflowUrl, 'utf8');
   const adapters = {
+    './candidate-verification':
+      'export async function verifyHeldCandidates(){throw Error("unexpected verification")}',
     './automatic-publication':
       'export async function runAutomaticPublicationStep(){return {state:"disabled"}}',
     workflow: 'export async function sleep(){throw Error("unexpected sleep")}',

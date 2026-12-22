@@ -53,7 +53,7 @@ describe('reviewed organization names at preview and commit', () => {
       });
     }
     for (const name of ['Cisco ASA', 'Microsoft Exchange']) {
-      expect((await preview(draft(name, 'company'), rows)).status).toBe('new');
+      expect((await preview(draft(name, 'company'), rows)).status).toBe('ambiguous');
     }
     expect(
       (await preview(draft('Cisco', 'company'), [...rows, entry('second', '思科', 'company')]))
@@ -63,8 +63,8 @@ describe('reviewed organization names at preview and commit', () => {
 
   it('resolves reviewed whole names including seed entries without rewriting evidence or hiding other matches', async () => {
     const option = await preview(draft('美国国家航空航天局'), [company, agency]);
-    expect(option.status).toBe('reuse');
-    expect(option.preferredId).toBe(agency.id);
+    expect(option.status).toBe('ambiguous');
+    expect(option).not.toHaveProperty('preferredId');
     expect(option.matches.map((row) => row.id)).toEqual([company.id, agency.id]);
     const cisa = entry('institution-cisa', 'Cybersecurity and Infrastructure Security Agency');
     expect(await preview(draft('CISA', 'company'), [], [cisa])).toMatchObject({
@@ -76,7 +76,7 @@ describe('reviewed organization names at preview and commit', () => {
         .status,
     ).toBe('reuse');
     expect((await preview(draft('NASA Ames'), [agency])).status).toBe('new');
-    expect((await preview(draft('NASA', 'person'), [agency])).status).toBe('new');
+    expect((await preview(draft('NASA', 'person'), [agency])).status).toBe('ambiguous');
     expect(
       (await preview(draft('AWS', 'company'), [entry('parent', 'Amazon', 'company')])).status,
     ).toBe('new');
@@ -104,16 +104,73 @@ describe('reviewed organization names at preview and commit', () => {
     ).toBe('ambiguous');
   });
 
+  it('resolves an approved name only when every match belongs to one active ID', async () => {
+    const aws = entry('company-aws', 'Amazon Web Services (AWS)', 'company');
+    const cisa = entry('agency-cisa', 'US Cybersecurity and Infrastructure Security Agency');
+    for (const [resource, canonical] of [
+      [draft('AWS', 'company'), aws],
+      [draft('美国网络安全与基础设施安全局'), cisa],
+      [draft('CISA', 'company'), cisa],
+    ]) {
+      const seed = { ...canonical, name: resource.name };
+      expect(await preview(resource, [canonical], [seed])).toMatchObject({
+        status: 'reuse',
+        matches: [{ id: canonical.id, type: canonical.type }],
+      });
+      for (const type of ['company', 'institution', 'person', 'product']) {
+        expect(
+          (await preview(resource, [canonical], [{ ...seed, type, id: 'another-id' }])).status,
+        ).toBe('ambiguous');
+      }
+    }
+    expect((await preview(draft('CISA', 'company'), [])).status).toBe('ambiguous');
+    expect(
+      (await preview(draft('Amazon', 'company'), [{ ...aws, aliases: ['Amazon'] }])).status,
+    ).toBe('ambiguous');
+    const unquoted = { ...draft('CISA', 'company'), evidence: draft('CISAX').evidence };
+    expect((await preview(unquoted, [cisa])).status).toBe('ambiguous');
+  });
+
+  it('blocks products and publications both as new organizations and as existing aliases', async () => {
+    for (const name of ['Nature Energy', '《Nature Energy》', 'Google Kubernetes Engine（GKE）']) {
+      const resource = draft(name, 'company');
+      expect(await preview(resource, [])).toMatchObject({ status: 'ambiguous', matches: [] });
+      const old = entry('old-company', name, 'company');
+      expect((await preview(resource, [old])).status).toBe('ambiguous');
+      for (const rows of [[], [old]]) {
+        const client = {
+          query: async (sql) => {
+            if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+            if (sql.includes('FROM public.entities')) return { rows };
+            throw Error('unexpected write');
+          },
+        };
+        await expect(
+          registerEditorialResources({
+            client,
+            automatic: true,
+            resources: [{ ...resource, entity_id: rows.length ? old.id : '__new__' }],
+          }),
+        ).rejects.toThrow('resource_identity_ambiguous');
+      }
+    }
+    const product = { ...entry('product-one', 'Product', 'product'), aliases: ['Example App'] };
+    expect(await preview(draft('Example App', 'company'), [product])).toMatchObject({
+      status: 'ambiguous',
+      matches: [],
+    });
+  });
+
   it('re-resolves an existing ID under the catalog lock when an additional identity appeared', async () => {
     const resource = draft('NASA');
-    const before = await preview(resource, [agency, company]);
+    const before = await preview(resource, [agency]);
+    expect(before.status).toBe('reuse');
     const queries = [];
     const client = {
       query: async (sql) => {
         queries.push(sql);
         if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
-        if (sql.includes('FROM public.entities'))
-          return { rows: [agency, company, entry('second-agency', '美国宇航局')] };
+        if (sql.includes('FROM public.entities')) return { rows: [agency, company] };
         throw Error('unexpected write');
       },
     };
@@ -121,7 +178,7 @@ describe('reviewed organization names at preview and commit', () => {
       registerEditorialResources({
         client,
         automatic: true,
-        resources: [{ ...resource, entity_id: before.preferredId }],
+        resources: [{ ...resource, entity_id: before.matches[0].id }],
       }),
     ).rejects.toThrow('resource_identity_ambiguous');
     expect(queries).toHaveLength(2);
@@ -371,7 +428,7 @@ describe('generated resource publication contract', () => {
     });
     expect(preview.map((row) => [row.status, row.matches[0]?.id])).toEqual([
       ['reuse', 'company-one'],
-      ['reuse', 'person-one'],
+      ['ambiguous', 'person-one'],
     ]);
     expect(sql.every((query) => query.startsWith('SELECT'))).toBe(true);
     const ambiguous = await previewEditorialResources({
@@ -383,6 +440,6 @@ describe('generated resource publication contract', () => {
     });
     expect(ambiguous[0].status).toBe('ambiguous');
     expect(ambiguous[0].matches).toHaveLength(2);
-    expect(ambiguous[1].status).toBe('new');
+    expect(ambiguous[1].status).toBe('ambiguous');
   });
 });

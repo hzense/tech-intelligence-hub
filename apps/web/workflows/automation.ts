@@ -838,9 +838,16 @@ async function dispatchGeneration(owner: string, runId: string, generation: Gene
     assertLocalAutomationExecution('source_collection');
     const run = await store.readAutomationRun({ pool: automationPool, owner, id: runId });
     assertLocalAutomationRun(run, 'source_collection');
+    const args: [string, string, string, true?] = [owner, generation.id, generation.queuedAt];
+    if (
+      run.snapshot.discovery &&
+      run.snapshot.publicationMode === 'automatic' &&
+      run.snapshot.autoVerify === true
+    )
+      args.push(true);
     if (assertLocalAutomationExecution('source_collection'))
-      await start(localSignalGenerationWorkflow, [owner, generation.id, generation.queuedAt]);
-    else await start(signalGenerationWorkflow, [owner, generation.id, generation.queuedAt]);
+      await start(localSignalGenerationWorkflow, args);
+    else await start(signalGenerationWorkflow, args);
     return true;
   } catch (error) {
     // A lost acknowledgement may hide an accepted workflow. Only fail this

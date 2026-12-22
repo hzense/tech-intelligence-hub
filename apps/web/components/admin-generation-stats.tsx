@@ -18,7 +18,10 @@ export function AdminGenerationStats({ stats }: { stats?: SignalGenerationStats 
       </div>
       {stats ? (
         <>
-          <dl className={styles.computeMetrics} aria-label="候选发布状态">
+          <dl
+            className={`${styles.computeMetrics} ${styles.publicationMetrics}`}
+            aria-label="候选发布状态"
+          >
             <div>
               <dt>累计生成候选</dt>
               <dd>{stats.candidates}</dd>
@@ -30,6 +33,20 @@ export function AdminGenerationStats({ stats }: { stats?: SignalGenerationStats 
                   <span>{publication?.pending ?? '待核对'}</span>
                   <span>
                     只看未发布 <span aria-hidden="true">→</span>
+                  </span>
+                </a>
+              </dd>
+            </div>
+            <div>
+              <dt>已过期</dt>
+              <dd>
+                <a
+                  className={styles.pendingLink}
+                  href="/admin/signal-generation/unpublished?view=expired"
+                >
+                  <span>{publication?.expired ?? '待核对'}</span>
+                  <span>
+                    查看归档 <span aria-hidden="true">→</span>
                   </span>
                 </a>
               </dd>

@@ -9,6 +9,7 @@ export interface AutomationConfig {
   profileRevision: number | null;
   /** Source collection only. Missing on older configs/runs means manual review. */
   publicationMode?: 'manual' | 'automatic';
+  autoVerify?: true;
   /** Evidence lookback for automatically selected insight topics. Older configs default to seven days. */
   insightWindowDays?: number;
   discovery?: { keywords: string[]; lookbackDays: number; maxSources: number };

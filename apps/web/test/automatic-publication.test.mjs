@@ -509,7 +509,10 @@ test('both local and production workflows run separate retriable publication aft
     new URL('../workflows/automatic-publication.ts', import.meta.url),
     'utf8',
   );
-  assert.match(local, /result\.status === 'completed'.*runAutomaticPublicationStep/);
+  assert.match(
+    local,
+    /result\.status === 'completed'\) \{\s+const publication = await runAutomaticPublicationStep/,
+  );
   assert.match(production, /await runAutomaticPublicationStep\(owner, id\)/);
   assert.match(step, /runAutomaticPublicationStep\.maxRetries = 3/);
   assert.doesNotMatch(step, /executeGeneration|invokeSignalGeneration|apiKey/);

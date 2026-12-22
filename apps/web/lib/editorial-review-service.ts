@@ -33,6 +33,8 @@ type Material = {
   resourceCatalog?: EditorialMaterial['resourceCatalog'];
   publicationDateSuggestion?: EditorialDashboard['publicationDateSuggestion'];
   automaticEvidenceIssue?: string;
+  verificationBlocked?: string;
+  verificationStatus?: EditorialDashboard['verificationStatus'];
   resourceSourceOptions?: Array<{
     name: string;
     type: 'person' | 'company' | 'institution';
@@ -75,7 +77,12 @@ function identity(runId: unknown, index: unknown) {
 }
 export function createEditorialReviewService(deps: {
   enabled(): boolean;
-  material(owner: string, runId: string, index: number): Promise<Material>;
+  material(
+    owner: string,
+    runId: string,
+    index: number,
+    automaticWrite?: boolean,
+  ): Promise<Material>;
   topics(): Promise<EditorialContent['topics']>;
   read(owner: string, runId: string, index: number): Promise<Row | null>;
   save(
@@ -244,6 +251,10 @@ export function createEditorialReviewService(deps: {
               missingResourceDetails: material.missingResourceDetails ?? [],
             }),
         warnings,
+        ...(material.verificationBlocked
+          ? { verificationBlocked: material.verificationBlocked }
+          : {}),
+        ...(material.verificationStatus ? { verificationStatus: material.verificationStatus } : {}),
         ...(material.automaticEvidenceIssue
           ? { automaticEvidenceIssue: material.automaticEvidenceIssue }
           : {}),
@@ -330,6 +341,7 @@ export function createEditorialReviewService(deps: {
         owner,
         String(request.runId),
         Number(request.candidateIndex),
+        options?.automatic,
       );
       // Automatic preview and persistence read independently. A failed refresh
       // must not silently replace reviewed supplementary material with the

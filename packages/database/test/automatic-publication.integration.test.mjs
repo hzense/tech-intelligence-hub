@@ -474,12 +474,10 @@ suite('automatic publication: pinned opt-in and append-only post-publication cha
       return args;
     }
     await pool.query(
-      "INSERT INTO entities(id,type,name,status) VALUES('company-nasa','company','NASA','active'),('institution-nasa','institution','NASA','active')",
+      "INSERT INTO entities(id,type,name,status) VALUES('institution-nasa','institution','NASA','active')",
     );
     const args = await prepare();
     const pending = await prepare();
-    const wrongId = await prepare(resource, 'company-nasa');
-    await expect(saveEditorialSignal(wrongId)).rejects.toThrow('resource_identity_ambiguous');
     const wrongType = await prepare();
     wrongType.request.content.resources[0].type = 'institution';
     await expect(saveEditorialSignal(wrongType)).rejects.toThrow('material_changed');
@@ -488,8 +486,10 @@ suite('automatic publication: pinned opt-in and append-only post-publication cha
       { type: 'institution', entity_id: 'institution-nasa' },
     ]);
     await pool.query(
-      "INSERT INTO entities(id,type,name,status) VALUES('second-nasa','institution','美国宇航局','active')",
+      "INSERT INTO entities(id,type,name,status) VALUES('company-nasa','company','美国宇航局','active')",
     );
+    const wrongId = await prepare(resource, 'company-nasa');
+    await expect(saveEditorialSignal(wrongId)).rejects.toThrow('resource_identity_ambiguous');
     expect(await saveEditorialSignal(args)).toEqual(saved);
     await expect(saveEditorialSignal(pending)).rejects.toThrow('resource_identity_ambiguous');
     expect(
@@ -509,6 +509,7 @@ suite('automatic publication: pinned opt-in and append-only post-publication cha
     const newEntry = await prepare(
       {
         ...resource,
+        type: 'institution',
         name: 'QuTech',
         evidence: [{ fragment_id: 'f1', quote: 'QuTech released a new study.' }],
       },

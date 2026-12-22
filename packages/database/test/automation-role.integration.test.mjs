@@ -1914,7 +1914,7 @@ suite('automation role isolation and publication boundary', () => {
     'hides a finished unknown task configuration while preserving its %s and history',
     async (_label, costSource, expectedBudget) => {
       const operator = `finished-unknown-${randomUUID()}`;
-      const config = await save(operator, { publicationMode: 'automatic' });
+      const config = await save(operator, { publicationMode: 'automatic', autoVerify: true });
       const probeConfig = await save(`${operator}-probe`, {
         kind: 'topic_insight',
         topicIds: ['topic-ai'],
@@ -2018,11 +2018,13 @@ suite('automation role isolation and publication boundary', () => {
             name: config.config.name,
             kind: 'source_collection',
             publicationMode: 'automatic',
+            autoVerify: true,
           },
           result: { generationIds, failed: 1 },
         });
         expect(await readAutomationRunDetail({ pool, owner: operator, id })).toMatchObject({
           status: 'unknown',
+          snapshot: { autoVerify: true },
           result,
           charged_microusd: 27000,
           cost_source: costSource,

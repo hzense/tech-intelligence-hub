@@ -481,3 +481,20 @@ export function completeSourcePublicationDates(result, source) {
   });
   return { ...result, candidates };
 }
+
+/** Only unambiguous date quotations from an already validated source-publication reference. */
+export function publicationQuoteDate(quote) {
+  if (typeof quote !== 'string' || quote.length > 1000) return null;
+  const text = quote.trim();
+  const label = publicationLabel.exec(text);
+  if (label) return metadataDate(label[1]);
+  const field = /^([^\s]+):\s*([^\r\n]+)$/.exec(text);
+  if (
+    field &&
+    (field[1] === 'time[datetime]' || publicationMetaKeys.includes(field[1].toLowerCase()))
+  )
+    return metadataDate(field[2]);
+  const parts = paragraphs(text);
+  if (parts.length === 2 && readingTime.test(parts[0].text)) return parseDate(parts[1].text);
+  return metadataDate(text);
+}

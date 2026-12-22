@@ -4,7 +4,7 @@ export type GenerationPublication = {
   state: 'available' | 'unavailable';
   candidates: Array<{
     index: number;
-    status: 'unpublished' | 'draft' | 'published' | 'withdrawn';
+    status: 'unpublished' | 'draft' | 'published' | 'withdrawn' | 'expired';
     publicId: string | null;
   }>;
 };
@@ -89,6 +89,7 @@ function publicationForRun(
 export async function withGenerationPublications<T extends Run>(
   runs: T[],
   read: (runIds: string[]) => Promise<EditorialSignalStatus[]>,
+  readExpired?: (untouched: [string, number][]) => Promise<Record<string, unknown>>,
 ): Promise<Array<T & { publication?: GenerationPublication }>> {
   const completed = runs.filter((run) => run.status === 'completed');
   const indexes = new Map(completed.map((run) => [run.id, candidateIndexes(run)]));
@@ -109,15 +110,30 @@ export async function withGenerationPublications<T extends Run>(
       // Never hide private task history or manufacture an unpublished result.
     }
   }
+  const states = new Map<string, GenerationPublication>();
+  const untouched: [string, number][] = [];
+  for (const [id, accepted] of indexes) {
+    const state =
+      accepted && records ? publicationForRun(accepted, records.get(id)) : unavailable();
+    states.set(id, state);
+    for (const candidate of state.candidates)
+      if (candidate.status === 'unpublished') untouched.push([id, candidate.index]);
+  }
+  if (readExpired && untouched.length) {
+    const archive = await readExpired(untouched).catch(() => null);
+    for (const [id, index] of untouched) {
+      if (!archive) {
+        states.set(id, unavailable());
+        continue;
+      }
+      if (archive[id + '/' + index]) {
+        const candidate = states.get(id)?.candidates.find((c) => c.index === index);
+        if (candidate) candidate.status = 'expired';
+      }
+    }
+  }
   return runs.map((run) => {
     if (run.status !== 'completed') return run;
-    const acceptedIndexes = indexes.get(run.id);
-    return {
-      ...run,
-      publication:
-        acceptedIndexes && records
-          ? publicationForRun(acceptedIndexes, records.get(run.id))
-          : unavailable(),
-    };
+    return { ...run, publication: states.get(run.id) ?? unavailable() };
   });
 }

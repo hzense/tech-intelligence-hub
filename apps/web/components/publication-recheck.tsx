@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { UnpublishedCandidate } from '../lib/signal-generation-stats';
 import { publishPage, type RecheckRow } from '../lib/publication-batch';
+import { PublicationVerification } from './publication-verification';
 import controls from './admin-controls.module.css';
 
 export function PublicationRecheck({ candidates }: { candidates: UnpublishedCandidate[] }) {
@@ -86,6 +87,13 @@ export function PublicationRecheck({ candidates }: { candidates: UnpublishedCand
               {rows.map((row) => (
                 <li key={row.runId + '/' + row.index}>
                   {row.title || `候选 ${row.index + 1}`} · {row.reason}
+                  {row.canVerify === true && !busy && (
+                    <PublicationVerification
+                      runId={row.runId}
+                      index={row.index}
+                      title={row.title || `候选 ${row.index + 1}`}
+                    />
+                  )}
                 </li>
               ))}
             </ul>

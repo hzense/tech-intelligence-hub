@@ -117,7 +117,9 @@ test(
         res.statusCode = unpublishedTotal === null ? 503 : 200;
         res.end(
           JSON.stringify(
-            unpublishedTotal === null ? { error: 'unavailable' } : { total: unpublishedTotal },
+            unpublishedTotal === null
+              ? { error: 'unavailable' }
+              : { total: unpublishedTotal, expired: 3 },
           ),
         );
         return;
@@ -476,6 +478,12 @@ test(
           const region = page.getByRole('region', { name: '生成任务列表', exact: true });
           const link = region.getByRole('link', { name: /只看未发布/ });
           await expect(link).toHaveAccessibleName(/只看未发布\s*52 条/);
+          const archive = region.getByRole('link', { name: /已过期/ });
+          await expect(archive).toHaveAccessibleName(/已过期\s*3 条/);
+          await expect(archive).toHaveAttribute(
+            'href',
+            '/admin/signal-generation/unpublished?view=expired',
+          );
           await expect(link).toHaveAttribute('href', '/admin/signal-generation/unpublished');
           await expect(page.getByRole('link', { name: /只看未发布/ })).toHaveCount(1);
           for (const width of [1280, 375]) {
@@ -507,6 +515,7 @@ test(
           await refresh.click();
           await failure;
           await expect(link).toHaveAccessibleName(/只看未发布\s*待核对/);
+          await expect(archive).toHaveAccessibleName(/已过期\s*待核对/);
           assert.deepEqual(commands, []);
         } finally {
           await page.close();
@@ -820,6 +829,27 @@ test(
       },
     );
 
+    await t.test('expired candidates have independent summary and detail labels', async () => {
+      const page = await newPage();
+      try {
+        const run = publicationRun();
+        run.publication.candidates.find((c) => c.index === 4).status = 'expired';
+        runs = [run];
+        await page.goto(`${origin}/?off`);
+        await expect(page.getByRole('table', { name: /生成任务/ })).toContainText(
+          '候选 4 条 · 已发布 1 条 · 未发布 1 条 · 已撤回 1 条 · 已过期 1 条',
+        );
+        await page.getByText('更多操作', { exact: true }).click();
+        await page.getByRole('button', { name: '查看任务与私有候选', exact: true }).click();
+        await expect(
+          page
+            .getByRole('article', { name: '候选信号 5', exact: true })
+            .getByText('已过期', { exact: true }),
+        ).toBeVisible();
+      } finally {
+        await page.close();
+      }
+    });
     await t.test(
       'missing, unavailable or incomplete publication reads never label candidates as unpublished',
       async () => {

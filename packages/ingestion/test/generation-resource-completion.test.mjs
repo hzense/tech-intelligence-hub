@@ -303,6 +303,22 @@ test('a repeated description of an organization never establishes a proper name'
   }
 });
 
+test('a publisher or product cannot become a participant through a mistaken catalog entry', () => {
+  for (const name of ['Nature Energy', 'Google Kubernetes Engine', 'SemiAnalysis']) {
+    const text = name + ' announced new research.';
+    const { original, source } = fixture(text, { title: name + ' 发布新研究' });
+    expectNoOrganization(original, source);
+    const declared = fixture(text, { organizations: [name] });
+    expectNoOrganization(declared.original, source);
+  }
+  function expectNoOrganization(value, source) {
+    assert.equal(
+      completeGenerationResources(value, source, () => 'company'),
+      value,
+    );
+  }
+});
+
 test('derived references use trimmed, independently locatable quotes without changing the claim', () => {
   const sentence = 'NASA launched a new mission.';
   const quote = `  ${sentence}\n`;

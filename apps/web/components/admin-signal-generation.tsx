@@ -274,9 +274,11 @@ export function AdminSignalGeneration({
   const localSimulation = localMode && !localRealAi;
   const [data, setData] = useState<ListResponse>({ runs: [], profiles: [], batches: [] });
   const [listRevision, setListRevision] = useState(0);
-  const [unpublishedCount, setUnpublishedCount] = useState<{ key: string; total: number } | null>(
-    null,
-  );
+  const [unpublishedCount, setUnpublishedCount] = useState<{
+    key: string;
+    total: number;
+    expired: number;
+  } | null>(null);
   const [batchId, setBatchId] = useState('');
   const [itemId, setItemId] = useState('');
   const [profileId, setProfileId] = useState('');
@@ -378,10 +380,15 @@ export function AdminSignalGeneration({
       signal: controller.signal,
     })
       .then(async (response) => {
-        const total = response.ok ? (await response.json()).total : null;
+        const { total, expired } = response.ok ? await response.json() : {};
         if (!controller.signal.aborted)
           setUnpublishedCount(
-            Number.isSafeInteger(total) && total >= 0 ? { key: countKey, total } : null,
+            Number.isSafeInteger(total) &&
+              total >= 0 &&
+              Number.isSafeInteger(expired) &&
+              expired >= 0
+              ? { key: countKey, total, expired }
+              : null,
           );
       })
       .catch(() => {
@@ -1135,6 +1142,16 @@ export function AdminSignalGeneration({
             只看未发布
             <span className={styles.queueCount}>
               {unpublishedCount?.key === countKey ? `${unpublishedCount.total} 条` : '待核对'}
+            </span>
+          </Link>
+          <Link
+            className={styles.queueLink}
+            href="/admin/signal-generation/unpublished?view=expired"
+            prefetch={false}
+          >
+            已过期
+            <span className={styles.queueCount}>
+              {unpublishedCount?.key === countKey ? `${unpublishedCount.expired} 条` : '待核对'}
             </span>
           </Link>
         </div>

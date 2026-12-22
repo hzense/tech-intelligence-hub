@@ -7,6 +7,7 @@ import {
   previewEditorialResources,
 } from '../../../../packages/database/src/editorial-signal-store.mjs';
 import { createEditorialReviewService } from '../editorial-review-service';
+import { withinEnrichmentSize } from '../material-enrichment';
 import { generationRecord } from './signal-generation';
 import { buildCandidateReview, buildEnrichedCandidateReview } from '../candidate-review';
 import { listCandidateEnrichmentDtos } from './candidate-enrichment';
@@ -31,9 +32,11 @@ import {
 import {
   createClaimSourceMatcher,
   sourcePublicationDateEvidence,
+  publicationQuoteDate,
 } from '../../../../packages/ingestion/src/source-publication-date.mjs';
 import { completeGenerationResources } from '../../../../packages/ingestion/src/generation-resource-completion.mjs';
 import {
+  isNonOrganizationName,
   organizationNameKey,
   reviewedOrganizationType,
 } from '../../../../packages/ingestion/src/organization-aliases.mjs';
@@ -42,9 +45,10 @@ import {
   automaticPublicationPolicy,
   automaticPublicationPreview,
   createAutomaticPublisher,
+  verificationRequestId,
 } from '../automatic-publication';
 
-async function material(owner: string, runId: string, index: number) {
+async function material(owner: string, runId: string, index: number, automaticWrite = false) {
   const run = await generationRecord(owner, runId);
   const original = buildCandidateReview(run, index);
   // buildCandidateReview has validated the full snapshot and its hash. The
@@ -57,6 +61,10 @@ async function material(owner: string, runId: string, index: number) {
     ? sourcePublicationDateEvidence(original.candidate, source)
     : undefined;
   let candidate = original.candidate;
+  let onlineProposal = false;
+  let verificationStatus;
+  let verificationBlocked;
+  const verificationId = verificationRequestId(runId, index, original.materialHash);
   const warnings: string[] = [];
   try {
     const enrichments = await listCandidateEnrichmentDtos(
@@ -65,15 +73,26 @@ async function material(owner: string, runId: string, index: number) {
       index,
       original.materialHash,
     );
+    const verification = enrichments.find((row) => row.id === verificationId);
+    if (verification)
+      verificationStatus =
+        verification.error_code === 'outcome_unknown' ||
+        verification.error_code === 'enrichment_unknown'
+          ? ('unknown' as const)
+          : verification.status;
+    if (enrichments.some((row) => row.id !== verificationId))
+      verificationBlocked = '已有补全记录，请先核对该任务，不会重复计费。';
     const latest = enrichments.find(
       (row) => row.status === 'completed' && row.material_hash === original.materialHash,
     );
-    if (latest?.result?.candidate)
+    if (latest?.result?.candidate) {
+      onlineProposal = latest.id === verificationId;
       candidate = buildEnrichedCandidateReview(
         run,
         index,
         latest.result.candidate as Record<string, unknown>,
       ).candidate;
+    }
   } catch {
     warnings.push('历史 AI 补全暂不可读取，当前按原候选展示；可直接手动补充并确认。');
   }
@@ -83,12 +102,19 @@ async function material(owner: string, runId: string, index: number) {
   } catch {
     warnings.push('历史补证提案暂不可读取；不影响手动补充发布信息。');
   }
+  if (source && !verificationBlocked) {
+    if (prefill) verificationBlocked = '已有独立补证材料，请人工确认。';
+    else if (candidate.organizations.some(isNonOrganizationName))
+      verificationBlocked = '候选把产品或出版物列为组织，请人工核对。';
+    else if (!withinEnrichmentSize(source))
+      verificationBlocked = '原始资料超出补全模型的输入限制（48,000 字节），请人工核对。';
+  }
   const resourceCatalog =
     candidate.resources === undefined && prefill?.resources === undefined
       ? []
-      : (await getResourceEntries()).filter((resource) =>
-          ['person', 'company', 'institution'].includes(resource.type),
-        );
+      : // A product or publication can collide with an organization name.
+        // Keep those entries for collision detection, never as selectable identities.
+        await getResourceEntries();
   // Derive a proposal from the original's own citations only. Supplemental
   // sources have independent provenance and may not borrow the original URL.
   let loadedRevision: Awaited<ReturnType<typeof readEditorialSignal>> | undefined;
@@ -164,7 +190,17 @@ async function material(owner: string, runId: string, index: number) {
   let automaticEvidenceIssue: string | undefined;
   if (source) {
     const sameArticle = createClaimSourceMatcher(original.candidate, source);
-    if (candidate.event_date_evidence.some((ref) => !sameArticle(ref, 'date')))
+    if (
+      candidate.event_date &&
+      !original.candidate.event_date &&
+      publicationDateSuggestion?.date !== candidate.event_date &&
+      (!candidate.event_date_evidence.length ||
+        candidate.event_date_evidence.some(
+          (ref) => publicationQuoteDate(ref.quote) !== candidate.event_date,
+        ))
+    )
+      automaticEvidenceIssue = '补全日期缺少明确的原文发布日期证据，请人工核对。';
+    else if (candidate.event_date_evidence.some((ref) => !sameArticle(ref, 'date')))
       automaticEvidenceIssue = '发布日期证据与主张无法定位到同一篇原文，请人工核对。';
     else if (
       prefill?.resources === undefined &&
@@ -216,6 +252,41 @@ async function material(owner: string, runId: string, index: number) {
     : await readEditorialSourceOptions(owner, run, (o, b, i) =>
         readMaterialSupplement(importPool, o, b, i),
       );
+  // Never perform HTTP requests on dashboard reads. Repeat this check on
+  // every automatic write path, including subsequent free reconciliation.
+  if (automaticWrite && onlineProposal && !automaticEvidenceIssue) {
+    const policy = automaticPublicationPolicy(run.snapshot.publication);
+    const url = policy?.collection?.sourceUrl;
+    if (
+      !source ||
+      !url ||
+      !originalSourceOptions.includes(url) ||
+      policy?.sourceUrls.length !== 1 ||
+      prefill
+    )
+      automaticEvidenceIssue = '补全提案的原文绑定已变化，请人工核对。';
+    else {
+      const references = [
+        ...candidate.persons
+          .filter((person) => !original.candidate.persons.some((old) => old.name === person.name))
+          .flatMap((person) => person.evidence),
+        ...(candidate.resources ?? [])
+          .filter(
+            (resource) => !original.candidate.resources?.some((old) => old.name === resource.name),
+          )
+          .flatMap((resource) => resource.evidence),
+        ...(original.candidate.event_date === null ? candidate.event_date_evidence : []),
+      ];
+      const { verifyOnlineSource } = await import('../online-verification-source');
+      const status = await verifyOnlineSource(url, source, candidate, undefined, [
+        ...new Set(references.map((ref) => ref.quote)),
+      ]);
+      if (status !== 'verified') {
+        const code = 'online_' + status;
+        throw Object.assign(new Error(code), { code });
+      }
+    }
+  }
   const resourceSourceOptions =
     resources === undefined
       ? undefined
@@ -231,6 +302,8 @@ async function material(owner: string, runId: string, index: number) {
     ...(loadedRevision === undefined ? {} : { loadedRevision }),
     content,
     warnings,
+    ...(verificationBlocked ? { verificationBlocked } : {}),
+    ...(verificationStatus ? { verificationStatus } : {}),
     ...(automaticEvidenceIssue ? { automaticEvidenceIssue } : {}),
     ...(publicationDateSuggestion ? { publicationDateSuggestion } : {}),
     sourceOptions: [...new Set([...originalSourceOptions, ...(prefill?.sourceOptions ?? [])])],

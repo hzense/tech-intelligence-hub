@@ -11,6 +11,7 @@ import {
   completeSourcePublicationDates,
   createClaimSourceMatcher,
   sourcePublicationDateEvidence,
+  publicationQuoteDate,
 } from '../src/source-publication-date.mjs';
 
 const sourceFor = (...texts) =>
@@ -648,4 +649,25 @@ test('reviewing existing dates resolves the unique claim source without trusting
     ),
     undefined,
   );
+});
+
+test('archive date quotes must identify a real, unambiguous original date', () => {
+  for (const quote of [
+    '2026-12-01',
+    'Published on December 1, 2026',
+    '发布日期：2026年12月1日',
+    'article:published_time: 2026-12-01T22:30:00-05:00',
+    '3 min read\n\nDec. 1, 2026',
+  ])
+    assert.equal(publicationQuoteDate(quote), '2026-12-01', quote);
+  for (const quote of [
+    null,
+    '',
+    '2026-02-31',
+    'Updated 2026-12-01',
+    'Published December 1, 2026 or December 2, 2026',
+    'Company launched in 2026-12-01',
+    '3 min read',
+  ])
+    assert.equal(publicationQuoteDate(quote), null);
 });

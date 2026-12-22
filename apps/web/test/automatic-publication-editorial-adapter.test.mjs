@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { automationStableId } from '../../../packages/database/src/automation-contract.mjs';
 import { createRequire } from 'node:module';
 import process from 'node:process';
 import test from 'node:test';
@@ -86,6 +87,9 @@ function fixture() {
     saved: null,
     writes: [],
     enrichmentReads: 0,
+    online: [],
+    proposals: [],
+    checks: [],
     enrichmentFailAfter: Infinity,
     enrichmentAfterPreview: null,
     race: null,
@@ -146,16 +150,49 @@ async function compile() {
         return structuredClone(f.run);
       }
     `,
+    './import-fetch.ts': `
+      export async function fetchImportURL(url){
+        const f=globalThis.__automaticEditorialAdapter;
+        f.online.push(url);
+        f.onFetch?.();
+        if(f.webResult==='source_unavailable') throw Error('private');
+        const date=f.webResult==='date_conflict' ? '2026-10-19':'2026-10-20';
+        const text=f.webResult==='source_changed'?'Unrelated article':f.run.snapshot.source.fragments[0].text.replace(/^Published October 20, 2026[.] /,'');
+        const html='<meta name="datePublished" content="'+date+'"><article><p>'+text+'</p></article>';
+        return {format:'html',bytes:Buffer.from(html)};
+      }
+    `,
+    './automation-store-access': `
+      export const automationPool={connect:async()=>({
+        async query(sql,args){
+          const f=globalThis.__automaticEditorialAdapter;
+          f.checks.push({sql,args});
+          return {rows:f.authorized?[{trigger:'scheduled'}]:[]};
+        },release(){}
+      })};
+    `,
     './candidate-enrichment': `
+      export const candidateEnrichmentConfigured=()=>true;
+      export const failQueuedCandidateEnrichment=async()=>{};
+      export async function createCandidateEnrichment(owner,args){
+        const f=globalThis.__automaticEditorialAdapter;
+        f.proposals.push(args);
+        return f.enrichment={id:args.id,run_id:args.runId,candidate_index:args.candidateIndex,material_hash:args.materialHash,status:'pending'};
+      }
+      export async function candidateEnrichmentDetail(){return globalThis.__automaticEditorialAdapter.enrichment}
+      export async function queueCandidateEnrichment(){return globalThis.__automaticEditorialAdapter.enrichment}
+
       export async function listCandidateEnrichmentDtos(owner,runId,index,materialHash){
         const f=globalThis.__automaticEditorialAdapter;
+        if(f.enrichment) return [f.enrichment];
         if(++f.enrichmentReads>f.enrichmentFailAfter)throw Error('Supplement read unavailable');
         if(f.enrichmentReads>1 && f.enrichmentAfterPreview)
           return [{status:'completed',material_hash:materialHash,result:{candidate:structuredClone(f.enrichmentAfterPreview)}}];
         return [];
       }
     `,
-    './material-registration': 'export const materialPublicationPreview=async()=>({});',
+    './material-registration':
+      'export const materialPublicationPreview=async()=>({editorialPrefill:globalThis.__automaticEditorialAdapter.prefill});',
     './editorial-database': `
       export const editorialPool={};
       export const editorialPublicationEnabled=()=>true;
@@ -172,7 +209,8 @@ async function compile() {
         return {batchId,itemId,fence:f.run.source_fence,contentHash:f.run.source_hash,sourceUrl:${JSON.stringify(sourceUrl)}};
       }
     `,
-    '../seed-runtime': 'export const getResourceEntries=async()=>[];',
+    '../seed-runtime':
+      'export const getResourceEntries=async()=>globalThis.__automaticEditorialAdapter.seed ?? [];',
     '../../../../packages/database/src/editorial-signal-store.mjs': `
       export const readEditorialSignal=async()=>structuredClone(globalThis.__automaticEditorialAdapter.saved);
       export const saveEditorialSignal=async(args)=>globalThis.__automaticEditorialAdapter.save(args);
@@ -182,7 +220,7 @@ async function compile() {
   const compiled = await build({
     stdin: {
       contents:
-        "export {editorialDashboard,publishGeneratedSignals,writeEditorialReview} from './lib/server/editorial-review';",
+        "export {editorialDashboard,publishGeneratedSignals,writeEditorialReview} from './lib/server/editorial-review'; export {prepareVerification,finishVerification,verificationStillAuthorized} from './lib/server/publication-verification';",
       resolveDir: fileURLToPath(new URL('..', import.meta.url)),
       loader: 'ts',
     },
@@ -287,14 +325,31 @@ function articleWithSeparateMetadata(state, date = '2026-10-25') {
     resources: [],
     claims: [{ text: 'NASA 发布新任务。', evidence: [{ fragment_id: 'fragment-1', quote }] }],
   });
-  state.entities = ['company', 'institution'].map((type) => ({
-    id: `${type}-nasa`,
-    name: 'NASA',
-    type,
-    status: 'active',
-    aliases: [],
-  }));
+  state.entities = [
+    { id: 'institution-nasa', name: 'NASA', type: 'institution', status: 'active', aliases: [] },
+  ];
 }
+
+test('a seed publication alias cannot become a new company through a generated resource', async (t) => {
+  const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
+  state.seed = [
+    {
+      id: 'paper-example',
+      name: 'Example publication',
+      type: 'paper',
+      status: 'active',
+      aliases: ['Example Lab'],
+    },
+  ];
+  const review = await editorialDashboard(owner, runId, 0);
+  assert.equal(review.resourceOptions[0].status, 'ambiguous');
+  assert.deepEqual(review.resourceOptions[0].matches, []);
+  assert.equal(
+    (await publishGeneratedSignals(owner, runId)).candidates[0].status,
+    'needs_attention',
+  );
+  assert.equal(state.writes.length, 0);
+});
 
 test('historical publication reconciles a reviewed organization alias without editing the original or bypassing the catalog', async (t) => {
   const { state, editorialDashboard, publishGeneratedSignals } = await setup(t);
@@ -347,7 +402,7 @@ test('historical review uses the full pinned article date and exact participant 
   assert.equal(ready.automaticPublication.status, 'pending');
   assert.equal(ready.content.resources[0].entity_id, 'institution-nasa');
   assert.equal(ready.content.resources[0].evidence[0].fragment_id, 'fragment-1');
-  assert.equal(ready.resourceOptions[0].matches.length, 2);
+  assert.equal(ready.resourceOptions[0].matches.length, 1);
   assert.equal(state.writes.length, 0);
   const result = await publishGeneratedSignals(owner, runId);
   assert.equal(result.candidates[0].status, 'published');
@@ -566,9 +621,12 @@ test('discovery cannot hide an older article, ambiguity or missing opt-in when r
     (await publishGeneratedSignals(owner, runId)).candidates[0].reasons.join(' ');
   assert.match(await issues(), /2026-09-10.*不在本次采集范围/);
   articleWithSeparateMetadata(state);
-  state.entities.push({ ...state.entities[1], id: 'other-nasa', name: '美国宇航局' });
-  assert.equal((await editorialDashboard(owner, runId, 0)).content.resources[0].entity_id, null);
-  assert.match(await issues(), /NASA/);
+  for (const type of ['institution', 'company']) {
+    state.entities.push({ ...state.entities[0], type, id: 'other-nasa', name: '美国宇航局' });
+    assert.equal((await editorialDashboard(owner, runId, 0)).content.resources[0].entity_id, null);
+    assert.match(await issues(), /NASA/);
+    state.entities.pop();
+  }
   articleWithSeparateMetadata(state);
   delete state.run.snapshot.publication;
   assert.equal((await publishGeneratedSignals(owner, runId)).state, 'ineligible');
@@ -667,4 +725,154 @@ test('unavailable supplementary reads still allow an explicitly manual draft', a
   assert.equal(state.saved.publication_basis, 'manual_confirmation');
   assert.equal(state.writes.length, 1);
   assert.equal(state.writes[0].automatic, undefined);
+});
+
+function missingOrganization(state) {
+  const { run } = state;
+  run.profile_id = runId;
+  run.profile_revision = 1;
+  run.snapshot.publication.collection = {
+    runId,
+    sourceUrl,
+    discoveredPublishedAt: '2026-10-20',
+    windowStart: '2026-10-19T00:00:00.000Z',
+    windowEnd: '2026-10-21T00:00:00.000Z',
+  };
+  const proposal = structuredClone(run.result.candidates[0]);
+  Object.assign(run.result.candidates[0], { organizations: [], resources: [] });
+  return proposal;
+}
+
+test('online verification only writes a revalidated, completed same-material proposal once', async (t) => {
+  const {
+    state,
+    editorialDashboard,
+    prepareVerification,
+    finishVerification,
+    publishGeneratedSignals,
+  } = await setup(t);
+  const proposal = missingOrganization(state);
+  const original = structuredClone(state.run);
+  const initial = await publishGeneratedSignals(owner, runId, [0]);
+  assert.equal(initial.candidates[0].canVerify, true);
+  assert.deepEqual(state.online, []);
+  const queued = await prepareVerification(owner, runId, 0, 'operator');
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.local, false);
+  assert.deepEqual(state.online, [sourceUrl]);
+  assert.equal((await editorialDashboard(owner, runId, 0)).verificationStatus, 'pending');
+  assert.equal(await finishVerification(owner, runId, 0, queued.id, 'operator'), 'unconfirmed');
+  assert.notEqual((await prepareVerification(owner, runId, 0, 'operator')).status, 'queued');
+  assert.equal(state.proposals.length, 1);
+  assert.equal(state.writes.length, 0);
+  state.enrichment.status = 'completed';
+  state.enrichment.result = { candidate: proposal };
+  assert.equal((await editorialDashboard(owner, runId, 0)).automaticPublication.status, 'pending');
+  assert.equal(state.online.length, 1, 'no web request on read');
+  state.webResult = 'source_changed';
+  assert.equal(await finishVerification(owner, runId, 0, queued.id, 'operator'), 'manual');
+  assert.equal(state.writes.length, 0);
+  assert.equal(state.online.length, 2);
+  for (const [result, reason] of [
+    ['source_changed', /无法在同一篇原文中唯一定位/],
+    ['source_unavailable', /无法读取原文/],
+    ['date_conflict', /发布日期与原文证据冲突/],
+  ]) {
+    state.webResult = result;
+    const candidate = (await publishGeneratedSignals(owner, runId)).candidates[0];
+    assert.equal(candidate.status, 'needs_attention');
+    assert.match(candidate.reasons[0], reason);
+  }
+  assert.equal(state.writes.length, 0, 'free retry also checks the live proposal');
+  state.webResult = 'verified';
+  assert.equal(await finishVerification(owner, runId, 0, queued.id, 'operator'), 'published');
+  assert.equal(await finishVerification(owner, runId, 0, queued.id, 'operator'), 'published');
+  assert.equal(state.writes.length, 1);
+  assert.deepEqual(state.writes[0].request.content.organizations, ['Example Lab']);
+  assert.deepEqual(state.run, original);
+});
+
+test('verification rejects changed sources, expired articles, unknown jobs and intervening edits without a model', async (t) => {
+  const { state, prepareVerification } = await setup(t);
+  missingOrganization(state);
+  const attempt = async () => (await prepareVerification(owner, runId, 0, 'operator')).status;
+  const policy = state.run.snapshot.publication;
+  delete state.run.snapshot.publication;
+  assert.equal(await attempt(), 'ineligible');
+  state.run.snapshot.publication = policy;
+  const start = policy.collection.windowStart;
+  policy.collection.windowStart = '2026-10-21T00:00:00.000Z';
+  policy.collection.windowEnd = '2026-10-22T00:00:00.000Z';
+  policy.collection.discoveredPublishedAt = '2026-10-21';
+  assert.equal(await attempt(), 'manual');
+  policy.collection.windowStart = start;
+  state.enrichment = { status: 'unknown', id: 'manual' };
+  assert.equal(await attempt(), 'manual');
+  state.enrichment = null;
+  assert.equal(state.online.length, 0);
+  for (const status of ['source_unavailable', 'source_changed', 'date_conflict']) {
+    state.webResult = status;
+    assert.equal(await attempt(), status);
+  }
+  state.webResult = 'verified';
+  state.onFetch = () => {
+    state.run.snapshot.publication = undefined;
+  };
+  assert.equal(await attempt(), 'manual');
+  assert.deepEqual(state.proposals, []);
+  assert.deepEqual(state.writes, []);
+});
+
+test('oversize or supplemented sources require manual confirmation before any network request', async (t) => {
+  const { state, editorialDashboard, prepareVerification } = await setup(t);
+  missingOrganization(state);
+  const review = () => editorialDashboard(owner, runId, 0);
+  const attempt = async () => (await prepareVerification(owner, runId, 0, 'operator')).status;
+  state.prefill = { sourceOptions: [sourceUrl] };
+  assert.match((await review()).verificationBlocked, /独立补证/);
+  assert.equal(await attempt(), 'manual');
+  delete state.prefill;
+  const source = state.run.snapshot.source;
+  for (let i = 2; i < 53; i++)
+    source.fragments.push({
+      id: 'fragment-' + i,
+      text: 'a'.repeat(1000),
+      locator: { paragraph: i },
+    });
+  state.run.source_hash = signalGenerationSourceHash(source);
+  assert.match((await review()).verificationBlocked, /48,000/);
+  assert.equal(await attempt(), 'manual');
+  assert.deepEqual(state.online, []);
+  assert.deepEqual(state.proposals, []);
+});
+
+test('unattended spending checks both collection receipts again after fetching and binds the generated child', async (t) => {
+  const { state, prepareVerification, verificationStillAuthorized } = await setup(t);
+  missingOrganization(state);
+  const attempt = async () =>
+    (await prepareVerification(owner, state.run.id, 0, 'collection')).status;
+  state.authorized = true;
+  assert.equal(await attempt(), 'ineligible');
+  assert.equal(state.checks.length, 0);
+  state.run.id = automationStableId({ runId, itemId: runId, kind: 'generation' });
+  state.authorized = false;
+  assert.equal(await attempt(), 'ineligible');
+  assert.equal(state.online.length, 0);
+  state.authorized = true;
+  state.onFetch = () => {
+    state.authorized = false;
+  };
+  assert.equal(await attempt(), 'manual');
+  assert.equal(state.proposals.length, 0);
+  delete state.onFetch;
+  state.authorized = true;
+  assert.equal(await attempt(), 'queued');
+  assert.equal(state.proposals.length, 1);
+  assert.equal(state.checks.length, 5);
+  const canStart = () =>
+    verificationStillAuthorized(owner, state.run.id, 0, state.enrichment.id, 'collection');
+  assert.equal(await canStart(), true);
+  state.authorized = false;
+  assert.equal(await canStart(), false);
+  assert.deepEqual(state.checks[0].args, [owner, runId, runId, '1', state.run.id]);
 });

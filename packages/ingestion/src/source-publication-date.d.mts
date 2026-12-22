@@ -35,3 +35,4 @@ export function completeSourcePublicationDates(
   result: GeneratedCandidates,
   source: GenerationSource,
 ): GeneratedCandidates;
+export function publicationQuoteDate(quote: unknown): string | null;

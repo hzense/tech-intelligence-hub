@@ -16,20 +16,25 @@
   margin-block: 2rem;
   min-width: 0;
 }
-.listHeading,
-.queueTitle {
+.listHeading {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 1rem;
-}
-.listHeading {
-  justify-content: space-between;
+  justify-content: flex-end;
   margin-bottom: 0.75rem;
+}
+.listHeading h2 {
+  margin-right: auto;
 }
 .queueLink {
   composes: button from './admin-controls.module.css';
   font-size: 0.875rem;
+}
+.queueLink[aria-current='page'] {
+  border-color: var(--brand, #0047ab);
+  color: var(--brand, #0047ab);
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 .queueCount {
   display: inline-block;

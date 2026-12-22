@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { PublicationVerification } from './publication-verification';
 import type { AutomaticPublicationResult } from '@/lib/automatic-publication';
 import {
   editorialMissing,
@@ -537,6 +538,33 @@ export function EditorialPublicationEditor({
                   ))}
                 </ul>
               ) : null}
+              {data.verificationBlocked &&
+                data.automaticPublication.status === 'needs_attention' && (
+                  <p>AI 联网核查不可用，{data.verificationBlocked}</p>
+                )}
+              {data.verificationStatus && (
+                <p>
+                  AI 联网核查 ·{' '}
+                  {
+                    {
+                      pending: '补全已登记，等待执行',
+                      running: '正在补全，无需重复提交',
+                      failed: '补全未成功，请查看原任务和费用',
+                      unknown: '补全结果待核对，请勿重复提交',
+                      completed: '已生成补全提案，发布仍须通过原文及资源复检',
+                    }[data.verificationStatus]
+                  }
+                </p>
+              )}
+              {data.automaticPublication.canVerify === true && (
+                <PublicationVerification
+                  key={endpoint}
+                  runId={runId}
+                  index={candidateIndex}
+                  title={savedContent.current?.title ?? data.content.title}
+                  disabled={disabled}
+                />
+              )}
               {data.automaticPublication.eligible &&
               data.action === null &&
               ['pending', 'needs_attention'].includes(data.automaticPublication.status) ? (

@@ -68,6 +68,53 @@ async function serveFixture(contents) {
   return server;
 }
 
+const paidButton = (scope) =>
+  scope.getByRole('button', { name: '联网核查并用 AI 补全（计费）', exact: true });
+
+// Intercept the only paid endpoint before opening either view. Keep the
+// response outstanding until the test checks the in-flight double-click lock.
+async function mockVerification(page) {
+  const calls = [];
+  const prompts = [];
+  const endpoint = '**/api/admin/signals/verify';
+  const intercept = (route) => calls.push(route);
+  await page.route(endpoint, intercept);
+  const dialog = (prompt) => {
+    prompts.push(prompt.message());
+    return prompts.length === 1 ? prompt.dismiss() : prompt.accept();
+  };
+  page.on('dialog', dialog);
+  return async (scope, title, runId, candidateIndex, response, message) => {
+    const button = paidButton(scope);
+    await expect(button).toBeVisible();
+    assert.equal(calls.length, 0);
+    await button.click();
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].includes(title));
+    assert.match(prompts[0], /计入生成预算/);
+    assert.match(prompts[0], /直接公开/);
+    assert.equal(calls.length, 0);
+    await expect(button).toBeEnabled();
+    await button.evaluate((node) => {
+      node.click();
+      node.click();
+    });
+    await expect(scope.getByText('正在核对原文…', { exact: true })).toBeVisible();
+    await expect(button).toHaveCount(0);
+    await expect.poll(() => calls.length).toBe(1);
+    const request = calls[0].request();
+    assert.equal(request.method(), 'POST');
+    assert.deepEqual(request.postDataJSON(), { runId, candidateIndex, consent: true });
+    await calls[0].fulfill(response);
+    await expect(scope.getByText(message)).toBeVisible();
+    await expect(button).toHaveCount(0);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(prompts, [prompts[0], prompts[0]]);
+    page.off('dialog', dialog);
+    await page.unroute(endpoint, intercept);
+  };
+}
+
 test(
   'publication metadata UI: manual completion, one-click publication, reread, withdrawal and same-key recovery',
   { skip: process.env.HZENSE_CANDIDATE_REVIEW_BROWSER_TEST !== '1' },
@@ -847,6 +894,49 @@ test(
         },
       );
       await t.test(
+        'candidate editor gates paid verification on the server decision and uses only the saved identity',
+        async () => {
+          const before = data;
+          const previousPosts = posts.length;
+          const verify = await mockVerification(page);
+          data = {
+            ...data,
+            revision: 0,
+            action: null,
+            requestId: null,
+            publicId: null,
+            warnings: [],
+            content: { ...data.content, title: '已保存的候选' },
+            automaticPublication: {
+              eligible: true,
+              status: 'needs_attention',
+              reasons: ['待补充：人物'],
+            },
+          };
+          const section = page.getByRole('region', { name: '自动发布状态' });
+          for (const flag of [undefined, false, 'false']) {
+            data.automaticPublication.canVerify = flag;
+            await page.reload();
+            await expect(section.getByText('待补充：人物', { exact: true })).toBeVisible();
+            await expect(paidButton(section)).toHaveCount(0);
+          }
+          data.automaticPublication.canVerify = true;
+          await page.reload();
+          await page.getByLabel('标题', { exact: true }).fill('尚未保存的编辑');
+          await verify(
+            section,
+            '已保存的候选',
+            '11111111-1111-4111-8111-111111111111',
+            0,
+            { json: { status: 'queued' } },
+            /原文核查通过，已提交 AI 补全/,
+          );
+          await expect(page.getByLabel('标题', { exact: true })).toHaveValue('尚未保存的编辑');
+          assert.equal(posts.length, previousPosts);
+          data = before;
+        },
+      );
+      await t.test(
         'shows only this unchanged candidate’s write refusal after a pending reread',
         async () => {
           const before = data;
@@ -1098,5 +1188,55 @@ test(
       '当前候选 · 已发布',
       '另一候选 · 同名信号曾经发布',
     ]);
+  },
+);
+
+test(
+  'free recheck never spends and only offers verification on a flagged held candidate',
+  { skip: process.env.HZENSE_CANDIDATE_REVIEW_BROWSER_TEST !== '1' },
+  async (t) => {
+    const runId = '22222222-2222-4222-8222-222222222222';
+    const server = await serveFixture(`
+    import {createRoot} from 'react-dom/client';
+    import {PublicationRecheck} from './components/publication-recheck';
+    const rows=[0,1,2,4].map(index=>({runId:'${runId}',index,title:'候选第'+index+'项',status:'unpublished'}));
+    createRoot(document.getElementById('root')).render(<PublicationRecheck candidates={rows}/>);
+  `);
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    for (const [response, expected] of [
+      [{ json: { status: 'date_conflict' } }, /原文发布日期有冲突，需人工核对。未调用 AI/],
+      [{ status: 403, json: { error: 'private_reason' } }, /提交结果未确认，请先查看原任务/],
+    ]) {
+      const page = await browser.newPage();
+      const verify = await mockVerification(page);
+      const free = [];
+      await page.route('**/api/admin/signals/auto-publish', async (route) => {
+        free.push(route.request().postDataJSON());
+        await route.fulfill({
+          json: {
+            state: 'processed',
+            candidates: [
+              { index: 0, status: 'needs_attention', reasons: ['需人工确认'], canVerify: false },
+              { index: 1, status: 'needs_attention', reasons: ['异常标志'], canVerify: 'false' },
+              { index: 2, status: 'needs_attention', reasons: ['缺少组织'], canVerify: true },
+              { index: 4, status: 'published', reasons: [] },
+            ],
+          },
+        });
+      });
+      await page.goto(`http://127.0.0.1:${server.address().port}`);
+      await expect(paidButton(page)).toHaveCount(0);
+      await page.getByRole('button', { name: '复检并发布本页合格信号（4）' }).click();
+      await page.getByRole('button', { name: '确认复检并发布' }).click();
+      await page.getByText('查看本次逐条结果').click();
+      await expect(paidButton(page)).toHaveCount(1);
+      const row = page.getByRole('listitem').filter({ hasText: '候选第2项' });
+      await verify(row, '候选第2项', runId, 2, response, expected);
+      await expect(page.getByText('private_reason')).toHaveCount(0);
+      assert.deepEqual(free, [{ runId, indexes: [0, 1, 2, 4] }]);
+      await page.close();
+    }
   },
 );

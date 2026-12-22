@@ -63,8 +63,15 @@ type Dashboard = {
 const publicationMode = (config: {
   publicationMode?: 'manual' | 'automatic';
 }): 'manual' | 'automatic' => (config.publicationMode === 'automatic' ? 'automatic' : 'manual');
-const publicationLabel = (config: { publicationMode?: 'manual' | 'automatic' }) =>
-  publicationMode(config) === 'automatic' ? '检查合格后自动发布' : '人工审核后发布';
+const publicationLabel = (config: {
+  publicationMode?: 'manual' | 'automatic';
+  autoVerify?: true;
+}) =>
+  publicationMode(config) === 'automatic'
+    ? config.autoVerify
+      ? '自动发布 · AI 联网核查'
+      : '检查合格后自动发布'
+    : '人工审核后发布';
 const blank = (kind: Kind): AutomationConfig => ({
   name: '',
   kind,
@@ -1328,7 +1335,7 @@ export function AdminAutomation({
       savedDraft.kind === 'source_collection' &&
       publicationMode(savedDraft) === 'automatic' &&
       !window.confirm(
-        `确认将“${savedDraft.name}”保存为自动发布？之后按此配置新建的任务会将检查合格的公开网页信号直接发布到${localMode ? '本地信号列表' : '网站'}，无需逐条审核；上传原件、受保护链接及未通过检查的候选不会自动公开。历史任务不变。本次仅保存配置，不立即启动采集、调用 AI 或发布。`,
+        `确认将“${savedDraft.name}”保存为自动发布？之后按此配置新建的任务会将检查合格的公开网页信号直接发布到${localMode ? '本地信号列表' : '网站'}，无需逐条审核；上传原件、受保护链接及未通过检查的候选不会自动公开。历史任务不变。${savedDraft.autoVerify ? '对缺项候选将额外联网核查并调用核验模型，费用计入生成预算。' : ''}本次仅保存配置，不立即启动采集、调用 AI 或发布。`,
       )
     )
       return;
@@ -1746,12 +1753,13 @@ export function AdminAutomation({
                   aria-label="发布方式"
                   aria-describedby="publication-mode-help"
                   value={publicationMode(draft)}
-                  onChange={(event) =>
-                    setDraft({
-                      ...draft,
-                      publicationMode: event.target.value === 'automatic' ? 'automatic' : 'manual',
-                    })
-                  }
+                  onChange={(event) => {
+                    const next = { ...draft };
+                    next.publicationMode =
+                      event.target.value === 'automatic' ? 'automatic' : 'manual';
+                    if (next.publicationMode === 'manual') delete next.autoVerify;
+                    setDraft(next);
+                  }}
                 >
                   <option value="manual">人工审核后发布</option>
                   <option value="automatic">检查合格后自动发布</option>
@@ -1766,6 +1774,24 @@ export function AdminAutomation({
                   {localMode ? '本地发布仅写入本机数据库，不同步生产。' : ''}
                   保存配置不会立即启动任务或发布。历史任务只遵循创建时的配置快照。
                 </p>
+                {draft.discovery && publicationMode(draft) === 'automatic' && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={draft.autoVerify === true}
+                      onChange={(event) => {
+                        const next = { ...draft };
+                        if (event.target.checked) next.autoVerify = true;
+                        else delete next.autoVerify;
+                        setDraft(next);
+                      }}
+                    />
+                    对缺项候选联网核查原文并用 AI 补全
+                    <span>
+                      仅用于新任务。每条候选最多额外调用一次核验模型，计入生成预算。复检通过后自动发布，证据不足时留待人工核对。
+                    </span>
+                  </label>
+                )}
                 {publicationMode(draft) === 'automatic' &&
                 state.automaticPublicationAvailable !== true ? (
                   <p role="status">
