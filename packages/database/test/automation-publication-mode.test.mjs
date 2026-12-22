@@ -54,6 +54,11 @@ function fixture({ initialConfig, initialRuns = [], onConfigLock } = {}) {
           run.snapshot.kind === 'source_collection' && run.snapshot.publicationMode === 'automatic'
             ? 'automatic'
             : 'manual',
+        ...(run.snapshot.kind === 'source_collection' &&
+        run.snapshot.publicationMode === 'automatic' &&
+        run.snapshot.autoVerify === true
+          ? { autoVerify: true }
+          : {}),
       },
       result: null,
     };
@@ -426,10 +431,20 @@ describe('optional source-collection publication policy', () => {
     },
   );
 
-  it.each([undefined, 'manual', 'automatic'])(
-    'projects only safe %s policy metadata for dashboard and detail',
-    async (mode) => {
-      const config = { ...base, ...(mode === undefined ? {} : { publicationMode: mode }) };
+  it.each([
+    [undefined, false],
+    ['manual', false],
+    ['automatic', false],
+    ['automatic', true],
+  ])(
+    'projects only safe %s policy metadata for dashboard and detail (verification %s)',
+    async (mode, verify) => {
+      const optIn = verify ? { autoVerify: true } : {};
+      const config = {
+        ...base,
+        ...(mode === undefined ? {} : { publicationMode: mode }),
+        ...optIn,
+      };
       const f = fixture({ initialConfig: configRow(config) });
       const { run } = await trigger(f);
       const dashboard = await readAutomationDashboard({ pool: f.pool, owner });
@@ -439,6 +454,7 @@ describe('optional source-collection publication policy', () => {
           name: base.name,
           kind: base.kind,
           publicationMode: mode ?? 'manual',
+          ...optIn,
         });
         expect(display).not.toHaveProperty('config_snapshot');
         expect(display.snapshot).not.toHaveProperty('discovery');
@@ -455,8 +471,12 @@ describe('optional source-collection publication policy', () => {
           "'publicationMode',CASE WHEN snapshot->>'publicationMode'='automatic'",
         );
         expect(sql).toContain(
-          "AND snapshot->>'kind'='source_collection' THEN 'automatic' ELSE 'manual' END) AS snapshot",
+          "AND snapshot->>'kind'='source_collection' THEN 'automatic' ELSE 'manual' END)",
         );
+        expect(sql).toContain(
+          `CASE WHEN snapshot @> '{"kind":"source_collection","publicationMode":"automatic","autoVerify":true}'`,
+        );
+        expect(sql).toContain(`THEN '{"autoVerify":true}'::jsonb ELSE '{}'::jsonb END AS snapshot`);
         expect(sql).not.toMatch(/SELECT\s+(?:\*|snapshot\b)/);
       }
     },
