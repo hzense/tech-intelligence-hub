@@ -221,7 +221,7 @@ export async function saveAutomation(owner: string, request: store.SaveAutomatio
       if (config.topicIds.some((id) => !topics.has(id)))
         throw new store.AutomationError('discovery_topic_invalid');
     }
-  } else await validateAutomationProfile(config);
+  } else await assertProfileAdmission(config);
   return store.saveAutomationConfig({
     pool: automationConfigPool,
     owner,
@@ -256,9 +256,16 @@ async function validateAutomationProfile(config: AutomationConfig) {
     await aiStageAccess(config.profileId!, config.profileRevision!, 'analyze', false);
   }
 }
+async function assertProfileAdmission(config: AutomationConfig) {
+  try {
+    await validateAutomationProfile(config);
+  } catch (error) {
+    throw admissionFailure(error);
+  }
+}
 function admissionFailure(error: unknown) {
-  // Preserve only fixed public admission codes across the store's
-  // transaction boundary. Never reflect provider/DB exception messages.
+  // Save and enqueue must expose only fixed AutomationError codes to the
+  // HTTP handler. Never reflect provider/DB exception messages.
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   const profileUnavailable = ['capability_failed', 'connection_unavailable', 'invalid_model'];
   const publicCodes = [
@@ -339,11 +346,7 @@ export async function triggerAutomation(owner: string, request: store.TriggerAut
     beforeEnqueue: async (config) => {
       assertExecutionConfiguration(config.kind);
       assertPublicationConfiguration(config);
-      try {
-        await validateAutomationProfile(config);
-      } catch (error) {
-        throw admissionFailure(error);
-      }
+      await assertProfileAdmission(config);
     },
   });
   if (result.created) await dispatchAutomationRun(owner, result.run.id);

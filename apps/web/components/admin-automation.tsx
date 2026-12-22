@@ -90,7 +90,8 @@ const errors: Record<string, string> = {
   execution_disabled: '配置可保存，但任务执行尚未启用；本次未启动任务。',
   automatic_publication_unavailable:
     '自动发布服务尚未就绪。可以关闭定时并保存配置；启用服务后再启动，或改为人工审核后发布。',
-  revision_conflict: '配置已由其他会话修改，请刷新后核对。',
+  revision_conflict:
+    '任务配置或分阶段模型版本已变化。请重新加载页面后核对，若模型版本已更新，请编辑任务配置，重新选择模型并保存。',
   request_id_conflict: '请求编号与已有任务不匹配，请先核对任务。',
   insight_week_already_taken: '本周已有相同报告跨度的周度洞察任务，请查看任务列表。',
   insight_day_already_taken: '今天已有相同报告跨度的每日洞察任务，请查看任务列表。',
@@ -1255,20 +1256,32 @@ export function AdminAutomation({
       ? { ...normalized, enabled: false, frequency: 'manual' }
       : normalized;
   }
-  function profileReady(row: ConfigView): boolean {
-    return profiles.some(
-      (profile) =>
-        profile.id === row.config.profileId &&
-        profile.revision === row.config.profileRevision &&
-        profile.ready,
-    );
+  // The selector lists only current revisions. A matching ID alone must never
+  // imply consent to use a newer model for a paid or auto-publishing task.
+  function profileBinding(config: AutomationConfig): { profile?: Profile; issue?: string } {
+    if (!config.profileId) return {};
+    const profile = profiles.find((item) => item.id === config.profileId);
+    if (!profile || config.profileRevision === null)
+      return { issue: '未找到绑定的模型版本。请重新加载页面或选择其他配置并保存。' };
+    if (profile.revision !== config.profileRevision) {
+      if (profile.revision < config.profileRevision)
+        return { issue: '页面中的模型列表已过期，请重新加载页面。' };
+      return {
+        issue: `已绑定 ${profile.name} r${config.profileRevision}，当前为 r${profile.revision}${profile.ready ? '' : '（未就绪）'}。请重新选择模型配置并保存。`,
+      };
+    }
+    if (!profile.ready && !localMode)
+      return {
+        issue: `${profile.name} r${profile.revision} 未就绪，请检查模型测试或选择其他配置。`,
+      };
+    return { profile };
   }
   function canRun(row: ConfigView): boolean {
     return (
       configured &&
       manualExecutionAllowed &&
       validInsightTopics(row.config) &&
-      (!localMode || profileReady(row)) &&
+      profileBinding(row.config).profile?.ready === true &&
       (row.config.kind !== 'source_collection' ||
         publicationMode(row.config) !== 'automatic' ||
         state.automaticPublicationAvailable === true)
@@ -1276,6 +1289,12 @@ export function AdminAutomation({
   }
   const [editing, setEditing] = useState<ConfigView | null>(null);
   const [draft, setDraft] = useState<AutomationConfig>(() => draftForMode(blank(kind)));
+  const { profile: draftProfile, issue: draftProfileIssue } = profileBinding(draft);
+  const canSave =
+    configured &&
+    !!draftProfile &&
+    (draftProfile.ready || (localMode && !draft.enabled)) &&
+    validInsightTopics(draft);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -1329,7 +1348,7 @@ export function AdminAutomation({
   }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !configured || !validInsightTopics(draft)) return;
+    if (busy || !canSave) return;
     const savedDraft = draftForMode(draft);
     if (
       savedDraft.kind === 'source_collection' &&
@@ -1518,7 +1537,9 @@ export function AdminAutomation({
       setBusy(false);
     }
   }
-  const configs = state.configs.filter((row) => row.config.kind === kind);
+  const configs = state.configs
+    .filter((row) => row.config.kind === kind)
+    .map((row) => ({ row, ...profileBinding(row.config) }));
   const runs = state.runs.filter((row) => row.snapshot.kind === kind);
   const runList = useTaskList({
     items: runs,
@@ -1721,8 +1742,9 @@ export function AdminAutomation({
             分阶段模型配置
             <select
               aria-label="分阶段模型配置"
+              aria-describedby={draftProfileIssue ? 'profile-binding-help' : undefined}
               required
-              value={draft.profileId ?? ''}
+              value={draftProfile?.id ?? ''}
               onChange={(e) => {
                 const profile = profiles.find((row) => row.id === e.target.value);
                 setDraft({
@@ -1744,6 +1766,7 @@ export function AdminAutomation({
                   </option>
                 ))}
             </select>
+            {draftProfileIssue && <small id="profile-binding-help">{draftProfileIssue}</small>}
           </label>
           {kind === 'source_collection' ? (
             <>
@@ -1915,13 +1938,8 @@ export function AdminAutomation({
                 (!draft.enabled &&
                   (!executionEnabled ||
                     !validInsightTopics(draft) ||
-                    (localRealExecution &&
-                      !profiles.some(
-                        (profile) =>
-                          profile.id === draft.profileId &&
-                          profile.revision === draft.profileRevision &&
-                          profile.ready,
-                      )) ||
+                    !!draftProfileIssue ||
+                    (localRealExecution && !draftProfile?.ready) ||
                     (kind === 'source_collection' &&
                       publicationMode(draft) === 'automatic' &&
                       state.automaticPublicationAvailable !== true)))
@@ -1930,10 +1948,7 @@ export function AdminAutomation({
             />
             允许定时执行（可能产生费用）
           </label>
-          <button
-            type="submit"
-            disabled={!configured || busy || !draft.profileId || !validInsightTopics(draft)}
-          >
+          <button type="submit" disabled={busy || !canSave}>
             {busy ? '处理中…' : '保存配置'}
           </button>
         </form>
@@ -1974,12 +1989,17 @@ export function AdminAutomation({
                 </tr>
               </thead>
               <tbody>
-                {configs.map((row) => (
+                {configs.map(({ row, profile, issue }) => (
                   <tr key={row.id}>
                     <th scope="row">
                       <span className={tables.primary}>
                         {row.config.name} · r{row.revision}
                       </span>
+                      {profile && (
+                        <small className={tables.meta}>
+                          模型 {profile.name} · r{profile.revision}
+                        </small>
+                      )}
                       {kind === 'source_collection' ? (
                         <small className={tables.meta}>
                           {row.config.discovery ? 'AI 联网发现' : '旧固定网址配置（编辑可转换）'}
@@ -2003,7 +2023,7 @@ export function AdminAutomation({
                           ? '专题未达跟踪条件 · 不能运行'
                           : '专题目录未就绪 · 不能运行'
                         : localRealExecution
-                          ? !profileReady(row)
+                          ? !profile?.ready
                             ? '模型未就绪 · 不能运行'
                             : manualExecutionAllowed
                               ? localSchedulingAllowed
@@ -2017,6 +2037,7 @@ export function AdminAutomation({
                             : row.enabled
                               ? '定时开启'
                               : '仅手动'}
+                      {issue && <small className={tables.meta}>{issue}</small>}
                       {kind === 'source_collection' &&
                       publicationMode(row.config) === 'automatic' &&
                       state.automaticPublicationAvailable !== true ? (
