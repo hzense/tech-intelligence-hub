@@ -77,7 +77,7 @@ export type AutomationRunView = Pick<
   | 'cost_source'
   | 'publication_status'
 > & {
-  snapshot: Pick<AutomationConfig, 'name' | 'kind' | 'publicationMode'>;
+  snapshot: Pick<AutomationConfig, 'name' | 'kind' | 'publicationMode' | 'autoVerify'>;
   insight_estimated_microusd?: number | null;
   reserved_microusd?: number | null;
 };

@@ -1331,6 +1331,19 @@ test(
           await f.close();
         },
       );
+      await t.test('a historical task shows its own verification opt-in', async () => {
+        const f = await setup();
+        const row = f.props.initial.runs[0];
+        row.snapshot.publicationMode = 'automatic';
+        row.snapshot.autoVerify = true;
+        await f.page.reload();
+        await f.page.getByRole('button', { name: '查看采集详情', exact: true }).click();
+        await expect(
+          f.page.getByText('任务快照：自动发布 · AI 联网核查', { exact: true }),
+        ).toBeVisible();
+        assert.equal(f.posts.length, 0);
+        await f.close();
+      });
       await t.test(
         'automatic task results show generation facts without claiming publication status',
         async () => {
