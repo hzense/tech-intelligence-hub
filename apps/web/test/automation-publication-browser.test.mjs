@@ -662,6 +662,79 @@ test(
         await f.close();
       });
       await t.test(
+        'production collection requires explicit rebinding when the same model profile advances',
+        async () => {
+          const f = await setup({ localMode: false, localRealAiMode: false });
+          const { page, props } = f;
+          props.profiles[0].revision = 2;
+          const saved = props.initial.configs[0];
+          saved.revision = 7; // Keep the collection revision distinct from both model revisions.
+          saved.enabled = true;
+          saved.config = {
+            ...saved.config,
+            enabled: true,
+            frequency: 'daily',
+            publicationMode: 'automatic',
+            autoVerify: true,
+            discovery: { keywords: ['量子计算', 'GPU'], lookbackDays: 7, maxSources: 6 },
+          };
+          await page.reload();
+          const row = page.getByRole('row').filter({ hasText: saved.config.name });
+          const run = row.getByRole('button', { name: '立即运行', exact: true });
+          const profile = page.getByLabel('分阶段模型配置', { exact: true });
+          const save = page.getByRole('button', { name: '保存配置', exact: true });
+          await expect(run).toBeDisabled();
+          await expect(row).toContainText(/r\s*1(?!\d)/);
+          await expect(row).toContainText(/r\s*2(?!\d)/);
+          await row.getByRole('button', { name: '编辑', exact: true }).click();
+          await expect(profile).toHaveValue('');
+          await expect(profile).toHaveAccessibleDescription(/已绑定 合成验收模型 r1，当前为 r2/);
+          await expect(save).toBeDisabled();
+          await profile.selectOption(profileId);
+          await expect(save).toBeEnabled();
+          await expect(run).toBeDisabled();
+          assert.deepEqual(f.posts, []);
+          page.once('dialog', (dialog) => dialog.accept());
+          await save.click();
+          await expect(run).toBeEnabled();
+          await expect(row).toContainText('模型 合成验收模型 · r2');
+          await expect(row).not.toContainText('请重新选择');
+          assert.deepEqual(f.posts, [
+            {
+              action: 'save',
+              request: {
+                id: configId,
+                expectedRevision: 7,
+                config: { ...saved.config, profileRevision: 2 },
+                consent: true,
+              },
+            },
+          ]);
+          await f.close();
+        },
+      );
+      for (const [scenario, hint] of [
+        ['missing', '未找到绑定的模型版本'],
+        ['unready', '未就绪'],
+        ['outdated page', '页面中的模型列表已过期'],
+      ]) {
+        await t.test(`production profile guard for ${scenario}`, async () => {
+          const f = await setup({ localMode: false, profileReady: scenario !== 'unready' });
+          if (scenario === 'missing') f.props.profiles = [];
+          if (scenario === 'outdated page') f.props.initial.configs[0].config.profileRevision = 2;
+          await f.page.reload();
+          const button = (name) => f.page.getByRole('button', { name, exact: true });
+          await expect(button('立即运行')).toBeDisabled();
+          await expect(button('删除配置 测试采集配置')).toBeEnabled();
+          await button('编辑').click();
+          await expect(f.page.getByLabel('分阶段模型配置', { exact: true })).toHaveValue('');
+          await expect(f.page.locator('#profile-binding-help')).toContainText(hint);
+          await expect(button('保存配置')).toBeDisabled();
+          assert.deepEqual(f.posts, []);
+          await f.close();
+        });
+      }
+      await t.test(
         'unknown topic results can be reviewed from detail without publication',
         async () => {
           const f = await setup({ kind: 'topic_insight', legacy: false });

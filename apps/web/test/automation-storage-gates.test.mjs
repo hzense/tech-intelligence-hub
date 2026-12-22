@@ -34,7 +34,7 @@ async function fixture(path, mocks) {
     `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`
   );
 }
-const errorClass = `export class AutomationError extends Error {constructor(code='invalid_request'){super(code);this.code=code}}`;
+const errorClass = `export class AutomationError extends Error {constructor(code='invalid_request'){super(code);this.name='AutomationError';this.code=code}}`;
 
 test('collection and insight budgets use the batch and daily limits', async () => {
   const keys = ['BATCH_LIMIT', 'DAILY_LIMIT', 'RESERVE'].map(
@@ -204,7 +204,7 @@ test('inactive configuration saves without execution budgets, while enable/trigg
         export async function aiStageAccess(_id,_revision,_stage,credentials){if(credentials)throw Error('credentials_not_needed');return {}}
         export async function validateLocalAiProfileReference(id,revision){const f=globalThis.__automationService;f.localProfileChecks.push({id,revision});if(id!=='profile')throw Object.assign(Error('not_found'),{code:'not_found'});if(revision!==1)throw Object.assign(Error('revision_conflict'),{code:'revision_conflict'})}`,
       '../local-development':
-        'export const isLocalDevelopment=()=>globalThis.__automationService.local; export const isLocalAutomationSchedulerEnabled=()=>false;',
+        'export const isLocalDevelopment=()=>globalThis.__automationService.local; export const isLocalAutomationSchedulerEnabled=()=>globalThis.__automationService.scheduler===true;',
       '../automatic-publication':
         'export const automaticPublicationAvailable=()=>globalThis.__automationService.automaticPublicationAvailable===true;',
       './import-service':
@@ -312,6 +312,7 @@ test('inactive configuration saves without execution budgets, while enable/trigg
     await assert.rejects(mod.triggerAutomation('owner', {}), /profile_not_ready/);
     assert.equal(f.enqueued, 2);
     f.profileErrorMessage = 'private provider credential must not cross admission';
+    const writesBeforeRejection = f.writes.length;
     for (const [code, expected] of [
       ['profile_not_ready', 'profile_not_ready'],
       ['not_configured', 'not_configured'],
@@ -325,13 +326,21 @@ test('inactive configuration saves without execution budgets, while enable/trigg
       [{ secret: 'private-code' }, 'database_unavailable'],
     ]) {
       f.profileErrorCode = code;
-      await assert.rejects(mod.triggerAutomation('owner', {}), (error) => {
+      const safeAdmissionError = (error) => {
+        assert.equal(error.name, 'AutomationError');
         assert.equal(error.code, expected);
         assert.equal(error.message, expected);
         assert.equal(error.cause, undefined);
         return true;
-      });
+      };
+      await assert.rejects(mod.triggerAutomation('owner', {}), safeAdmissionError);
+      await assert.rejects(mod.saveAutomation('owner', request), safeAdmissionError);
+      await assert.rejects(
+        mod.saveAutomation('owner', { ...request, config: { ...config, enabled: true } }),
+        safeAdmissionError,
+      );
     }
+    assert.equal(f.writes.length, writesBeforeRejection);
     assert.equal(f.enqueued, 2);
     assert.equal(f.starts, 0);
     f.profileErrorCode = f.profileErrorMessage = 'profile_not_ready';
@@ -376,6 +385,18 @@ test('inactive configuration saves without execution budgets, while enable/trigg
     // Real mode still validates profile readiness before a paid run is queued.
     await assert.rejects(mod.triggerAutomation('owner', {}), /profile_not_ready/);
     assert.equal(f.enqueued, enqueuedBeforeLocal);
+    f.scheduler = true;
+    f.profileErrorCode = 'revision_conflict';
+    f.profileErrorMessage = 'sensitive profile details';
+    await assert.rejects(
+      mod.saveAutomation('owner', {
+        ...request,
+        config: { ...config, enabled: true, frequency: 'daily' },
+      }),
+      { name: 'AutomationError', code: 'revision_conflict', message: 'revision_conflict' },
+    );
+    assert.equal(f.writes.length, writesBeforeLocal + 2);
+    f.scheduler = false;
     f.profile = true;
     await mod.triggerAutomation('owner', {});
     assert.equal(f.enqueued, enqueuedBeforeLocal + 1);
