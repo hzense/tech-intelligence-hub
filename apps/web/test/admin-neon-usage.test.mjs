@@ -43,7 +43,8 @@ function dashboard(overrides = {}) {
       todayCandidates: 6,
       publication: {
         pending: 20,
-        published: 57,
+        expired: 3,
+        published: 54,
         withdrawn: 1,
         days: Array.from({ length: 30 }, (_, i) => ({
           date: new Date(Date.UTC(2026, 9, 4 + i)).toISOString().slice(0, 10),
@@ -133,6 +134,7 @@ test('generation statistics keep unavailable publication counts distinct from ze
         todayCandidates: 0,
         publication: {
           pending: 0,
+          expired: 0,
           published: 0,
           withdrawn: 0,
           days: stats.publication.days.map((day) => ({ ...day, count: 0 })),
@@ -372,7 +374,8 @@ async function startFixture(initial) {
               ...initial.generationStats,
               publication: {
                 pending: 19,
-                published: 58,
+                expired: 3,
+                published: 55,
                 withdrawn: 1,
                 days: initial.generationStats.publication.days.map((day, i) =>
                   i === 29 ? { ...day, count: 4 } : day,
@@ -454,6 +457,10 @@ test(
     await expect(generation.getByRole('link', { name: /20\s*只看未发布/ })).toHaveAttribute(
       'href',
       '/admin/signal-generation/unpublished',
+    );
+    await expect(generation.getByRole('link', { name: /3\s*查看归档/ })).toHaveAttribute(
+      'href',
+      '/admin/signal-generation/unpublished?view=expired',
     );
     const trend = generation.getByRole('region', { name: '信号发布趋势' });
     await expect(

@@ -2115,14 +2115,14 @@ test('unpublished totals require an admin session and report failed reads separa
     session: async () => ({ user: { id: 'current-owner' } }),
     unpublishedCount: async (owner) => {
       assert.equal(owner, 'current-owner');
-      return 0;
+      return { total: 0, expired: 7, privateDetail: 'never exposed' };
     },
     dashboard: assert.fail,
     execute: assert.fail,
   };
   const ok = await createGenerationHandler(deps)(get());
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { total: 0 });
+  assert.deepEqual(await ok.json(), { total: 0, expired: 7 });
   assert.equal(
     (await createGenerationHandler({ ...deps, session: async () => null })(get())).status,
     401,

@@ -62,6 +62,7 @@ export type EditorialDashboard = {
     eligible: boolean;
     status: 'disabled' | 'pending' | 'published' | 'needs_attention' | 'skipped';
     reasons: string[];
+    canVerify?: true;
   };
   configured: boolean;
   materialHash: string;
@@ -74,6 +75,8 @@ export type EditorialDashboard = {
   resourceSourceOptions?: EditorialResourceSourceOption[];
   resourcePublicationReady?: boolean;
   automaticEvidenceIssue?: string;
+  verificationBlocked?: string;
+  verificationStatus?: 'pending' | 'running' | 'failed' | 'completed' | 'unknown';
   publicationDateSuggestion?: {
     date: string;
     evidence: Array<{ fragment_id: string; quote: string }>;

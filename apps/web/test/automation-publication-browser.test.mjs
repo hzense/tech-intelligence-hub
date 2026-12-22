@@ -1170,6 +1170,7 @@ test(
           assert.equal(f.posts.length, 1);
           assert.equal(f.posts[0].action, 'save');
           assert.equal(f.posts[0].request.config.publicationMode, 'automatic');
+          assert.equal(Object.hasOwn(f.posts[0].request.config, 'autoVerify'), false);
           assert.equal(f.posts[0].request.config.enabled, false);
           assert.equal(f.posts[0].request.config.frequency, 'manual');
           await page.reload();
@@ -1196,6 +1197,57 @@ test(
           assert.ok(f.posts.every((body) => body.action === 'save'));
           await page.getByRole('button', { name: '新建配置', exact: true }).click();
           await expect(page.getByLabel('发布方式', { exact: true })).toHaveValue('manual');
+          await f.close();
+        },
+      );
+      await t.test(
+        'online verification requires separate opt-in and does not survive a switch to manual publication',
+        async () => {
+          const f = await setup();
+          const { page } = f;
+          const mode = page.getByLabel('发布方式', { exact: true });
+          const verify = page.getByRole('checkbox', { name: /对缺项候选联网核查原文/ });
+          const save = page.getByRole('button', { name: '保存配置', exact: true });
+          const edit = page.getByRole('button', { name: '编辑', exact: true });
+          await edit.click();
+          await expect(verify).toHaveCount(0);
+          await mode.selectOption('automatic');
+          await expect(verify).not.toBeChecked();
+          await verify.check();
+          await expect(
+            page.getByText(/每条候选最多额外调用一次核验模型，计入生成预算/),
+          ).toBeVisible();
+          let confirmation;
+          page.once('dialog', (dialog) => {
+            confirmation = dialog.message();
+            return dialog.dismiss();
+          });
+          await save.click();
+          assert.match(confirmation, /额外联网核查并调用核验模型，费用计入生成预算/);
+          assert.deepEqual(f.posts, []);
+          page.once('dialog', (dialog) => dialog.accept());
+          await save.click();
+          await expect(page.getByText(/配置已保存为 r2/)).toBeVisible();
+          assert.equal(f.posts[0].request.config.autoVerify, true);
+          await page.reload();
+          await expect(
+            page.getByRole('cell', { name: '自动发布 · AI 联网核查', exact: true }),
+          ).toBeVisible();
+          await edit.click();
+          await expect(verify).toBeChecked();
+          await mode.selectOption('manual');
+          await expect(verify).toHaveCount(0);
+          await mode.selectOption('automatic');
+          await expect(verify).not.toBeChecked();
+          await mode.selectOption('manual');
+          await save.click();
+          await expect(page.getByText(/配置已保存为 r3/)).toBeVisible();
+          assert.equal(f.posts[1].request.config.publicationMode, 'manual');
+          assert.equal(Object.hasOwn(f.posts[1].request.config, 'autoVerify'), false);
+          assert.deepEqual(
+            f.posts.map(({ action }) => action),
+            ['save', 'save'],
+          );
           await f.close();
         },
       );

@@ -545,6 +545,8 @@ test('local Workflow carries only identifiers and never retries a failed generat
     (await readFile(new URL('../workflows/local-signal-generation.ts', import.meta.url), 'utf8')) +
       '\nexport { runLocalGenerationStep };',
     {
+      './candidate-verification':
+        'export async function verifyHeldCandidates(){throw Error("unexpected verification")}',
       './automatic-publication':
         'export async function runAutomaticPublicationStep(){throw Error("failed generation must not publish")}',
       '../lib/server/signal-generation': `
@@ -578,6 +580,8 @@ test('local generation waits only for a typed pre-claim refusal with the origina
     await readFile(new URL('../workflows/local-signal-generation.ts', import.meta.url), 'utf8'),
     {
       workflow: 'export async function sleep(t){globalThis.__localQueue.calls.push(t)}',
+      './candidate-verification':
+        'export async function verifyHeldCandidates(){throw Error("unexpected verification")}',
       './automatic-publication':
         'export async function runAutomaticPublicationStep(){globalThis.__localQueue.calls.push("published")}',
       '../../../packages/database/src/signal-generation-store.mjs':

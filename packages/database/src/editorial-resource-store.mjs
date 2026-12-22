@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isExcludedPublicPerson } from '@hzense/ingestion/person-resource-policy';
 import {
+  isNonOrganizationName,
+  organizationIdentityIssue,
   organizationNameKey,
   reviewedOrganizationType,
 } from '../../ingestion/src/organization-aliases.mjs';
@@ -32,7 +34,6 @@ async function catalogEntries(client, catalog) {
   if (database.length > 10000) fail('resource_catalog_unavailable');
   const entries = new Map(database.map((row) => [row.id, { ...row, inDatabase: true }]));
   for (const row of catalog ?? []) {
-    if (!supportedTypes.has(row.type)) continue;
     if (
       typeof row.id !== 'string' ||
       typeof row.name !== 'string' ||
@@ -53,11 +54,14 @@ async function catalogEntries(client, catalog) {
   }
   const byName = new Map();
   function index(row) {
-    if (!supportedTypes.has(row.type)) return;
+    // Keep product and other incompatible entries as collision evidence, but
+    // never expose them as selectable person/organization identities.
     for (const name of [row.name, ...(row.aliases ?? [])]) {
-      const lookup = identityKey(row.type, name);
-      if (!byName.has(lookup)) byName.set(lookup, new Set());
-      byName.get(lookup).add(row);
+      for (const kind of ['person', 'organization']) {
+        const lookup = identityKey(kind, name);
+        if (!byName.has(lookup)) byName.set(lookup, new Set());
+        byName.get(lookup).add(row);
+      }
     }
   }
   for (const row of entries.values()) index(row);
@@ -71,25 +75,37 @@ function identityKey(type, name) {
 function resolveResource(resource, byName) {
   const lookup = identityKey(resource.type, resource.name);
   const named = [...(byName.get(lookup) ?? [])];
+  const person = resource.type === 'person';
   const matches = named
-    .filter((row) => row.status === 'active' && !isExcluded(row))
+    .filter(
+      (row) =>
+        supportedTypes.has(row.type) &&
+        (row.type === 'person') === person &&
+        row.status === 'active' &&
+        !isExcluded(row),
+    )
     .sort((a, b) => a.id.localeCompare(b.id));
-  // Keep every option for the editor. Only a reviewed organization can
-  // disambiguate a company/institution collision. An unrelated directory
-  // alias, a second same-type ID or an inactive record needs human review.
-  const reviewed =
-    resource.type !== 'person' && !resource.basis
-      ? reviewedOrganizationType(resource.name)
-      : undefined;
-  const eligible = matches.filter((row) => row.type === (reviewed ?? resource.type));
-  const trusted = reviewed && named.every((row) => identityKey(row.type, row.name) === lookup);
-  const reuse =
-    eligible.length === 1 &&
-    named.length === matches.length &&
-    (reviewed ? trusted : matches.length === 1)
-      ? eligible[0]
-      : undefined;
-  return { matches, reuse, blocked: named.length > 0 && matches.length === 0 };
+  // A curated name can correct a model's type only against one matching
+  // active identity, never choose between IDs or invent a corrected record.
+  const ambiguous = { matches, blocked: true };
+  if (named.length !== matches.length || named.length > 1) return ambiguous;
+  const only = matches[0];
+  const reviewed = reviewedOrganizationType(resource.name);
+  if (person && (reviewed || isNonOrganizationName(resource.name))) return ambiguous;
+  if (!person && !resource.basis) {
+    const issue = organizationIdentityIssue(resource);
+    if (issue && !(issue === 'type_conflict' && only?.type === reviewed)) return ambiguous;
+    if (only && isNonOrganizationName(only.name)) return ambiguous;
+    if (
+      only &&
+      (reviewed || reviewedOrganizationType(only.name)) &&
+      identityKey(only.type, only.name) !== lookup
+    )
+      return ambiguous;
+  }
+  const expected = resource.basis ? resource.type : (reviewed ?? resource.type);
+  if (only && only.type !== expected) return ambiguous;
+  return { matches, reuse: only, blocked: false };
 }
 export async function previewEditorialResources({ pool, resources, catalog, allowManual = false }) {
   const rows = normalizeEditorialResources(resources, { generated: true, allowManual });
@@ -104,7 +120,6 @@ export async function previewEditorialResources({ pool, resources, catalog, allo
         type: resource.type,
         matches: matches.map(({ id, name, type }) => ({ id, name, type })),
         status: reuse ? 'reuse' : blocked || matches.length ? 'ambiguous' : 'new',
-        ...(reuse && matches.length > 1 ? { preferredId: reuse.id } : {}),
       };
     });
   } catch (error) {
@@ -155,10 +170,7 @@ export async function registerEditorialResources({
       if (blocked || matches.length) fail('resource_identity_ambiguous');
     }
     if (!selected) {
-      const type =
-        automatic && resource.type !== 'person'
-          ? (reviewedOrganizationType(resource.name) ?? resource.type)
-          : resource.type;
+      const type = resource.type;
       const id = stableId({ ...resource, type }, { runId, candidateIndex });
       const old = entries.get(id);
       if (

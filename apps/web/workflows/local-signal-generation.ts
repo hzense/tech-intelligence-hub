@@ -1,3 +1,4 @@
+import { verifyHeldCandidates } from './candidate-verification';
 import { sleep } from 'workflow';
 import { SignalGenerationError } from '../../../packages/database/src/signal-generation-store.mjs';
 import { isLocalDevelopment } from '../lib/local-development';
@@ -5,7 +6,12 @@ import { executeGeneration, failQueuedGeneration } from '../lib/server/signal-ge
 import { runAutomaticPublicationStep } from './automatic-publication';
 
 /** Uses Workflow's local filesystem world; only task identifiers enter its log. */
-export async function localSignalGenerationWorkflow(owner: string, id: string, queuedAt: string) {
+export async function localSignalGenerationWorkflow(
+  owner: string,
+  id: string,
+  queuedAt: string,
+  autoVerify?: true,
+) {
   'use workflow';
   for (let attempt = 0; attempt < 60; attempt++) {
     const result = await runLocalGenerationStep(owner, id, queuedAt, attempt < 59);
@@ -13,7 +19,11 @@ export async function localSignalGenerationWorkflow(owner: string, id: string, q
       await sleep('60s');
       continue;
     }
-    if (result.status === 'completed') await runAutomaticPublicationStep(owner, id);
+    if (result.status === 'completed') {
+      const publication = await runAutomaticPublicationStep(owner, id);
+      if (autoVerify && publication.state === 'processed')
+        await verifyHeldCandidates(owner, id, publication.candidates);
+    }
     return result;
   }
   throw new Error('local_generation_failed');

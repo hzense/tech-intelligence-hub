@@ -49,6 +49,7 @@ export function normalizeAutomationConfig(value) {
     'profileRevision',
     ...(Object.hasOwn(value ?? {}, 'insightWindowDays') ? ['insightWindowDays'] : []),
     ...(Object.hasOwn(value ?? {}, 'discovery') ? ['discovery'] : []),
+    ...(Object.hasOwn(value ?? {}, 'autoVerify') ? ['autoVerify'] : []),
     ...(Object.hasOwn(value ?? {}, 'publicationMode') ? ['publicationMode'] : []),
   ]);
   if (
@@ -109,6 +110,11 @@ export function normalizeAutomationConfig(value) {
     if (new Set(keywords).size !== keywords.length) automationFail();
     discovery = { keywords, lookbackDays: d.lookbackDays, maxSources: d.maxSources };
   }
+  if (
+    Object.hasOwn(value, 'autoVerify') &&
+    (value.autoVerify !== true || !discovery || value.publicationMode !== 'automatic')
+  )
+    automationFail();
   // Existing URL configurations remain explicit legacy jobs, never silently incur search fees.
   if (
     value.kind === 'source_collection' &&
@@ -140,6 +146,7 @@ export function normalizeAutomationConfig(value) {
       ? { insightWindowDays: value.insightWindowDays }
       : {}),
     ...(discovery ? { discovery } : {}),
+    ...(value.autoVerify === true ? { autoVerify: true } : {}),
   };
 }
 export const automationHash = (value) =>

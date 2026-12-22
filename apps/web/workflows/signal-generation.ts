@@ -1,3 +1,4 @@
+import { verifyHeldCandidates } from './candidate-verification';
 import { sleep } from 'workflow';
 import { failQueuedGeneration } from '../lib/server/signal-generation';
 import { runAutomaticPublicationStep } from './automatic-publication';
@@ -10,7 +11,12 @@ import {
 
 // Only identifiers enter Workflow storage. Provider credentials and source text
 // are loaded inside the step and never returned into its persisted event log.
-export async function signalGenerationWorkflow(owner: string, id: string, queuedAt?: string) {
+export async function signalGenerationWorkflow(
+  owner: string,
+  id: string,
+  queuedAt?: string,
+  autoVerify?: true,
+) {
   'use workflow';
   let setupRetries = 0;
   for (let attempt = 0; attempt < 60; attempt++) {
@@ -58,7 +64,9 @@ export async function signalGenerationWorkflow(owner: string, id: string, queued
     // Only a worker's explicit pre-claim capacity rejection permits another launch.
     if (status !== 'busy') {
       await failQueuedStep(owner, id, queuedAt);
-      await runAutomaticPublicationStep(owner, id);
+      const publication = await runAutomaticPublicationStep(owner, id);
+      if (autoVerify && publication.state === 'processed')
+        await verifyHeldCandidates(owner, id, publication.candidates);
       return status;
     }
     if (attempt < 59) await sleep('30s');

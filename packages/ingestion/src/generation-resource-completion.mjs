@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import {
+  isNonOrganizationName,
   organizationNameKey,
   reviewedOrganizationNames,
   reviewedOrganizationType,
@@ -216,6 +217,7 @@ function corroboratedName(name, candidate, claim) {
 // A location, industry or other description can be repeated verbatim in every
 // generated field. Require a distinctive name beyond the generic qualifiers.
 function genericOrganization(name) {
+  if (isNonOrganizationName(name)) return true;
   const label = name.normalize('NFKC').replace(/\s+/gu, ' ').trim();
   if (
     /^(?:某|该|这家|若干|[一二三四五六七八九十两几多各数\d]+[家所个]|(?:A|An|The) )/iu.test(label)

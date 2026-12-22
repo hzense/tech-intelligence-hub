@@ -31,10 +31,12 @@ const fail = (code = 'invalid_enrichment_output'): never => {
   throw Object.assign(new Error(code), { code });
 };
 // Separate workflow: increasing signal generation must not enlarge its 256 KiB wire budget.
+export function withinEnrichmentSize(source: unknown) {
+  return Buffer.byteLength(JSON.stringify(source), 'utf8') <= 48000;
+}
 export function validateEnrichmentSource(value: unknown) {
   const source = validateGenerationSource(value);
-  if (Buffer.byteLength(JSON.stringify(source), 'utf8') > 48000)
-    fail('generation_source_too_large');
+  if (!withinEnrichmentSize(source)) fail('generation_source_too_large');
   return source;
 }
 export function splitMaterialEvidenceStatements(quote: string, names: string[] = []) {

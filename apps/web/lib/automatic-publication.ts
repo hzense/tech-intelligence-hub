@@ -19,6 +19,7 @@ export type AutomaticPublicationStatus = {
   eligible: boolean;
   status: 'disabled' | 'pending' | 'published' | 'needs_attention' | 'skipped';
   reasons: string[];
+  canVerify?: true;
 };
 
 /** Capability only: each task must still carry its own immutable publication consent. */
@@ -64,7 +65,15 @@ export function automaticPublicationPolicy(value: unknown): AutomaticPublication
 
 /** Stable identity is independent of changing catalog/readiness checks. */
 export function automaticPublicationRequestId(runId: string, index: number) {
-  const hex = createHash('sha256').update(`auto-publication-v1:${runId}:${index}`).digest('hex');
+  return publicationId(`auto-publication-v1:${runId}:${index}`);
+}
+
+export function verificationRequestId(runId: string, index: number, materialHash: string) {
+  return publicationId(`online-verification-v1:${runId}:${index}:${materialHash}`);
+}
+
+function publicationId(key: string) {
+  const hex = createHash('sha256').update(key).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
@@ -111,12 +120,13 @@ export function automaticPublicationPreview(
   ) {
     content.eventDate = suggestion.date;
   }
-  const reasons = editorialMissing(
+  const missing = editorialMissing(
     content,
     dashboard.resourceOptions,
     dashboard.resourceSourceOptions,
     dashboard.missingResourceDetails,
-  ).map((name) => `待补充：${name}`);
+  );
+  const reasons = missing.map((name) => `待补充：${name}`);
   if (
     content.dateBasis === 'source_published' &&
     content.eventDate &&
@@ -167,7 +177,31 @@ export function automaticPublicationPreview(
     )
   )
     reasons.push('领域标签已变更，请重新选择。');
-  return result(reasons.length ? 'needs_attention' : 'pending', [...new Set(reasons)]);
+  const preview = result(reasons.length ? 'needs_attention' : 'pending', [...new Set(reasons)]);
+  // Only additive proposals are possible. A conflicting identity, changed
+  // source or unsupported field must not cause another paid call.
+  const allowed = new Set([
+    '组织',
+    '人物',
+    '原文发布日期',
+    ...(dashboard.missingResourceDetails ?? []).map(
+      ({ name, type }) => `${name} 的${type === 'person' ? '人物' : '组织'}资源资料`,
+    ),
+  ]);
+  if (
+    !dashboard.verificationStatus &&
+    !dashboard.verificationBlocked &&
+    policy.collection &&
+    policy.sourceUrls.length === 1 &&
+    missing.length &&
+    missing.length === reasons.length &&
+    missing.every((name) => allowed.has(name)) &&
+    dashboard.resourcePublicationReady &&
+    !dashboard.resourceOptions?.some((option) => option.status === 'ambiguous')
+  ) {
+    return { ...preview, state: { ...preview.state, canVerify: true as const } };
+  }
+  return preview;
 }
 
 type Run = { status: string; snapshot: { publication?: unknown }; result: unknown };
@@ -178,6 +212,7 @@ export type AutomaticPublicationResult = {
     status: 'published' | 'needs_attention' | 'skipped';
     reasons: string[];
     writeRejected?: true;
+    canVerify?: true;
   }>;
 };
 
@@ -185,6 +220,9 @@ const publicationRefusals = new Map([
   ['revision_conflict', '发布记录已更新，请重新读取。'],
   ['request_id_conflict', '本次发布与已有请求不一致，请核对发布记录。'],
   ['material_changed', '候选材料已变化，请重新读取并核对。'],
+  ['online_source_unavailable', '补全后无法读取原文，请稍后复检，无需再次调用 AI。'],
+  ['online_source_changed', '补全后的证据无法在同一篇原文中唯一定位，请人工核对。'],
+  ['online_date_conflict', '补全后的发布日期与原文证据冲突，请人工核对。'],
   ['confirmation_required', '发布资料尚未齐全，请核对后人工确认。'],
   ['chinese_content_required', '标题和摘要须以中文为主，可保留英文专有名词；修改后再发布。'],
   ['resource_details_incomplete', '请补全关联人物或组织的资源资料。'],
@@ -258,6 +296,7 @@ export function createAutomaticPublisher(deps: {
                 ? 'skipped'
                 : 'needs_attention',
           reasons: state.reasons,
+          ...('canVerify' in state && state.canVerify ? { canVerify: true as const } : {}),
         });
         continue;
       }

@@ -10,6 +10,8 @@ const owner = 'synthetic-owner';
 
 async function loadDispatchers() {
   const adapters = {
+    './candidate-verification':
+      'export async function verifyHeldCandidates(){throw Error("unexpected verification")}',
     './automatic-publication':
       'export async function runAutomaticPublicationStep(){return {state:"disabled"}}',
     workflow: 'export async function sleep(){}',

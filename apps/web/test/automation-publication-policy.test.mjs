@@ -205,6 +205,40 @@ for (const [name, env] of [
       name === 'production' ? 'signalGenerationWorkflow' : 'localSignalGenerationWorkflow',
     );
   });
+  test(`automatic discovery (${name}) forwards the fourth argument only for explicit verification`, async (t) => {
+    const { state, createPrivateGeneration, dispatchGeneration } = await setup(t, 'automatic', env);
+    state.run.snapshot.discovery = { lookbackDays: 2, maxSources: 8, keywords: [] };
+    state.run.snapshot.autoVerify = true;
+    const generation = await createPrivateGeneration(owner, runId, 'batch', itemId);
+    await dispatchGeneration(owner, runId, generation);
+    assert.deepEqual(state.starts, [
+      {
+        worker:
+          name === 'production' ? 'signalGenerationWorkflow' : 'localSignalGenerationWorkflow',
+        args: [owner, generation.id, queuedAt, true],
+      },
+    ]);
+  });
+}
+for (const [label, mode, discovery, autoVerify] of [
+  ['ordinary automatic discovery', 'automatic', true, undefined],
+  ['legacy discovery', undefined, true, true],
+  ['manual publication', 'manual', true, true],
+  ['fixed URL', 'automatic', false, true],
+  ['explicit false', 'automatic', true, false],
+  ['non-boolean opt-in', 'automatic', true, 'true'],
+]) {
+  test(`${label} keeps the original three generation arguments`, async (t) => {
+    const { state, dispatchGeneration } = await setup(t, mode);
+    state.currentConfig = { publicationMode: 'automatic', autoVerify: true };
+    if (discovery) state.run.snapshot.discovery = { lookbackDays: 2, maxSources: 8, keywords: [] };
+    if (autoVerify !== undefined) state.run.snapshot.autoVerify = autoVerify;
+    await dispatchGeneration(owner, runId, { id: itemId, queuedAt });
+    assert.deepEqual(
+      state.starts.map(({ args }) => args),
+      [[owner, itemId, queuedAt]],
+    );
+  });
 }
 test('unavailable automatic mode blocks before budget claim, paid discovery and candidate creation', async (t) => {
   const { state, claim, findSources, createPrivateGeneration } = await setup(t, 'automatic', {

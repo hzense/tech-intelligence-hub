@@ -2,6 +2,7 @@ import type { GenerationPublication } from '../lib/generation-publication';
 
 export const publicationLabels = {
   unpublished: '未发布',
+  expired: '已过期',
   draft: '草稿 · 未发布',
   published: '已发布',
   withdrawn: '已撤回',
@@ -29,11 +30,12 @@ export function GenerationPublicationSummary({
   if (!candidates.length) return <span>暂无可发布候选</span>;
   const published = candidates.filter((candidate) => candidate.status === 'published').length;
   const withdrawn = candidates.filter((candidate) => candidate.status === 'withdrawn').length;
-  const unpublished = candidates.length - published - withdrawn;
+  const expired = candidates.filter((candidate) => candidate.status === 'expired').length;
+  const unpublished = candidates.length - published - withdrawn - expired;
   return (
     <span>
       候选 {candidates.length} 条 · 已发布 {published} 条 · 未发布 {unpublished} 条 · 已撤回{' '}
-      {withdrawn} 条
+      {withdrawn} 条{expired > 0 && ` · 已过期 ${expired} 条`}
     </span>
   );
 }

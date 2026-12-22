@@ -22,10 +22,11 @@ export async function runAutomaticPublicationStep(
   // No source contents, candidate text, credentials or owner enter Workflow events.
   return {
     state: result.state,
-    candidates: result.candidates.map(({ index, status, writeRejected }) => ({
+    candidates: result.candidates.map(({ index, status, writeRejected, canVerify }) => ({
       index,
       status,
       ...(writeRejected ? { writeRejected } : {}),
+      ...(canVerify ? { canVerify } : {}),
     })),
   };
 }

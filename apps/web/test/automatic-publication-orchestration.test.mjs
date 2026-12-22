@@ -103,6 +103,8 @@ function scenario({ commitBeforeError = false } = {}) {
 async function workflowHarness(state) {
   globalThis.__automaticOrchestration = state;
   const fixtureModules = {
+    './candidate-verification':
+      'export async function verifyHeldCandidates(){throw Error("unexpected verification")}',
     workflow: 'export async function sleep() {}',
     '../lib/local-development': 'export function isLocalDevelopment() { return true; }',
     '../lib/server/signal-generation': `

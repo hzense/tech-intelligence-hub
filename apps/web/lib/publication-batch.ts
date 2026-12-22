@@ -4,6 +4,7 @@ import type { UnpublishedCandidate } from './signal-generation-stats';
 export type RecheckRow = Pick<UnpublishedCandidate, 'runId' | 'index' | 'title'> & {
   state: 'published' | 'held' | 'unknown';
   reason: string;
+  canVerify?: true;
 };
 
 /** Keep the original page frozen across writes so pagination can never add unseen candidates. */
@@ -45,7 +46,14 @@ export async function publishPage(
             result.state === 'disabled' ? '自动发布未开启' : '原任务未授权或不符合自动发布条件',
         });
       else if (item?.status === 'skipped' || item?.status === 'needs_attention')
-        rows.push({ ...row, state: 'held', reason: item.reasons.join(' ') || '请核对发布记录' });
+        rows.push({
+          ...row,
+          state: 'held',
+          reason: item.reasons.join(' ') || '请核对发布记录',
+          ...(item.status === 'needs_attention' && item.canVerify === true
+            ? { canVerify: true as const }
+            : {}),
+        });
       else rows.push({ ...row, state: 'unknown', reason: '结果未确认，请核对已保存的状态。' });
     }
     progress([...rows]);

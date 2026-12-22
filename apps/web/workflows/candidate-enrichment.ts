@@ -11,7 +11,16 @@ import {
 // inside the isolated worker and never enter Workflow event history.
 export async function candidateEnrichmentWorkflow(owner: string, id: string) {
   'use workflow';
+  return runEnrichmentWorker(owner, id);
+}
+
+export async function runEnrichmentWorker(
+  owner: string,
+  id: string,
+  canStart?: () => Promise<boolean>,
+) {
   for (let attempt = 0; attempt < 60; attempt++) {
+    if (canStart && !(await canStart())) return 'not_eligible';
     const handle = await runEnrichmentStep(owner, id);
     if (!handle) {
       await failQueuedStep(owner, id); // Reconcile an expired claim without launching it again.

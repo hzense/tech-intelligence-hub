@@ -28,7 +28,7 @@ import { editorialTopicOptions } from './editorial-topics';
 import { readEditorialSignalStatuses } from '../../../../packages/database/src/editorial-signal-store.mjs';
 import { editorialPool } from './editorial-database';
 import { withGenerationPublications } from '../generation-publication';
-import { readUnpublishedCandidates } from '../signal-generation-stats';
+import { readCollectionExpiries, readUnpublishedCandidates } from '../signal-generation-stats';
 import { isLocalDevelopment, isLocalMockAi, isLocalRealAi } from '../local-development';
 import {
   automaticPublicationAvailable,
@@ -98,8 +98,10 @@ async function historyDtos(owner: string, runs: store.SignalGenerationDisplay[])
     // Publication history must remain visible when generation spending or
     // editorial writes are disabled. Reuse the existing owner-scoped reader;
     // do not expand the generation role's access or rewrite its immutable result.
-    withGenerationPublications(runs.map(generationDto), (runIds) =>
-      readEditorialSignalStatuses({ pool: editorialPool, owner, runIds }),
+    withGenerationPublications(
+      runs.map(generationDto),
+      (runIds) => readEditorialSignalStatuses({ pool: editorialPool, owner, runIds }),
+      (untouched) => readCollectionExpiries(owner, generationHistoryPool, { untouched }),
     ),
   ]);
   const names = new Map(labels.map((item) => [item.id, item.name ?? item.url ?? '未命名资料']));
@@ -113,8 +115,12 @@ async function historyDtos(owner: string, runs: store.SignalGenerationDisplay[])
   }));
 }
 export async function generationUnpublishedCount(owner: string) {
-  const { total } = await readUnpublishedCandidates(owner, generationHistoryPool, editorialPool);
-  return total;
+  const { total, expired } = await readUnpublishedCandidates(
+    owner,
+    generationHistoryPool,
+    editorialPool,
+  );
+  return { total, expired };
 }
 
 export async function generationDashboard(owner: string) {

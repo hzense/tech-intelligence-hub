@@ -36,7 +36,7 @@ export function createGenerationHandler(deps: {
   session(): Promise<{ user: { id: string } } | null>;
   origin(): string | undefined;
   dashboard(owner: string): Promise<unknown>;
-  unpublishedCount?(owner: string): Promise<number>;
+  unpublishedCount?(owner: string): Promise<{ total: number; expired: number }>;
   execute(owner: string, body: unknown): Promise<unknown>;
   delete?(owner: string, id: string): Promise<unknown>;
   detail?(owner: string, id: string): Promise<unknown>;
@@ -57,8 +57,10 @@ export function createGenerationHandler(deps: {
         url.search === '?view=unpublished-count' &&
         !url.hash &&
         deps.unpublishedCount
-      )
-        return importResponse({ total: await deps.unpublishedCount(session.user.id) });
+      ) {
+        const { total, expired } = await deps.unpublishedCount(session.user.id);
+        return importResponse({ total, expired });
+      }
       if (request.method === 'GET' && url.searchParams.has('progress') && !url.hash) {
         if ([...url.searchParams.keys()].join(',') !== 'progress' || !deps.progress)
           throw new GenerationError('invalid_request');

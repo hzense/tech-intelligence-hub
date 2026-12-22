@@ -1,3 +1,5 @@
+import { resourceNameMention } from './resource-name-evidence.mjs';
+
 // Only reviewed, whole organization names. Never infer acronyms, collapse a
 // subsidiary into its parent, or use these aliases to manufacture evidence.
 const groups = [
@@ -13,8 +15,11 @@ const groups = [
     'institution',
     'CISA',
     'Cybersecurity and Infrastructure Security Agency',
+    'Cybersecurity & Infrastructure Security Agency',
     'U.S. Cybersecurity and Infrastructure Security Agency',
+    'US Cybersecurity and Infrastructure Security Agency',
     '美国网络安全和基础设施安全局',
+    '美国网络安全与基础设施安全局',
   ],
   ['institution', 'QuTech'],
   ['institution', 'Huazhong University of Science and Technology', '华中科技大学'],
@@ -29,6 +34,48 @@ const groups = [
 ];
 
 const normalize = (name) => name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+// Exact source/product labels only. The catalog also guards against other
+// registered product, technology and non-organization names at commit time.
+const nonOrganizations = new Set([
+  'nature energy',
+  '自然·能源',
+  'semianalysis',
+  'arxiv',
+  'google kubernetes engine',
+  'gke',
+  'kubernetes',
+  'microsoft iis',
+  'microsoft internet information services',
+  'microsoft exchange',
+  'cisco asa',
+  'cisco ftd',
+  'cisco asa/ftd',
+  'bharat quantum os',
+]);
+const parenthetical = /^([^()]+)\(([^()]+)\)$/u;
+
+export function isNonOrganizationName(name) {
+  const label = normalize(name)
+    .replace(/^《([^》]+)》$/u, '$1')
+    .trim();
+  const pair = parenthetical.exec(label);
+  return (
+    nonOrganizations.has(label) ||
+    (pair !== null &&
+      (nonOrganizations.has(pair[1].trim()) || nonOrganizations.has(pair[2].trim())))
+  );
+}
+
+// For generated organization drafts only. The caller must additionally
+// verify the source fragment, claim scope and a unique active catalog match.
+export function organizationIdentityIssue({ name, type, evidence }) {
+  if (isNonOrganizationName(name)) return 'not_organization';
+  if (!evidence?.some(({ quote }) => resourceNameMention(name, quote))) return 'name_not_quoted';
+  const reviewed = reviewedOrganizationType(name);
+  if (reviewed && type !== reviewed) return 'type_conflict';
+  return null;
+}
+
 const organizations = new Map();
 for (const [type, ...names] of groups) {
   const entry = { type, key: normalize(names[0]), names: Object.freeze(names) };
@@ -45,7 +92,7 @@ for (const [type, ...names] of groups) {
 function reviewedEntry(label) {
   const exact = organizations.get(label);
   if (exact) return exact;
-  const pair = /^([^()]+)\(([^()]+)\)$/u.exec(label);
+  const pair = parenthetical.exec(label);
   if (!pair) return;
   const first = organizations.get(pair[1].trim());
   return first && first === organizations.get(pair[2].trim()) ? first : undefined;
