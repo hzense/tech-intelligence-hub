@@ -19,6 +19,15 @@ export const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: '/:path*', headers: securityHeaders },
+      // These public assets have stable names, so keep revalidation bounded.
+      // Live pages and APIs must still check publications on every request.
+      ...['/hzense-logo.png', '/og.png'].map((source) => ({
+        source,
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=3600, must-revalidate' },
+          { key: 'Vercel-CDN-Cache-Control', value: 'public, max-age=3600, must-revalidate' },
+        ],
+      })),
       ...['/admin/:path*', '/api/admin/:path*', '/api/auth/:path*'].map((source) => ({
         source,
         headers: [

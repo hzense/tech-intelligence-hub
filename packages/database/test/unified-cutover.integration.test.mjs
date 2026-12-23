@@ -208,6 +208,12 @@ suite('unified cutover writes and public reads', () => {
       await client.query(`SET LOCAL ROLE "${readerRole}"`);
       const reader = createUnifiedSignalReader(client);
       const all = await reader.list();
+      const revisionKey = await reader.resourceRevision();
+      expect(revisionKey).toMatch(/^[a-f0-9]{64}$/);
+      expect(await reader.resourceRevision()).toBe(revisionKey);
+      const requested = [all[0], all.at(-1)];
+      const matches = await reader.byIds([...requested.map((entry) => entry.id), 'signal-unknown']);
+      expect(matches).toEqual(new Map(requested.map((entry) => [entry.id, entry])));
       const observations = await reader.radarObservations();
       expect(observations).toHaveLength(all.length);
       const observed = new Map(observations.map((row) => [row.id, row]));
@@ -265,10 +271,13 @@ suite('unified cutover writes and public reads', () => {
     ).toBe(10);
   });
   it('atomically withdraws using the restricted writer without core table grants', async () => {
+    const reader = createUnifiedSignalReader(client);
+    const before = await reader.resourceRevision();
     await expect(writer.query('SELECT * FROM public.signal_versions')).rejects.toMatchObject({
       code: '42501',
     });
     await revision(writer);
+    expect(await reader.resourceRevision()).not.toBe(before);
     expect(
       (await client.query('SELECT count(*)::int n FROM public.unified_public_signals')).rows[0].n,
     ).toBe(111);

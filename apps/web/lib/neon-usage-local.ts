@@ -26,6 +26,22 @@ const sameSample = (a: NeonUsageSample, b: NeonUsageSample) =>
   a.periodEnd === b.periodEnd &&
   JSON.stringify(a.costs ?? null) === JSON.stringify(b.costs ?? null);
 
+export async function checkUsageDirectory(path: string, create = false) {
+  if (create)
+    await mkdir(path, { mode: 0o700 }).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    });
+  const stat = await lstat(path);
+  if (
+    !stat.isDirectory() ||
+    stat.isSymbolicLink() ||
+    (stat.mode & 0o077) !== 0 ||
+    stat.uid !== process.getuid?.() ||
+    (await realpath(path)) !== resolve(/* turbopackIgnore: true */ path)
+  )
+    throw new NeonUsageError('storage_unavailable');
+}
+
 /** Immutable slots commute across processes; crashed temporary writes cannot hold a lock. */
 export function createNeonUsageLocalStore(
   projectId: string,
@@ -39,25 +55,10 @@ export function createNeonUsageLocalStore(
     throw new NeonUsageError('not_configured');
   const parent = join(stateDirectory, 'neon-usage');
   const directory = join(parent, projectId);
-  async function checkDirectory(path: string, create = false) {
-    if (create)
-      await mkdir(path, { mode: 0o700 }).catch((error) => {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      });
-    const stat = await lstat(path);
-    if (
-      !stat.isDirectory() ||
-      stat.isSymbolicLink() ||
-      (stat.mode & 0o077) !== 0 ||
-      stat.uid !== process.getuid?.() ||
-      (await realpath(path)) !== resolve(/* turbopackIgnore: true */ path)
-    )
-      throw new NeonUsageError('storage_unavailable');
-  }
   async function prepare(create = false) {
-    await checkDirectory(stateDirectory);
-    await checkDirectory(parent, create);
-    await checkDirectory(directory, create);
+    await checkUsageDirectory(stateDirectory);
+    await checkUsageDirectory(parent, create);
+    await checkUsageDirectory(directory, create);
   }
   async function readSample(name: string) {
     const file = await open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW);

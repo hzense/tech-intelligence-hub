@@ -15,7 +15,7 @@ export interface TopicInsightCardEntry {
 
 export function TopicInsightCard({ report }: { report: TopicInsightCardEntry }) {
   return (
-    <Link className={styles.reportCard} href={report.href}>
+    <Link prefetch={false} className={styles.reportCard} href={report.href}>
       <div className={styles.reportCardTop}>
         <span>专题报告</span>
         <time dateTime={report.date}>{formatZhDate(report.date)}</time>

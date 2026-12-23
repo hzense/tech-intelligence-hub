@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import type { NeonUsageDashboard } from '../lib/neon-usage-core';
 import { neonComputeProjection, neonComputeRate } from '../lib/neon-usage-pricing';
 import { AdminGenerationStats } from './admin-generation-stats';
+import { AdminVercelUsage } from './admin-vercel-usage';
 import { AdminAiUsage } from './admin-ai-usage';
 import controls from './admin-controls.module.css';
 import styles from './admin-neon-usage.module.css';
@@ -280,9 +281,11 @@ export function AdminNeonUsage({ initialDashboard }: { initialDashboard: NeonUsa
     <div className={`${styles.dashboard} ${controls.scope}`}>
       <header className={styles.header}>
         <div>
-          <p className={styles.eyebrow}>NEON + AI · OPERATIONS</p>
+          <p className={styles.eyebrow}>VERCEL + NEON + AI · OPERATIONS</p>
           <h1>运营仪表盘</h1>
-          <p className={styles.muted}>查看信号生成与发布、Neon 流量、数据库费用和 AI 调用费用。</p>
+          <p className={styles.muted}>
+            查看信号生成与发布、Vercel 用量、Neon 流量及数据库和 AI 费用。
+          </p>
         </div>
         <div className={styles.actions} aria-label="流量监控操作">
           <button disabled={busy !== null} onClick={() => void request('GET')} type="button">
@@ -315,6 +318,12 @@ export function AdminNeonUsage({ initialDashboard }: { initialDashboard: NeonUsa
         </p>
       ) : null}
       <AdminGenerationStats stats={dashboard.generationStats ?? null} />
+      {dashboard.vercelUsage && (
+        <AdminVercelUsage
+          data={dashboard.vercelUsage}
+          onChange={(vercelUsage) => setDashboard((current) => ({ ...current, vercelUsage }))}
+        />
+      )}
       {!dashboard.configured ? (
         <section className={styles.notice} aria-labelledby="usage-configuration-title">
           <div className={styles.noticeHeading}>

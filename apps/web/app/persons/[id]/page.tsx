@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { PublicEntityDetail } from '@/components/public-entity-detail';
-import { getPublicExploration } from '@/lib/public-exploration-runtime';
 import { getPublicResourceDetail } from '@/lib/server/resource-detail';
 
 export const dynamic = 'force-dynamic';
@@ -10,10 +9,8 @@ interface Props {
 }
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
-  const entry = (await getPublicExploration()).entities.find(
-    (entity) => entity.id === id && entity.type === 'person',
-  );
-  return entry
+  const entry = (await getPublicResourceDetail(id))?.entity;
+  return entry?.type === 'person'
     ? {
         title: entry.name,
         description: `${entry.name} 的公开关联信号、洞察报告与技术趋势观察。`,

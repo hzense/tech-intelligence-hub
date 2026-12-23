@@ -35,7 +35,8 @@ test('real RSC renders reuse current reads while subsequent renders and searches
             public_people: [{ id: resource.id, name: resource.name, event_role: 'researcher', canonical_entity_id: resource.id }],
             public_organizations: [], public_resources: [resource], public_sources: [], public_topics: [],
           };
-          const state = globalThis.__requestReuse = { rows: [signal], lists: 0, byIds: 0, insights: 0, validated: [], fail: false };
+          const state = globalThis.__requestReuse = { rows: [signal], lists: 0, byIds: 0, insights: 0, validated: [], fail: false,
+            revisionChecks: 0, projections: 0, details: [], reports: [] };
 
           async function Metadata() {
             const [entry, directory] = await Promise.all([getSignalEntryById(id), getPublicExploration()]);
@@ -57,10 +58,32 @@ test('real RSC renders reuse current reads while subsequent renders and searches
           assert.equal(state.lists, 1, 'metadata and body share one directory read');
           assert.equal(state.byIds, 1, 'metadata and body share one bounded detail read');
           assert.equal(state.insights, 1, 'repeated resource detail reuses its report validation');
+          assert.equal(state.revisionChecks, 1);
+          assert.equal(state.projections, 1);
+          assert.deepEqual(state.details, [id]);
+          const cachedDetail = await getPublicResourceDetail(resource.id);
+          assert.equal(cachedDetail.entity.signals.length, 1);
+          assert.equal(cachedDetail.entity.signals[0].summary, signal.summary, 'the index carries no article body');
+          assert.equal(state.revisionChecks, 2, 'new request rechecks revision even on a hit');
+          assert.equal(state.projections, 1, 'unchanged relations are reused');
           state.rows = [];
           assert.match(await render(), /withdrawn/);
           assert.equal(state.lists, 2, 'the next render rechecks the public directory');
           assert.equal(state.byIds, 2, 'the next render rechecks detail visibility');
+          assert.equal(state.projections, 2, 'withdrawal invalidates the index');
+          const other = { ...signal, id: 'editorial-other', entities: [], public_people: [], public_resources: [] };
+          state.rows = [signal, other, { ...other, id: 'editorial-unrelated' }];
+          state.reports = [{ result: { inputs: [{ id }, { id: other.id }] } }];
+          const detail = await getPublicResourceDetail(resource.id);
+          assert.deepEqual(detail.entity.signals.map(row => row.id), [id]);
+          assert.deepEqual(state.details, [id, other.id], 'only related signals and cited evidence are read');
+          assert.deepEqual(state.validated, [id, other.id]);
+          state.reports = [];
+          await getPublicResourceDetail(resource.id);
+          assert.deepEqual(state.details, [id], 'report visibility is re-read independently of the index');
+          state.fail = true;
+          await assert.rejects(getPublicResourceDetail(resource.id), /public reader unavailable/);
+          state.fail = false;
 
           state.rows = [signal];
           const beforeDirect = state.lists;
@@ -120,9 +143,27 @@ test('real RSC renders reuse current reads while subsequent renders and searches
           const modules = {
             'server-only': 'export {};',
             '@hzense/content': `
-              export async function loadSeedCatalog() { return { entities: [], signals: [], sources: [], radar: [], relations: [] }; }
+              export async function loadSeedCatalog() { return { entities: [], signals: [], sources: [], radar: [], relations: [], taxonomy: { topics: [] } }; }
               export async function loadTaxonomy() { return { topics: [] }; }`,
             'unified-signals': `
+              export async function withUnifiedPublicSnapshot(operation) {
+                const s = globalThis.__requestReuse;
+                if(s.fail) throw new Error('public reader unavailable');
+                return operation({
+                  async resourceRevision() {
+                    s.revisionChecks++;
+                    return JSON.stringify(s.rows.map(row => [row.id, row.publication_revision]));
+                  },
+                  async resourceRelations() {
+                    s.projections++;
+                    return structuredClone(s.rows).map(({ summary, analysis, public_sources, ...compact }) => compact);
+                  },
+                  async byIds(ids) {
+                    s.details = [...ids];
+                    return new Map(structuredClone(s.rows).filter(row => ids.has(row.id)).map(row => [row.id, row]));
+                  },
+                });
+              }
               export async function getUnifiedSignals() {
                 const s = globalThis.__requestReuse; s.lists++;
                 if(s.fail) throw new Error('public reader unavailable');
@@ -145,6 +186,8 @@ test('real RSC renders reuse current reads while subsequent renders and searches
               export async function getInsightEntries() { return []; }
               export async function getTopicEntries() { return []; }
               export async function getTopicTitleMap() { return new Map(); }`,
+            'automation-insights':
+              'export async function getRelatedPublishedTopicInsights() { return globalThis.__requestReuse.reports; }',
             'topic-insights': `export async function visibleTopicInsights(signals) {
               const s = globalThis.__requestReuse; s.insights++;
               s.validated = signals.map(signal => signal.id); return [];

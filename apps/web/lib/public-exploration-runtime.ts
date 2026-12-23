@@ -1,10 +1,7 @@
 import 'server-only';
-import { resolve } from 'node:path';
-import process from 'node:process';
 import { cache } from 'react';
-import { loadTaxonomy } from '@hzense/content';
 import type { SignalEntry } from './public-signal-reader-core';
-import { getResourceEntries, getSignalEntries } from './seed-runtime';
+import { getResourceEntries, getSignalEntries, getSourceRegistryAndTaxonomy } from './seed-runtime';
 import { buildPublicEntityDirectory } from './public-exploration-core';
 
 // This facade preserves the configured public authority, including editorial
@@ -12,10 +9,10 @@ import { buildPublicEntityDirectory } from './public-exploration-core';
 export const getPublicExploration = cache(async function getPublicExploration(
   currentSignals?: SignalEntry[],
 ) {
-  const [signals, seedEntities, taxonomy] = await Promise.all([
+  const [signals, seedEntities, { taxonomy }] = await Promise.all([
     currentSignals ?? getSignalEntries(),
     getResourceEntries(),
-    loadTaxonomy(resolve(process.cwd(), '../../data/taxonomy/taxonomy.yaml')),
+    getSourceRegistryAndTaxonomy(),
   ]);
   return {
     signals,

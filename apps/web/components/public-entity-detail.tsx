@@ -48,6 +48,7 @@ export function PublicEntityDetail({
     <SiteShell>
       <main className="article-main section-shell">
         <Link
+          prefetch={false}
           className="back-link"
           href={person ? '/resources#people' : '/resources#organizations'}
         >
@@ -111,7 +112,11 @@ export function PublicEntityDetail({
             )}
             {reports[0] ? (
               <p>
-                关联报告《<Link href={reports[0].href}>{reports[0].title}</Link>》的摘要：
+                关联报告《
+                <Link prefetch={false} href={reports[0].href}>
+                  {reports[0].title}
+                </Link>
+                》的摘要：
                 {reports[0].summary} 这是相关议题的研判，不等于对该资源的独立评价。
               </p>
             ) : (
@@ -145,7 +150,12 @@ export function PublicEntityDetail({
           {reports.length ? (
             <div className={styles.reportGrid}>
               {reports.map((report) => (
-                <Link className={styles.reportCard} href={report.href} key={report.id}>
+                <Link
+                  prefetch={false}
+                  className={styles.reportCard}
+                  href={report.href}
+                  key={report.id}
+                >
                   <span>
                     {report.kind} · {formatZhDate(report.date.slice(0, 10))}
                   </span>
@@ -166,6 +176,7 @@ export function PublicEntityDetail({
             <div className={styles.relations}>
               {associated.map((reference) => (
                 <Link
+                  prefetch={false}
                   href={person ? `/resources/${reference.id}` : `/persons/${reference.id}`}
                   key={reference.id}
                 >

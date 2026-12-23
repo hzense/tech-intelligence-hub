@@ -74,9 +74,7 @@ export function AdminPublicationTrend({ days }: { days: PublicationDay[] | undef
               </svg>
               {points.map((p) => (
                 <circle key={p.date} cx={`${p.x}%`} cy={`${p.y}%`} r="3" fill="currentColor">
-                  <title>
-                    {p.date} · {p.count} 条
-                  </title>
+                  <title>{`${p.date} · ${p.count} 条`}</title>
                 </circle>
               ))}
             </svg>

@@ -59,6 +59,12 @@ CROSS JOIN LATERAL (
 ) matches WHERE matches.identities IS NOT NULL AND u.signal_id COLLATE "C" > $2
 ORDER BY u.signal_id COLLATE "C" LIMIT $1`;
 export const unifiedPublicByIdQuery = `${unifiedPublicProjection} WHERE u.signal_id = $1 LIMIT 2`;
+const unifiedPublicByIdsQuery = `${unifiedPublicProjection} WHERE u.signal_id = ANY($1::text[])`;
+// Migration 0007 seals each committed (id, version). Hash the complete, ordered
+// visible set, not just its size or latest publication. No content/TOAST read.
+const resourceRevisionQuery = `SELECT encode(sha256(convert_to(COALESCE(
+  json_agg(json_build_array(u.signal_id, u.version) ORDER BY u.signal_id COLLATE "C")::text,
+  '[]'), 'UTF8')), 'hex') AS revision FROM public.unified_public_signals u`;
 export const unifiedPublicProbeQuery = `${unifiedPublicProjection} LIMIT 1`;
 export const unifiedPublicStatusQuery = 'SELECT ready FROM public.unified_public_status';
 const sourceDirectoryFields = `u.signal_id, u.content->>'title' AS title,
@@ -273,7 +279,12 @@ export function mapUnifiedSignalRows(rows: unknown[]): SignalEntry[] {
     })
     .sort(compareSignalKeys);
 }
-export function createUnifiedSignalReader(client: PublicSignalQueryClient) {
+export function createUnifiedSignalReader(
+  client: PublicSignalQueryClient,
+  { repeatableRead = false } = {},
+) {
+  // Only a reader scoped to one repeatable-read transaction may reuse readiness.
+  let snapshotReady = false;
   async function guarded<T>(operation: () => Promise<T>) {
     try {
       return await operation();
@@ -282,9 +293,11 @@ export function createUnifiedSignalReader(client: PublicSignalQueryClient) {
     }
   }
   async function ready() {
+    if (snapshotReady) return;
     const status = (await client.query(unifiedPublicStatusQuery, [])).rows;
     if (status.length !== 1 || (status[0] as { ready?: unknown })?.ready !== true)
       throw new PublicSignalReaderError();
+    snapshotReady = repeatableRead;
   }
   async function read<T>(sql: string, parameters: unknown[], mapRows: (rows: unknown[]) => T) {
     return guarded(async () => {
@@ -363,6 +376,31 @@ export function createUnifiedSignalReader(client: PublicSignalQueryClient) {
       return guarded(() =>
         readBatches(unifiedResourceRelationsQuery(includeTitles), mapResourceRelations),
       );
+    },
+    async resourceRevision() {
+      return read(resourceRevisionQuery, [], (rows) => {
+        const revision = (rows[0] as { revision?: unknown })?.revision;
+        if (rows.length !== 1 || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision))
+          throw new PublicSignalReaderError();
+        return revision;
+      });
+    },
+    async byIds(ids: Iterable<string>) {
+      return guarded(async () => {
+        const requested = [...new Set(ids)].map(unifiedSignalId);
+        const found = new Map<string, SignalEntry>();
+        await ready();
+        for (let i = 0; i < requested.length; i += unifiedReadBatchSize) {
+          const batch = requested.slice(i, i + unifiedReadBatchSize);
+          const { rows } = await client.query(unifiedPublicByIdsQuery, [batch]);
+          const expected = new Set(batch);
+          for (const signal of mapUnifiedSignalRows(rows)) {
+            if (!expected.delete(signal.id)) throw new PublicSignalReaderError();
+            found.set(signal.id, signal);
+          }
+        }
+        return found;
+      });
     },
     async radarObservations() {
       return guarded(() => readBatches(radarObservationsQuery, mapRadarObservations));

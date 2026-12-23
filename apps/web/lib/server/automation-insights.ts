@@ -8,7 +8,7 @@ export interface PublishedTopicInsight {
 
 async function readPublishedTopicInsights(
   sql: string,
-  parameters: readonly string[] = [],
+  parameters: readonly (string | string[])[] = [],
 ): Promise<PublishedTopicInsight[]> {
   if (process.env.HZENSE_TOPIC_INSIGHTS_ENABLED !== '1') return [];
   let client;
@@ -34,6 +34,19 @@ export async function getPublishedTopicInsights(): Promise<PublishedTopicInsight
   // Never silently hide older published reports from the public catalog.
   return readPublishedTopicInsights(
     'SELECT id,result,published_at FROM public.published_topic_insights ORDER BY published_at DESC,id',
+  );
+}
+
+// This only narrows the candidate reports. Every input (including those
+// outside the requested resource) still has to pass currentInsight validation.
+export async function getRelatedPublishedTopicInsights(ids: string[]) {
+  if (!ids.length) return [];
+  return readPublishedTopicInsights(
+    `SELECT id,result,published_at FROM public.published_topic_insights
+     WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(
+       CASE WHEN jsonb_typeof(result->'inputs')='array' THEN result->'inputs' ELSE '[]'::jsonb END
+     ) AS input(item) WHERE item->>'id' = ANY($1::text[]))`,
+    [ids],
   );
 }
 

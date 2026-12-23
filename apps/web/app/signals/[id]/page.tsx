@@ -55,7 +55,7 @@ export default async function SignalDetailPage({ params }: SignalDetailProps) {
   return (
     <SiteShell>
       <main className="article-main section-shell">
-        <Link className="back-link" href="/signals">
+        <Link prefetch={false} className="back-link" href="/signals">
           ← 返回全部信号
         </Link>
         <header className="article-header">
@@ -119,7 +119,7 @@ export default async function SignalDetailPage({ params }: SignalDetailProps) {
               <span>专题</span>
               <div className="context-link-list">
                 {unified.topics.map((topic) => (
-                  <Link href={`/topics/${topic.id}`} key={topic.id}>
+                  <Link prefetch={false} href={`/topics/${topic.id}`} key={topic.id}>
                     {topic.title}
                   </Link>
                 ))}
@@ -145,6 +145,7 @@ export default async function SignalDetailPage({ params }: SignalDetailProps) {
                   <p key={`${entity.id}:${entity.kind}:${index}`}>
                     {entity.id ? (
                       <Link
+                        prefetch={false}
                         href={
                           entity.kind === 'person'
                             ? `/persons/${entity.id}`

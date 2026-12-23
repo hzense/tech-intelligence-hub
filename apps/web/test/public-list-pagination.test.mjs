@@ -38,6 +38,56 @@ const row = (i) => ({
   recorded_at: date,
 });
 
+test('resource reads bound unique IDs and share readiness only inside one snapshot', async () => {
+  const rows = Array.from({ length: unifiedReadBatchSize + 1 }, (_, i) => row(i));
+  const ids = rows.map((r) => r.signal_id);
+  const sizes = [];
+  let checks = 0;
+  let ready = true;
+  const client = {
+    async query(sql, [batch]) {
+      if (sql === unifiedPublicStatusQuery) {
+        checks++;
+        return { rows: [{ ready }] };
+      }
+      if (sql.includes(' AS revision')) return { rows: [{ revision: 'a'.repeat(64) }] };
+      assert.match(sql, /u\.signal_id = ANY\(\$1::text\[\]\)/);
+      sizes.push(batch.length);
+      return { rows: rows.filter((entry) => batch.includes(entry.signal_id)) };
+    },
+  };
+  const reader = createUnifiedSignalReader(client, { repeatableRead: true });
+  assert.equal(await reader.resourceRevision(), 'a'.repeat(64));
+  assert.deepEqual([...(await reader.byIds([...ids, ids[0]])).keys()], ids);
+  assert.deepEqual(sizes, [unifiedReadBatchSize, 1]);
+  assert.equal(checks, 1);
+  const outside = createUnifiedSignalReader(client);
+  await outside.resourceRevision();
+  ready = false;
+  await assert.rejects(outside.byIds(ids), /unavailable/);
+  await assert.rejects(
+    createUnifiedSignalReader(client, { repeatableRead: true }).resourceRevision(),
+    /unavailable/,
+  );
+  assert.equal(checks, 4);
+});
+
+test('resource reads reject malformed revisions, invalid IDs, duplicates and unexpected rows', async () => {
+  let rows = [{ revision: '' }];
+  const reader = createUnifiedSignalReader({
+    async query(sql) {
+      return { rows: sql === unifiedPublicStatusQuery ? [{ ready: true }] : rows };
+    },
+  });
+  await assert.rejects(reader.resourceRevision(), /unavailable/);
+  rows = [];
+  await assert.rejects(reader.byIds(['bad id']), /unavailable/);
+  rows = [row(0), row(0)];
+  await assert.rejects(reader.byIds([row(0).signal_id]), /unavailable/);
+  rows = [row(1)];
+  await assert.rejects(reader.byIds([row(0).signal_id]), /unavailable/);
+});
+
 for (const count of [10_001, 50_000]) {
   test(`the unified reader covers ${count} published IDs with bounded pages, including identical dates`, async () => {
     const rows = Array.from({ length: count }, (_, i) => row(i));
