@@ -183,7 +183,7 @@ test('opt-in Action separates credential scopes and never checks out code', asyn
   assert.doesNotMatch(steps[2].run, /--token\b/);
   assert.match(steps[2].run, /env -u VERCEL_TOKEN jq/);
   assert.deepEqual(Object.keys(steps[3].env), ['SECRET']);
-  assert.match(steps[2].run, /\.context == \$team/);
+  assert.match(steps[2].run, /\.context == env\.TEAM/);
   assert.match(steps[3].run, /https:\/\/hzense\.com\/api\/internal\/vercel-usage/);
 });
 

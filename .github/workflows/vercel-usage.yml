@@ -37,8 +37,8 @@ jobs:
           [[ -n "$VERCEL_TOKEN" && "$TEAM" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]
           "$RUNNER_TEMP/usage-cli/node_modules/.bin/vercel" billing usage \
             --non-interactive --scope "$TEAM" --json \
-            | env -u VERCEL_TOKEN jq -e --arg team "$TEAM" '
-                select(.context == $team and .plan == "hobby") |
+            | env -u VERCEL_TOKEN jq -e '
+                select(.context == env.TEAM and .plan == "hobby") |
                 {context, plan, period: (.period | {from,to}), allowances: [
                   .allowances[] | select(.product | IN("active-cpu","cdn-requests","fast-origin-transfer","function-invocations","provisioned-memory","fast-data-transfer")) |
                   {product,period,unit,limit,used}
