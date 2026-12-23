@@ -1,8 +1,9 @@
 import { discoverySearchLimit, discoveryUrl } from './source-discovery-core.ts';
-import { discoveryCandidateLimit } from './source-discovery-output.ts';
+import { discoveryArticleLimit } from './source-discovery-output.ts';
 
-// Search hits are a candidate pool, distinct from the eight selected originals.
-export const discoverySearchResultLimit = discoveryCandidateLimit;
+// Keep one search for a program-directed lookup even if the primary counter is missing.
+export const discoveryToolSearchLimit = discoverySearchLimit - 1;
+export const discoverySearchResultLimit = discoveryToolSearchLimit * discoveryArticleLimit;
 export const discoveryInputTokens = 120000;
 export const discoveryRequestByteLimit = 16000;
 const exclusionUrlLimit = 40;
@@ -26,7 +27,7 @@ export function createDiscoverySearchPlan(
   for (const character of `${day}:${modelId}`) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
   const offset = hash % unique.length;
   const ordered = [...unique.slice(offset), ...unique.slice(0, offset)];
-  const groups = Array.from({ length: Math.min(discoverySearchLimit, ordered.length) }, () => ({
+  const groups = Array.from({ length: Math.min(discoveryToolSearchLimit, ordered.length) }, () => ({
     topics: [] as Topic[],
   }));
   ordered.forEach((topic, index) => groups[index % groups.length]!.topics.push({ ...topic }));

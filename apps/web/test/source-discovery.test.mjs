@@ -442,7 +442,12 @@ const discoveryParameters = [
   'response_format',
   'structured_outputs',
 ];
-function harness(response = envelope(), parameters = discoveryParameters, model = {}) {
+function harness(
+  response = envelope(),
+  parameters = discoveryParameters,
+  model = {},
+  required = false,
+) {
   const calls = [];
   const waits = [];
   let fenced = false;
@@ -453,6 +458,17 @@ function harness(response = envelope(), parameters = discoveryParameters, model 
     resolve: async () => [{ address: '8.8.8.8', family: 4 }],
     request: async (request) => {
       calls.push(request);
+      if (request.method === 'GET' && request.url.pathname.endsWith('/endpoints')) {
+        assert.equal(request.url.pathname, '/api/v1/models/test/model/endpoints');
+        return globalThis.Response.json({
+          data: {
+            id: 'test/model',
+            endpoints: [
+              { supported_parameters: parameters, supports_tool_choice: { required, auto: true } },
+            ],
+          },
+        });
+      }
       if (request.method === 'GET')
         return globalThis.Response.json({
           data: [
@@ -494,12 +510,12 @@ function harness(response = envelope(), parameters = discoveryParameters, model 
 test('provider uses one bounded server-tool request with no credential or reasoning in receipts', async () => {
   const h = harness();
   const result = await h.run();
-  assert.equal(h.calls.length, 2);
-  const body = JSON.parse(h.calls[1].body);
+  assert.equal(h.calls.length, 3);
+  const body = JSON.parse(h.calls[2].body);
   assert.equal(body.tools[0].type, 'openrouter:web_search');
   assert.equal(body.tools[0].parameters.engine, 'exa');
-  assert.equal(body.tools[0].parameters.max_uses, 3);
-  assert.equal(body.max_tool_calls, 3);
+  assert.equal(body.tools[0].parameters.max_uses, 2);
+  assert.equal(body.max_tool_calls, 2);
   assert.equal(body.tool_choice, 'auto');
   assert.deepEqual(body.plugins, [{ id: 'response-healing' }]);
   assert.equal(body.stream, false);
@@ -522,7 +538,7 @@ test('provider uses one bounded server-tool request with no credential or reason
   assert.deepEqual(alternatives.items.required, ['url', 'title', 'publishedAt']);
   assert.match(alternatives.description, /maxItems: 2/);
   assert.equal(body.tools[0].parameters.max_results, 8);
-  assert.equal(body.tools[0].parameters.max_total_results, 24);
+  assert.equal(body.tools[0].parameters.max_total_results, 16);
   assert.equal(body.provider.require_parameters, true);
   assert.equal(body.max_tokens, 4096);
   assert.equal(body.messages[0].content, discoveryRules);
@@ -713,6 +729,7 @@ test('healing-enabled requests still fail closed on unrepaired JSON and retain s
     assert.equal(error.costMicrousd, 8127);
     assert.equal(error.rejectedHttpStatus, undefined);
     assert.deepEqual(error.diagnostics, {
+      toolChoice: 'auto',
       version: 1,
       responseId: response.id,
       searchRequests: null,
@@ -737,7 +754,7 @@ test('healing-enabled requests still fail closed on unrepaired JSON and retain s
   });
   const posts = h.calls.filter((call) => call.method === 'POST');
   assert.equal(posts.length, 1, 'malformed output must not trigger a second paid request');
-  assert.equal(h.calls.length, 2, 'one model catalog check and one paid request');
+  assert.equal(h.calls.length, 3, 'two catalog checks and one paid request');
   assert.deepEqual(JSON.parse(posts[0].body).plugins, [{ id: 'response-healing' }]);
 });
 test('valid JSON returned with healing enabled still passes citation and publication-date checks', async () => {
@@ -792,11 +809,11 @@ test('auto-only provider routes succeed on one POST instead of rejecting require
     assert.equal(receipt.result.searchEvidence, searchEvidence);
     assert.equal(receipt.costMicrousd, 25000);
     assert.equal(receipt.costSource, 'provider');
-    assert.equal(h.calls.length, 2, 'one catalog check followed by one paid request');
+    assert.equal(h.calls.length, 3, 'two catalog checks followed by one paid request');
     assert.equal(h.calls.filter((call) => call.method === 'POST').length, 1);
   }
 });
-test('auto tool choice still rejects absent or zero search evidence without retrying or losing costs', async () => {
+test('without lease authorization an ungrounded response is rejected without another call or loss of costs', async () => {
   for (const [searchCount, citations] of [
     [undefined, []],
     [0, []],
@@ -818,8 +835,8 @@ test('auto tool choice still rejects absent or zero search evidence without retr
       );
       return true;
     });
-    assert.equal(JSON.parse(h.calls[1].body).tool_choice, 'auto');
-    assert.equal(h.calls.length, 2, 'one catalog check and one paid attempt; no auto retry');
+    assert.equal(JSON.parse(h.calls[2].body).tool_choice, 'auto');
+    assert.equal(h.calls.length, 3, 'two catalog checks and one paid attempt; no auto retry');
     assert.equal(h.calls.filter((call) => call.method === 'POST').length, 1);
   }
 });
@@ -830,7 +847,7 @@ test('provider accepts same-response alternatives without extra search or infere
   const result = await h.run();
   assert.deepEqual(result.result.articles, rows);
   assert.equal(h.calls.filter((call) => call.method === 'POST').length, 1);
-  assert.equal(JSON.parse(h.calls[1].body).max_tokens, 4096);
+  assert.equal(JSON.parse(h.calls[2].body).max_tokens, 4096);
   assert.equal(result.costMicrousd, 25000);
 });
 test('all-rejected provider results retain validation and cost without another paid request', async () => {
@@ -885,10 +902,10 @@ test('unsupported model and duplicate fence never call AI; network failure never
     }),
     /stale_attempt/,
   );
-  assert.equal(duplicate.calls.length, 1);
+  assert.equal(duplicate.calls.length, 2);
   const failed = harness(new Error('network_error'));
   await assert.rejects(failed.run(), (error) => error.called && error.costMicrousd === null);
-  assert.equal(failed.calls.length, 2);
+  assert.equal(failed.calls.length, 3);
 });
 
 test('explicit HTTP request rejections retain safe refusal evidence without fabricating a provider cost', async () => {
@@ -930,9 +947,9 @@ test('confirmed rate limits back off inside one search reservation then settle o
   assert.deepEqual(h.waits, [3000, 6000]);
   assert.deepEqual(
     h.calls.map((x) => x.method),
-    ['GET', 'POST', 'POST', 'POST'],
+    ['GET', 'GET', 'POST', 'POST', 'POST'],
   );
-  assert.equal(new Set(h.calls.slice(1).map((x) => x.body)).size, 1);
+  assert.equal(new Set(h.calls.slice(2).map((x) => x.body)).size, 1);
 });
 
 test('a stale or unreadable discovery lease stops retries without losing the last refusal', async () => {
@@ -945,7 +962,7 @@ test('a stale or unreadable discovery lease stops retries without losing the las
     const h = harness(() => globalThis.Response.json({ error: { code: 429 } }, { status: 429 }));
     await assert.rejects(h.run({ canRetry }), (error) => error.rejectedHttpStatus === 429);
     assert.deepEqual(h.waits, [2000]);
-    assert.equal(h.calls.length, 2);
+    assert.equal(h.calls.length, 3);
   }
 });
 
@@ -979,7 +996,7 @@ test('charged or uncertain rate limits cannot replay or release discovery funds'
         error.costMicrousd === cost &&
         error.rejectedHttpStatus === undefined,
     );
-    assert.equal(h.calls.length, 2);
+    assert.equal(h.calls.length, 3);
     assert.deepEqual(h.waits, []);
   }
 });
@@ -1008,8 +1025,10 @@ test('atomic budget refusals survive the adapter without a paid request or retry
       }),
       (error) => error.code === code && error.called === false && error.costMicrousd === null,
     );
-    assert.equal(h.calls.length, 1);
-    assert.equal(h.calls[0].method, 'GET');
+    assert.deepEqual(
+      h.calls.map((call) => call.method),
+      ['GET', 'GET'],
+    );
   }
 });
 
@@ -1357,6 +1376,7 @@ test('failed receipts persist only allowlisted diagnostics and provider cost, in
       assert.equal(error.code, 'discovery_invalid_output');
       assert.equal(error.costMicrousd, cost === undefined ? null : Math.round(cost * 1_000_000));
       assert.deepEqual(error.diagnostics, {
+        toolChoice: 'auto',
         version: 1,
         responseId: body.id,
         searchRequests: null,
@@ -1374,7 +1394,7 @@ test('failed receipts persist only allowlisted diagnostics and provider cost, in
         assert.equal(saved.includes(secret), false);
       return true;
     });
-    assert.equal(h.calls.length, 2, 'one catalog check and one paid attempt; no auto retry');
+    assert.equal(h.calls.length, 3, 'two catalog checks and one paid attempt; no auto retry');
   }
 });
 
@@ -1509,4 +1529,247 @@ test('an independently cited fallback from a grouped report remains available', 
   );
   assert.deepEqual(result.articles, [{ ...primary, alternatives: [fallback, reprint] }]);
   assert.equal(result.alternativeValidation.acceptedCount, 1);
+});
+
+function skippedSearch(count, cost = 0.000743) {
+  const body = envelope([], []);
+  body.id = 'gen-1797988053-FirstReceipt';
+  delete body.choices[0].message.annotations;
+  body.usage = { cost };
+  if (count !== undefined) body.usage.server_tool_use = { web_search_requests: count };
+  return body;
+}
+
+function twoAttempts(primary, fallback, required = false) {
+  const posts = [];
+  const h = harness(
+    (request) => {
+      posts.push(JSON.parse(request.body));
+      const reply = posts.length === 1 ? primary : fallback;
+      if (reply instanceof Error) throw reply;
+      return reply instanceof globalThis.Response ? reply : globalThis.Response.json(reply);
+    },
+    discoveryParameters,
+    {},
+    required,
+  );
+  return { posts, run: (patch = {}) => h.run({ canRetry: async () => true, ...patch }) };
+}
+
+test('explicitly supported tool choice is required, grounded output never triggers presearch', async () => {
+  for (const body of [envelope(), envelope([])]) {
+    const h = twoAttempts(body, null, true);
+    const result = await h.run();
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0].tool_choice, 'required');
+    assert.equal(h.posts[0].provider.require_parameters, true);
+    assert.equal(result.diagnostics.toolChoice, 'required');
+    assert.equal(result.diagnostics.fallback, undefined);
+  }
+});
+
+test('both skipped-tool receipts trigger just one Exa lookup under the original admission', async () => {
+  for (const [required, count] of [
+    [false, undefined],
+    [true, 0],
+  ]) {
+    const initial = skippedSearch(count);
+    const grounded = envelope();
+    grounded.id = 'gen-1797988055-SecondReceipt';
+    grounded.usage = { cost: 0.0071 }; // Citation only, never infer a search count.
+    const h = twoAttempts(initial, grounded, required);
+    let authorized = 0;
+    const receipt = await h.run({
+      config: { ...config, discovery: { ...config.discovery, keywords: ['大模型'] } },
+      knownUrls: ['https://private.org/unpublished'],
+      publicKnownUrls: ['https://example.com/already-public'],
+      canRetry: async () => ++authorized === 1,
+    });
+    assert.equal(authorized, 1);
+    assert.equal(h.posts.length, 2);
+    const [main, backup] = h.posts;
+    assert.equal(main.tool_choice, required ? 'required' : 'auto');
+    assert.equal(backup.model, main.model);
+    assert.deepEqual(backup.response_format, main.response_format);
+    assert.deepEqual(backup.provider, main.provider);
+    assert.equal(backup.plugins[0].id, 'web');
+    assert.equal(backup.plugins[0].engine, 'exa');
+    assert.equal(backup.plugins[0].max_results, 8);
+    assert.equal(backup.plugins[1].id, 'response-healing');
+    for (const key of ['tools', 'tool_choice', 'max_tool_calls']) assert.ok(!(key in backup));
+    const scope = JSON.parse(backup.messages[1].content);
+    assert.equal(scope.searchMode, 'presearched');
+    assert.deepEqual(scope.excludedSourceUrls, ['https://example.com/already-public']);
+    assert.match(backup.messages.at(-1).content, /大模型.*2026-09-28.*2026-09-30/u);
+    assert.doesNotMatch(JSON.stringify(backup), /private\.org|FirstReceipt/);
+    assert.deepEqual(receipt.result.articles, [article()]);
+    assert.equal(receipt.result.searchRequests, null);
+    assert.equal(receipt.result.searchEvidence, 'provider_url_citations');
+    assert.equal(receipt.costMicrousd, 7843);
+    assert.equal(receipt.costSource, 'provider');
+    assert.equal(receipt.diagnostics.responseId, grounded.id);
+    assert.equal(receipt.diagnostics.fallback.firstResponseId, initial.id);
+    assert.equal(receipt.diagnostics.fallback.firstCostMicrousd, 743);
+    assert.equal(
+      receipt.diagnostics.fallback.reason,
+      count === 0 ? 'zero_search' : 'missing_evidence',
+    );
+    assert.equal(receipt.diagnostics.fallback.outcome, 'confirmed');
+  }
+});
+
+test('the first answer supplies no links or instructions to presearch, which must pass original checks', async () => {
+  const first = skippedSearch();
+  first.choices[0].message.content = JSON.stringify({
+    articles: [article('https://unverified.org/invented')],
+  });
+  const held = article('https://example.com/already-collected');
+  const stale = article('https://example.com/archive-report', '2022-01-03');
+  const uncited = article('https://example.com/uncited');
+  const h = twoAttempts(
+    first,
+    envelope([article(), held, stale, uncited], [article().url, held.url, stale.url]),
+  );
+  const receipt = await h.run({ knownUrls: [held.url] });
+  assert.doesNotMatch(JSON.stringify(h.posts[1]), /unverified\.org|already-collected/);
+  assert.match(h.posts[1].messages.at(-1).content, /人工智能/u);
+  assert.deepEqual(receipt.result.articles, [article()]);
+  assert.equal(receipt.result.duplicates, 1);
+  assert.deepEqual(receipt.result.validation.reasonCounts, {
+    uncited_url: 1,
+    date_out_of_window: 1,
+  });
+});
+
+const refusal = (code, message, usage) =>
+  globalThis.Response.json({ error: { code, message }, usage }, { status: code });
+
+test('only confirmed forced-tool incompatibility can switch a rejected request to presearch', async () => {
+  for (const [status, message] of [
+    [404, 'No endpoints found'],
+    [404, 'No endpoints support required tool choice'],
+    [400, 'Unsupported parameter tool_choice'],
+    [422, 'tool_choice is not supported'],
+  ]) {
+    const h = twoAttempts(refusal(status, message), envelope(), true);
+    const receipt = await h.run();
+    assert.equal(h.posts.length, 2);
+    assert.equal(h.posts[0].tool_choice, 'required');
+    assert.equal(h.posts[1].plugins[0].id, 'web');
+    assert.equal(receipt.diagnostics.fallback.httpStatus, status);
+    assert.equal(receipt.diagnostics.fallback.reason, 'unsupported_tool_choice');
+    assert.equal(receipt.costMicrousd, 25000);
+    assert.equal(receipt.costSource, 'provider');
+  }
+  for (const [required, rejection] of [
+    [false, refusal(404, 'No endpoints found')],
+    [true, refusal(400, 'Unsupported parameter reasoning')],
+    [true, refusal(400, 'Unsupported parameter response_format')],
+    [true, refusal(404, 'No endpoints found', { cost: 0.001 })],
+    [true, refusal(400, 'Unsupported tool_choice', { prompt_tokens: 10 })],
+    [true, refusal(402, 'payment required')],
+    [true, refusal(403, 'denied')],
+    [true, new AiProbeError('timeout')],
+  ]) {
+    const h = twoAttempts(rejection, envelope(), required);
+    await assert.rejects(h.run(), DiscoveryFailure);
+    assert.equal(h.posts.length, 1);
+  }
+});
+
+test('unknown cost, insufficient headroom and lost leases suppress presearch', async () => {
+  const unknown = skippedSearch();
+  delete unknown.usage.cost;
+  for (const [body, canRetry, outcome, cost] of [
+    [unknown, async () => true, 'skipped_cost', null],
+    [skippedSearch(undefined, 0.4), async () => true, 'skipped_budget', 400000],
+    [skippedSearch(), async () => false, 'skipped_lease', 743],
+    [
+      skippedSearch(),
+      async () => {
+        throw new Error('unavailable');
+      },
+      'skipped_lease',
+      743,
+    ],
+  ]) {
+    const h = twoAttempts(body, envelope());
+    await assert.rejects(h.run({ canRetry }), (error) => {
+      assert.equal(error.code, 'discovery_search_unconfirmed');
+      assert.equal(error.diagnostics.fallback.outcome, outcome);
+      assert.equal(error.costMicrousd, cost);
+      return true;
+    });
+    assert.equal(h.posts.length, 1);
+  }
+});
+
+test('presearch rechecks the original deadline after the lease read', async (t) => {
+  const h = twoAttempts(skippedSearch(), envelope());
+  const now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now);
+  await assert.rejects(
+    h.run({
+      canRetry: async () => {
+        clock.mock.mockImplementation(() => now + 176_000);
+        return true;
+      },
+    }),
+    (error) => {
+      assert.equal(error.diagnostics.fallback.outcome, 'skipped_timeout');
+      assert.equal(error.costMicrousd, 743);
+      return true;
+    },
+  );
+  assert.equal(h.posts.length, 1);
+});
+
+test('contradictory, malformed or excessive search evidence is never retried, even with a live lease', async () => {
+  const contradictory = envelope();
+  contradictory.usage.server_tool_use.web_search_requests = 0;
+  const malformed = skippedSearch();
+  malformed.choices[0].message.content = 'not JSON';
+  const unsafe = envelope([], ['http://127.0.0.1/']);
+  delete unsafe.usage.server_tool_use;
+  for (const first of [contradictory, unsafe, malformed, skippedSearch(3), skippedSearch('1')]) {
+    const h = twoAttempts(first, envelope(), true);
+    await assert.rejects(h.run(), DiscoveryFailure);
+    assert.equal(h.posts.length, 1);
+  }
+});
+
+test('failed presearch is final, charges are combined and unknowns never become policy zero', async () => {
+  for (const [second, total, status] of [
+    [skippedSearch(), 1486],
+    [skippedSearch(2), 1486],
+    [refusal(402, 'insufficient credit'), 743, 402],
+    [refusal(400, 'unsupported tool_choice', { cost: 0.002 }), 2743, 400],
+    [refusal(500, 'unknown'), null, 500],
+    [new AiProbeError('timeout'), null],
+  ]) {
+    const h = twoAttempts(skippedSearch(), second);
+    await assert.rejects(h.run(), (error) => {
+      assert.equal(error.diagnostics.fallback.outcome, 'failed');
+      assert.equal(error.diagnostics.fallback.firstCostMicrousd, 743);
+      assert.equal(error.diagnostics.fallback.secondHttpStatus, status);
+      assert.equal(error.costMicrousd, total);
+      assert.equal(error.rejectedHttpStatus, undefined);
+      return true;
+    });
+    assert.equal(h.posts.length, 2);
+  }
+  const bothRejected = twoAttempts(
+    refusal(404, 'No endpoints found'),
+    refusal(402, 'insufficient credit'),
+    true,
+  );
+  await assert.rejects(
+    bothRejected.run(),
+    (error) => error.costMicrousd === null && error.rejectedHttpStatus === 402,
+  );
+  const missing = envelope();
+  delete missing.usage.cost;
+  const estimate = await twoAttempts(skippedSearch(), missing).run();
+  assert.equal(estimate.costSource, 'estimate');
+  assert.equal(estimate.costMicrousd, 743 + 128192 + 7000);
 });

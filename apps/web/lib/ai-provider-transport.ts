@@ -29,6 +29,7 @@ export class AiProbeError extends Error {
   declare readonly reason?: AiProbeDiagnosticReason;
   declare readonly providerCostMicrousd?: number | null;
   declare readonly rejectionConfirmed?: boolean;
+  declare readonly toolChoiceRejected?: true;
   declare readonly inputTokens?: number | null;
   declare readonly outputTokens?: number | null;
   declare readonly retryAfterMs?: number;
@@ -63,6 +64,7 @@ export class AiProbeError extends Error {
     }
     if (typeof details?.rejectionConfirmed === 'boolean')
       this.rejectionConfirmed = details.rejectionConfirmed;
+    if (details?.toolChoiceRejected === true) this.toolChoiceRejected = true;
     if (details?.retryAfterMs !== undefined) this.retryAfterMs = details.retryAfterMs;
   }
 }
@@ -70,6 +72,7 @@ interface AiRejectionDetails {
   reason?: AiProbeDiagnosticReason;
   providerCostMicrousd?: number | null;
   rejectionConfirmed?: boolean;
+  toolChoiceRejected?: boolean;
   inputTokens?: number | null;
   outputTokens?: number | null;
   retryAfterMs?: number;
@@ -80,12 +83,15 @@ const fail = (code: AiProbeErrorCode, httpStatus?: number): never => {
 export const aiResponseMaximumBytes = 1_048_576;
 export const aiRejectionMaximumBytes = 16_384;
 
-function rejectionReason(status: number, body?: Record<string, unknown>): AiProbeDiagnosticReason {
+function rejectionMessage(body?: Record<string, unknown>) {
   const error = body?.error;
-  const message =
-    error && typeof error === 'object' && !Array.isArray(error)
-      ? (error as Record<string, unknown>).message
-      : error;
+  return error && typeof error === 'object' && !Array.isArray(error)
+    ? (error as Record<string, unknown>).message
+    : error;
+}
+
+function rejectionReason(status: number, body?: Record<string, unknown>): AiProbeDiagnosticReason {
+  const message = rejectionMessage(body);
   // Only classify bounded known patterns. The source text is never retained.
   if (typeof message === 'string' && [400, 404, 422].includes(status)) {
     if (/no (?:endpoints|providers) (?:found|available)|no matching provider/i.test(message))
@@ -232,11 +238,18 @@ async function summarizeRejection(
     const positiveTokens = usageKeys.some((key) => typeof row[key] === 'number' && row[key] > 0);
     const cost = await readApiCostMicrousd(Response.json(body), url.origin);
     const costValid = row.cost === undefined || cost !== null;
+    const message = rejectionMessage(body);
     const numberOrNull = (value: unknown) =>
       Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null;
     return new AiProbeError('provider_rejected', status, {
       ...retryHint(status, retryAfter),
       reason: rejectionReason(status, body),
+      toolChoiceRejected:
+        typeof message === 'string' &&
+        /\btool[_ -]choice\b/i.test(message) &&
+        /unsupported|unrecognized|not support|not available|no (?:endpoints|providers) support/i.test(
+          message,
+        ),
       providerCostMicrousd: cost,
       inputTokens: numberOrNull(row.prompt_tokens),
       outputTokens: numberOrNull(row.completion_tokens),
@@ -582,8 +595,10 @@ export function createPinnedAiFetch(
     allowedHosts: readonly string[];
     apiKey: string;
     signal: AbortSignal;
-    requestPurpose?: 'probe' | 'signal-generation' | 'candidate-enrichment' | 'topic-insight';
+    requestPurpose?:
+      'probe' | 'signal-generation' | 'candidate-enrichment' | 'topic-insight' | 'source-discovery';
     topicInsightModelId?: string;
+    discoveryModelId?: string;
     captureRejectionDiagnostics?: boolean;
   },
   dependencies: { resolve?: AiResolver; request?: AiWireRequest } = {},
@@ -597,14 +612,17 @@ export function createPinnedAiFetch(
   )
     return fail('invalid_configuration');
   const basePath = base.pathname.replace(/\/$/, '');
+  const catalogModel =
+    config.requestPurpose === 'topic-insight'
+      ? config.topicInsightModelId
+      : config.requestPurpose === 'source-discovery' && basePath === '/api/v1'
+        ? config.discoveryModelId
+        : undefined;
   const endpointPath =
-    config.requestPurpose === 'topic-insight' &&
-    base.hostname === 'openrouter.ai' &&
-    config.topicInsightModelId &&
-    !config.topicInsightModelId.includes(config.apiKey)
-      ? openRouterModelEndpointsPath(config.topicInsightModelId)
+    base.hostname === 'openrouter.ai' && catalogModel && !catalogModel.includes(config.apiKey)
+      ? openRouterModelEndpointsPath(catalogModel)
       : undefined;
-  const reportEndpointsUrl = endpointPath ? `${base.origin}${basePath}${endpointPath}` : undefined;
+  const modelEndpointsUrl = endpointPath ? `${base.origin}${basePath}${endpointPath}` : undefined;
   const resolve = dependencies.resolve ?? defaultResolver;
   const request = dependencies.request ?? defaultWireRequest;
   // Server-owned presets: keep probes small while allowing a bounded source,
@@ -634,7 +652,7 @@ export function createPinnedAiFetch(
       url.hash ||
       !(
         (method === 'GET' && url.pathname === `${basePath}/models`) ||
-        (method === 'GET' && raw === reportEndpointsUrl && init?.body == null) ||
+        (method === 'GET' && raw === modelEndpointsUrl && init?.body == null) ||
         (method === 'POST' && url.pathname === `${basePath}/chat/completions`)
       )
     )

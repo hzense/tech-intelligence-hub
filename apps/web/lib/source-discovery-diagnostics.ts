@@ -1,4 +1,5 @@
 /** Structural receipts only: never retain prompts, answers, citations or provider messages. */
+import { formatBudgetMicrousd } from './automation-budget-presentation.ts';
 import {
   decodeDiscoveryOutput,
   discoveryArticleLimit,
@@ -35,6 +36,23 @@ export interface DiscoveryDiagnostics {
   // Optional for compatibility with historical version 1 receipts.
   outputFormat?: DiscoveryOutputFormat;
   outputIssue?: DiscoveryOutputIssue | null;
+  toolChoice?: 'auto' | 'required';
+  fallback?: {
+    reason: 'missing_evidence' | 'zero_search' | 'unsupported_tool_choice';
+    outcome:
+      | 'skipped_budget'
+      | 'skipped_lease'
+      | 'skipped_cost'
+      | 'skipped_timeout'
+      | 'confirmed'
+      | 'failed';
+    firstResponseId: string | null;
+    firstCostMicrousd: number | null;
+    firstSearchCountStatus?: 'missing' | 'zero';
+    firstAnnotationCount?: number | null;
+    httpStatus?: number;
+    secondHttpStatus?: number;
+  };
 }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -54,7 +72,10 @@ const errorCode = (value: unknown): number | null => {
   return code !== null && code >= 400 && code <= 599 ? code : null;
 };
 
-export function readDiscoveryDiagnostics(body: unknown): DiscoveryDiagnostics {
+export function readDiscoveryDiagnostics(
+  body: unknown,
+  searchLimit = discoverySearchLimit,
+): DiscoveryDiagnostics {
   const envelope = record(body);
   const choices = Array.isArray(envelope.choices) ? envelope.choices : null;
   const choice = record(choices?.[0]);
@@ -78,7 +99,7 @@ export function readDiscoveryDiagnostics(body: unknown): DiscoveryDiagnostics {
           ? 'invalid'
           : searchRequests === 0
             ? 'zero'
-            : searchRequests > discoverySearchLimit
+            : searchRequests > searchLimit
               ? 'exceeded'
               : 'confirmed',
     finishReason: finishReason(choice.finish_reason),
@@ -90,6 +111,61 @@ export function readDiscoveryDiagnostics(body: unknown): DiscoveryDiagnostics {
     outputFormat: output.format,
     outputIssue: output.issue,
   };
+}
+
+type Fallback = NonNullable<DiscoveryDiagnostics['fallback']>;
+const firstReasons: Record<Fallback['reason'], string> = {
+  zero_search: '首轮模型未执行联网搜索（供应商确认 0 次）',
+  missing_evidence: '首轮未返回有效联网凭据，无法确认是否执行搜索',
+  unsupported_tool_choice: '首轮强制搜索请求被拒绝，未匹配到兼容接口',
+};
+const fallbackResults: Record<Fallback['outcome'], string> = {
+  skipped_budget: '剩余预算不足，未补搜',
+  skipped_lease: '任务执行权限已失效，未补搜',
+  skipped_cost: '首轮费用无法确认，未补搜',
+  skipped_timeout: '剩余执行时间不足，未补搜',
+  confirmed: '系统已改用 Exa 预搜索，已确认联网',
+  failed: '系统已改用 Exa 预搜索，补搜未成功',
+};
+
+function fallbackInfo(row: Record<string, unknown>) {
+  const raw = record(row.fallback);
+  if (
+    typeof raw.reason !== 'string' ||
+    !Object.hasOwn(firstReasons, raw.reason) ||
+    typeof raw.outcome !== 'string' ||
+    !Object.hasOwn(fallbackResults, raw.outcome)
+  )
+    return null;
+  return {
+    reason: firstReasons[raw.reason as Fallback['reason']],
+    outcome: fallbackResults[raw.outcome as Fallback['outcome']],
+    attempted: raw.outcome === 'confirmed' || raw.outcome === 'failed',
+    confirmed: raw.outcome === 'confirmed',
+    id: responseId(raw.firstResponseId),
+    cost: count(raw.firstCostMicrousd),
+    annotations: count(raw.firstAnnotationCount),
+    status: errorCode(raw.httpStatus),
+    secondStatus: errorCode(raw.secondHttpStatus),
+  };
+}
+
+/** Missing counters can be backed by valid citations. Explain them as failures only for unconfirmed runs. */
+export function discoverySearchMessage(value: unknown, unconfirmed: boolean): string | null {
+  const row = record(value);
+  if (row.version !== 1) return null;
+  const fallback = fallbackInfo(row);
+  const caution = '请先核对原任务和费用，勿重复调用。';
+  if (fallback) {
+    const cost = fallback.cost === null ? '' : `首轮费用 ${formatBudgetMicrousd(fallback.cost)}。`;
+    return `${fallback.reason}。${fallback.outcome}。${cost}${fallback.confirmed ? '' : caution}`;
+  }
+  if (!unconfirmed) return null;
+  if (row.searchCountStatus === 'zero' && row.searchRequests === 0)
+    return `${firstReasons.zero_search}，已停止后续生成。${caution}`;
+  if (row.searchCountStatus === 'missing')
+    return `${firstReasons.missing_evidence}，已停止后续生成。${caution}`;
+  return null;
 }
 
 /** Defensive readback of the private JSON receipt; unknown fields never reach the page. */
@@ -108,6 +184,14 @@ export function discoveryDiagnosticItems(value: unknown): string[] {
       ? labels[row.searchCountStatus as SearchCountStatus]
       : '搜索回执不可读';
   const requests = count(row.searchRequests);
+  const fallback = fallbackInfo(row);
+  const choice =
+    row.toolChoice === 'required' ? '强制搜索' : row.toolChoice === 'auto' ? '由模型选择' : null;
+  const limit = fallback?.attempted
+    ? 1
+    : choice || fallback
+      ? discoverySearchLimit - 1
+      : discoverySearchLimit;
   const reason = row.finishReason === 'missing' ? 'missing' : finishReason(row.finishReason);
   const id = responseId(row.responseId);
   const code = errorCode(row.providerErrorCode);
@@ -126,7 +210,16 @@ export function discoveryDiagnosticItems(value: unknown): string[] {
     too_many_candidates: '搜索候选超过 24 条处理上限',
   };
   return [
-    `搜索回执：${status}${requests === null ? '' : `（${requests} 次，上限 ${discoverySearchLimit} 次）`}`,
+    ...(choice ? [`首轮搜索方式：${choice}`] : []),
+    ...(fallback?.status ? [`首轮 HTTP 状态：${fallback.status}`] : []),
+    ...(fallback?.attempted && fallback.secondStatus
+      ? [`补搜 HTTP 状态：${fallback.secondStatus}`]
+      : []),
+    ...(fallback?.attempted && fallback.id ? [`首轮响应 ID：${fallback.id}`] : []),
+    ...(fallback?.attempted && fallback.annotations !== null
+      ? [`首轮引用条目：${fallback.annotations}`]
+      : []),
+    `${fallback?.attempted ? 'Exa 预' : ''}搜索回执：${status}${requests === null ? '' : `（${requests} 次，上限 ${limit} 次）`}`,
     `结束原因：${reason}`,
     `响应选项：${count(row.choiceCount) ?? '未返回'} · 引用条目：${count(row.annotationCount) ?? '未返回'}`,
     ...(typeof row.outputFormat === 'string' && Object.hasOwn(formats, row.outputFormat)

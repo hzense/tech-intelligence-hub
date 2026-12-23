@@ -297,7 +297,7 @@ try:
  elif fmt=='pdf':
   if not data.startswith(b'%PDF-'): fail('unsupported_content')
   import pypdf
-  if pypdf.__version__!='6.21.4': fail('unsupported_content')
+  if pypdf.__version__!='7.2.0': fail('unsupported_content')
   from pypdf import PdfReader
   reader=PdfReader(io.BytesIO(data),strict=True)
   if reader.is_encrypted: fail('unsupported_content')

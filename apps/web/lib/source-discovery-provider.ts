@@ -3,21 +3,15 @@ import {
   createSignalAiFetch,
   type SignalAiDependencies,
 } from './signal-ai-fetch.ts';
-import { discoveryRules, discoverySkillVersion } from '@hzense/content/source-discovery-skill';
+import { discoveryToolChoice } from './source-discovery-routing.ts';
+import { prepareDiscoveryRequests } from './source-discovery-requests.ts';
 import type { DiscoverySourceHint } from './source-discovery-hints.ts';
 import type { GenerationAccess } from './signal-generation-core.ts';
 import { generationCost } from './signal-generation-core.ts';
 import type { AutomationConfig } from '../../../packages/database/src/automation-contract.mjs';
 import { AiProbeError } from './ai-provider-transport.ts';
-import { openRouterOptions, portableJsonSchema } from './ai-model-compatibility.ts';
-import { discoveryArticleLimit, discoveryJsonSchema } from './source-discovery-output.ts';
-import {
-  createDiscoverySearchPlan,
-  publicDiscoveryExclusions,
-  discoverySearchResultLimit,
-  discoveryInputTokens,
-  discoveryRequestByteLimit,
-} from './source-discovery-plan.ts';
+import { openRouterOptions } from './ai-model-compatibility.ts';
+import { discoveryToolSearchLimit, discoveryInputTokens } from './source-discovery-plan.ts';
 import { readApiCostMicrousd } from './ai-response-cost.ts';
 import {
   readDiscoveryDiagnostics,
@@ -76,9 +70,11 @@ export function assertDiscoveryConnection(access: GenerationAccess) {
   )
     throw new DiscoveryFailure('discovery_connection_unsupported');
 }
+const searchMicrousd = 7000;
+const discoveryTimeoutMs = 180_000;
+const minimumPresearchTimeMs = 5_000;
 export function discoveryEstimate(access: GenerationAccess) {
-  // Up to four inference passes. Input allowance includes 24 x 1,000-character
-  // excerpts (up to 96K UTF-8 bytes), the bounded 16K request and tool overhead.
+  // At most three inference passes in the tool loop and one with pre-fetched results.
   // This remains an estimate, not an enforceable provider-side context/spend cap.
   // Search fee is an estimate, not a contractual provider price cap (reviewed 2026-09-30).
   return (
@@ -87,9 +83,72 @@ export function discoveryEstimate(access: GenerationAccess) {
       discoveryOutputTokens * (discoverySearchLimit + 1),
       access.connection.settings,
     ) +
-    7000 * discoverySearchLimit
+    searchMicrousd * discoverySearchLimit
   );
 }
+type Fallback = NonNullable<DiscoveryDiagnostics['fallback']>;
+
+// A valid, ungrounded response may be replaced, never reused. Contradictory
+// citations/counts, ambiguous transport errors and malformed envelopes are final.
+function fallbackReceipt(
+  error: unknown,
+  toolChoice: 'auto' | 'required',
+  diagnostics: DiscoveryDiagnostics | undefined,
+  cost: number | null,
+): Fallback | undefined {
+  if (
+    error instanceof AiProbeError &&
+    confirmedRefusal(error) &&
+    toolChoice === 'required' &&
+    (error.toolChoiceRejected || error.reason === 'no_matching_provider') &&
+    error.httpStatus !== undefined &&
+    [400, 404, 422].includes(error.httpStatus)
+  ) {
+    return {
+      reason: 'unsupported_tool_choice',
+      outcome: 'failed',
+      httpStatus: error.httpStatus,
+      firstResponseId: null,
+      firstCostMicrousd: cost,
+    };
+  }
+  if (
+    error instanceof Error &&
+    error.message === 'discovery_search_unconfirmed' &&
+    diagnostics &&
+    (diagnostics.searchCountStatus === 'missing' || diagnostics.searchCountStatus === 'zero') &&
+    !diagnostics.annotationCount
+  ) {
+    return {
+      reason: diagnostics.searchCountStatus === 'zero' ? 'zero_search' : 'missing_evidence',
+      outcome: 'failed',
+      firstResponseId: diagnostics.responseId,
+      firstCostMicrousd: cost,
+      firstSearchCountStatus: diagnostics.searchCountStatus,
+      firstAnnotationCount: diagnostics.annotationCount,
+    };
+  }
+}
+
+async function canPresearch(
+  fallback: Fallback,
+  remaining: number,
+  outOfTime: () => boolean,
+  canRetry?: () => Promise<boolean>,
+): Promise<boolean> {
+  if (fallback.firstCostMicrousd === null && fallback.reason !== 'unsupported_tool_choice')
+    fallback.outcome = 'skipped_cost';
+  else if (remaining < 0) fallback.outcome = 'skipped_budget';
+  else if (outOfTime()) fallback.outcome = 'skipped_timeout';
+  else {
+    const active = canRetry && (await canRetry().catch(() => false));
+    if (!active) fallback.outcome = 'skipped_lease';
+    else if (outOfTime()) fallback.outcome = 'skipped_timeout';
+    else return true;
+  }
+  return false;
+}
+
 export function createDiscoveryInvoker(dependencies: SignalAiDependencies = {}) {
   return async (input: {
     access: GenerationAccess;
@@ -108,16 +167,22 @@ export function createDiscoveryInvoker(dependencies: SignalAiDependencies = {}) 
     if (!input.access.apiKey || !input.config.discovery)
       throw new DiscoveryFailure('invalid_discovery_configuration');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 180000);
+    const deadline = Date.now() + discoveryTimeoutMs;
+    const outOfTime = () =>
+      controller.signal.aborted || deadline - Date.now() < minimumPresearchTimeMs;
+    const timer = setTimeout(() => controller.abort(), discoveryTimeoutMs);
     let cost: number | null = null,
       called = false;
     let diagnostics: DiscoveryDiagnostics | undefined;
     try {
       const { connection, profile, apiKey } = input.access;
+      const model = profile.stages.analyze.model_id;
       const transport = createSignalAiFetch(
         {
           baseUrl: connection.base_url,
           apiKey,
+          requestPurpose: 'source-discovery',
+          discoveryModelId: model,
           allowedHosts: input.allowedHosts,
           signal: controller.signal,
         },
@@ -125,115 +190,90 @@ export function createDiscoveryInvoker(dependencies: SignalAiDependencies = {}) 
         input.canRetry,
       );
       const window = discoveryWindow(input.config, input.now);
-      const searchInput = {
-        task: '先调用 web_search 搜索原文。逐条核实引用和发布日期，保留每条合格事件。首轮不足时在本次额度内换检索词再搜。',
-        maxSearches: discoverySearchLimit,
-        topics: input.topics,
-        keywords: input.config.discovery.keywords,
-        ...window,
-        maxSources: input.config.discovery.maxSources,
-        searchPlan: createDiscoverySearchPlan(
-          input.topics,
-          input.now,
-          profile.stages.analyze.model_id,
-        ),
-        excludedSourceUrls: publicDiscoveryExclusions(input.publicKnownUrls ?? []),
-      };
-      const userMessage = { role: 'user', content: JSON.stringify(searchInput) };
-      const request = {
-        model: profile.stages.analyze.model_id,
-        messages: [{ role: 'system', content: discoveryRules }, userMessage],
-        tools: [
-          {
-            type: 'openrouter:web_search',
-            parameters: {
-              engine: 'exa',
-              mode: 'fast',
-              max_uses: discoverySearchLimit,
-              max_results: discoveryArticleLimit,
-              max_total_results: discoverySearchResultLimit,
-              max_characters: 1000,
-            },
-          },
-        ],
-        max_tool_calls: discoverySearchLimit,
-        // Some routes support tools but reject forced tool choice. Keep auto
-        // portable; parseDiscoveryResponse still requires search evidence.
-        tool_choice: 'auto',
-        response_format: {
-          type: 'json_schema',
-          json_schema: {
-            name: 'source_discovery',
-            strict: true,
-            schema: portableJsonSchema(discoveryJsonSchema),
-          },
-        },
-        // Endpoint-level strict output support varies. Repair syntax upstream
-        // within this request; local schema and search evidence checks still apply.
-        plugins: [{ id: 'response-healing' }],
-        max_tokens: discoveryOutputTokens,
-        stream: false,
-      };
-      if (Buffer.byteLength(JSON.stringify(request), 'utf8') > discoveryRequestByteLimit)
-        throw new Error('discovery_input_too_large');
+      const prepare = prepareDiscoveryRequests(input, model, input.config.discovery, window);
       const options = await openRouterOptions(
         connection.base_url,
-        profile.stages.analyze.model_id,
+        model,
         transport,
         ['tools', 'structured'],
         { inputTokens: discoveryInputTokens, outputTokens: discoveryOutputTokens },
       );
-      const routedRequest = { ...request, ...options };
-      let serializedRequest = JSON.stringify(routedRequest);
-      if (Buffer.byteLength(serializedRequest, 'utf8') > discoveryRequestByteLimit)
-        throw new Error('discovery_input_too_large');
-      // Fit optional hints into the final wire envelope without displacing the search plan or exclusions.
-      const hints = input.registeredSources;
-      let sentHints: readonly DiscoverySourceHint[] = [];
-      for (let count = hints.length; count > 0; count--) {
-        userMessage.content = JSON.stringify({
-          ...searchInput,
-          registeredSources: hints.slice(0, count),
-        });
-        const candidate = JSON.stringify(routedRequest);
-        if (Buffer.byteLength(candidate, 'utf8') <= discoveryRequestByteLimit) {
-          serializedRequest = candidate;
-          sentHints = hints.slice(0, count);
-          break;
+      const toolChoice = await discoveryToolChoice(connection.base_url, model, transport);
+      if (controller.signal.aborted) throw new AiProbeError('timeout');
+      const requests = prepare(toolChoice, options ?? {});
+      const reserved = discoveryEstimate(input.access);
+      const fallbackEstimate =
+        generationCost(discoveryInputTokens, discoveryOutputTokens, connection.settings) +
+        searchMicrousd;
+
+      // One admission, identity and deadline cover both paths. Never replay a
+      // paid POST: a fallback sends a distinct, program-directed search instead.
+      const execute = async (payload: string, limit: number) => {
+        let amount: number | null = null;
+        let receipt: DiscoveryDiagnostics | undefined;
+        try {
+          const response = await transport(
+            `${connection.base_url.replace(/\/$/, '')}/chat/completions`,
+            { method: 'POST', body: payload },
+          );
+          amount = await readApiCostMicrousd(response, connection.base_url);
+          const body: unknown = await response.json();
+          receipt = { ...readDiscoveryDiagnostics(body, limit), toolChoice };
+          const result = parseDiscoveryResponse(
+            body,
+            input.config,
+            window,
+            input.knownUrls,
+            input.knownEvents,
+            limit,
+          );
+          return { ok: true as const, result, amount, receipt };
+        } catch (error) {
+          if (error instanceof AiProbeError && error.providerCostMicrousd != null)
+            amount = error.providerCostMicrousd;
+          return { ok: false as const, error, amount, receipt };
         }
-      }
-      const requestReceipt: DiscoveryRequestReceipt = {
-        skillVersion: discoverySkillVersion,
-        sites: [...new Set(sentHints.flatMap(({ hosts }) => hosts))],
       };
-      await input.beforeCall(requestReceipt);
+      await input.beforeCall(requests.requestReceipt);
       called = true;
-      // Raw compatible transport is intentional: SDK tool conversion must not strip the
-      // OpenRouter-owned server tool, annotations, search usage or account cost receipt.
-      const response = await transport(
-        `${connection.base_url.replace(/\/$/, '')}/chat/completions`,
-        { method: 'POST', body: serializedRequest },
-      );
-      cost = await readApiCostMicrousd(response, connection.base_url);
-      const body: unknown = await response.json();
-      diagnostics = readDiscoveryDiagnostics(body);
-      const result = parseDiscoveryResponse(
-        body,
-        input.config,
-        window,
-        input.knownUrls,
-        input.knownEvents,
-      );
+      let attempt = await execute(requests.first, discoveryToolSearchLimit);
+      cost = attempt.amount;
+      diagnostics = attempt.receipt;
+      let estimate = reserved;
+      if (!attempt.ok) {
+        const fallback = fallbackReceipt(attempt.error, toolChoice, diagnostics, cost);
+        if (!fallback) throw attempt.error;
+        const noResponse = { ...readDiscoveryDiagnostics(null), toolChoice };
+        delete noResponse.outputFormat;
+        delete noResponse.outputIssue;
+        diagnostics = { ...(diagnostics ?? noResponse), fallback };
+        estimate = (cost ?? 0) + fallbackEstimate;
+        if (!(await canPresearch(fallback, reserved - estimate, outOfTime, input.canRetry)))
+          throw attempt.error;
+
+        attempt = await execute(requests.fallback, 1);
+        if (attempt.ok) fallback.outcome = 'confirmed';
+        else if (attempt.error instanceof AiProbeError && attempt.error.httpStatus !== undefined)
+          fallback.secondHttpStatus = attempt.error.httpStatus;
+        diagnostics = { ...(attempt.receipt ?? noResponse), fallback };
+        // A missing second receipt is not a zero-cost search. Preserve the
+        // reservation on an unknown outcome and retain the first amount for audit.
+        if (attempt.amount !== null) cost = (cost ?? 0) + attempt.amount;
+        else if (
+          attempt.ok ||
+          !(attempt.error instanceof AiProbeError && confirmedRefusal(attempt.error))
+        )
+          cost = null;
+        if (!attempt.ok) throw attempt.error;
+      }
       return {
-        result,
-        requestReceipt,
-        diagnostics,
-        costMicrousd: cost ?? discoveryEstimate(input.access),
+        result: attempt.result,
+        requestReceipt: requests.requestReceipt,
+        diagnostics: diagnostics ?? attempt.receipt,
+        costMicrousd: cost ?? estimate,
         costSource: cost === null ? ('estimate' as const) : ('provider' as const),
       };
     } catch (error) {
-      if (called && error instanceof AiProbeError && error.providerCostMicrousd != null)
-        cost = error.providerCostMicrousd;
       const code =
         error instanceof Error &&
         [

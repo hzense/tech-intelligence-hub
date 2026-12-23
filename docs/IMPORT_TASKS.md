@@ -52,7 +52,7 @@
 
 `import-fetch.ts` 对每跳 HTTPS URL 检查 DNS 全部地址，拒绝私网／保留地址，固定 TLS 实际连接的解析结果；不传浏览器 Cookie、Authorization 或 AI 密钥。最多三次重定向、每跳 15 秒、实际响应 25 MiB，拒绝压缩响应及未支持 MIME。批次原件登记总量不超过 200 MiB（超限对象可能成为待清理孤儿，不隐式覆盖）。
 
-`import-parser-source.mjs` 在批准的干净 Sandbox 镜像中运行：`persistent:false`、`networkPolicy:deny-all`，只写入单份原件和解析源码，不注入数据库／AI 凭据，不在接收文档后联网安装依赖。镜像需 Python 3.11+ 和固定 `parser-requirements.txt`（pypdf 6.21.4）。运行时 CPU、内存、文件大小、ZIP 展开体积／压缩比、XML 实体、页数及输出片段均有限制。
+`import-parser-source.mjs` 在批准的干净 Sandbox 镜像中运行：`persistent:false`、`networkPolicy:deny-all`，只写入单份原件和解析源码，不注入数据库／AI 凭据，不在接收文档后联网安装依赖。镜像需 Python 3.11+ 和固定 `parser-requirements.txt`（pypdf 7.2.0）。运行时 CPU、内存、文件大小、ZIP 展开体积／压缩比、XML 实体、页数及输出片段均有限制。
 
 升级解析器前，先用新依赖构建干净的生产快照，用文本型 PDF 核实正文和页码。批次在创建时绑定快照和解析源码版本，所有资料格式都受影响。升级期间限制新增导入，让仍在执行的条目完成。对尚待上传的文件保留原件，便于切换后重新导入。
 
