@@ -21,6 +21,7 @@ import { InsightConclusions } from './insight-conclusions';
 import type { InsightReport } from '../lib/topic-insight-core';
 import {
   discoveryDiagnosticItems,
+  discoverySearchMessage,
   discoveryValidationItems,
 } from '../lib/source-discovery-diagnostics';
 import {
@@ -970,6 +971,13 @@ function AutomationRunRow({
       errors[row.error_code] ??
       row.error_code)
     : null;
+  const searchMessage =
+    row.snapshot.kind === 'source_collection' && detail?.error_code === row.error_code
+      ? discoverySearchMessage(
+          detail?.result?.discoveryDiagnostics,
+          row.error_code === 'discovery_search_unconfirmed',
+        )
+      : null;
   const status = runStatus(row);
   const statusLabel =
     row.snapshot.kind === 'source_collection'
@@ -1091,9 +1099,11 @@ function AutomationRunRow({
                     ? `当时任务预留：${formatBudgetMicrousd(detail.reserved_microusd)}，估算金额高于此值。`
                     : null}
                 </p>
-              ) : errorMessage ? (
+              ) : errorMessage &&
+                !(searchMessage && row.error_code === 'discovery_search_unconfirmed') ? (
                 <p>{errorMessage}</p>
               ) : null}
+              {searchMessage ? <p>{searchMessage}</p> : null}
               {row.snapshot.kind === 'topic_insight' &&
               row.status === 'completed' &&
               row.publication_status !== 'published' &&
@@ -1890,12 +1900,14 @@ export function AdminAutomation({
                 />
               </label>
               <p className={styles.full}>
-                每次采集累计最多 24 条搜索候选，从中选入最多 8
-                篇原文；数量为上限，合格后才生成／发布，所有领域由系统安排。
+                首轮由模型最多搜索 2 次，每次最多返回 8
+                条候选。若模型未搜索、未返回有效联网凭据或接口不支持强制搜索，
+                系统可在同一预算内改用 Exa 补搜 1 次，可能产生额外费用。每次采集最多选入 8
+                篇原文，合格后才生成／发布，所有领域由系统安排。
               </p>
               <p className={styles.full}>
-                每次最多搜索 3 次。每事件读取 1 篇首选原文，访问失败后最多依次尝试 2
-                篇同次检索的备用原文，成功即停止；不追加付费检索，也不重复创建该事件的生成任务。
+                每事件读取 1 篇首选原文，访问失败后最多依次尝试 2
+                篇同次检索的备用原文，成功即停止。切换备用原文时不追加付费检索，也不重复创建该事件的生成任务。
                 原文均不可用或没有新信息时不编造候选。采集、导入、生成分别遵守服务器配置的预算；
                 {localMode
                   ? localSchedulingAllowed

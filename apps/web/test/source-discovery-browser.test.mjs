@@ -232,7 +232,7 @@ test(
       await expect(page.getByText('无需指定领域或填写网址', { exact: false })).toBeVisible();
       await expect(page.getByRole('spinbutton', { name: '每次最多采集事件数量' })).toHaveValue('8');
       await expect(
-        page.getByText(/每次采集累计最多 24 条搜索候选，从中选入最多 8 篇原文/),
+        page.getByText(/首轮由模型最多搜索 2 次.*同一预算内改用 Exa 补搜 1 次.*最多选入 8 篇原文/),
       ).toBeVisible();
       await expect(page.getByText(/不追加付费检索，也不重复创建该事件的生成任务/)).toBeVisible();
       await expect(page.locator('textarea')).toHaveCount(0);
@@ -926,6 +926,7 @@ test(
       await page.getByRole('button', { name: '刷新列表', exact: true }).click();
       await readDetails();
       await expect(page.getByRole('cell', { name: '采集失败', exact: false })).toBeVisible();
+      await expect(page.getByText(/未返回有效联网凭据，无法确认是否执行搜索/)).toBeVisible();
       await expect(page.getByText('资料或候选登记未完成', { exact: false })).toHaveCount(0);
       await page.getByText('查看检索诊断（脱敏）', { exact: true }).click();
       await expect(page.getByText('搜索回执：供应商未返回搜索次数', { exact: true })).toBeVisible();
@@ -943,6 +944,30 @@ test(
       await expect(page.getByText('输出格式：', { exact: false })).toHaveCount(0);
       await expect(page.getByText('结构校验：', { exact: false })).toHaveCount(0);
       const discoveryDiagnostics = run.result.discoveryDiagnostics;
+      discoveryDiagnostics.toolChoice = 'auto';
+      discoveryDiagnostics.fallback = {
+        reason: 'zero_search',
+        outcome: 'failed',
+        firstSearchCountStatus: 'zero',
+        firstCostMicrousd: 15000,
+        firstResponseId: 'gen-1790970220-EfGh01234567',
+        firstAnnotationCount: 0,
+        privateBody: 'must-not-display-private-first-response',
+      };
+      await page.getByRole('button', { name: '刷新列表', exact: true }).click();
+      await readDetails();
+      await expect(
+        page.getByText(/首轮模型未执行联网搜索.*Exa 预搜索，补搜未成功.*首轮费用 \$0\.015000/),
+      ).toBeVisible();
+      await expect(
+        page.getByText('首轮响应 ID：gen-1790970220-EfGh01234567', { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByText('Exa 预搜索回执：供应商未返回搜索次数', { exact: true }),
+      ).toBeVisible();
+      await expect(page.getByText(/must-not-display-private-first-response/)).toHaveCount(0);
+      delete discoveryDiagnostics.fallback;
+      delete discoveryDiagnostics.toolChoice;
       for (const [outputFormat, label] of [
         ['json', '输出格式：JSON'],
         ['json_fence', '输出格式：JSON 代码块'],
