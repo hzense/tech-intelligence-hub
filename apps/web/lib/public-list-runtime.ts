@@ -8,7 +8,7 @@ import {
   usesLiveSignalData,
 } from './seed-runtime';
 import { legacySignalPage, type SignalStreamAnchor } from './public-list-pagination';
-import { projectEditorialEntityLinks } from './editorial-entity-links';
+import { createResourceIndexCache } from './resource-index';
 import { unifiedSignalEnabled } from './unified-signal-mode';
 
 export async function getPublicSignalPage(anchor?: SignalStreamAnchor) {
@@ -19,18 +19,30 @@ export async function getPublicSignalPage(anchor?: SignalStreamAnchor) {
   return legacySignalPage(await getSignalEntries(), anchor);
 }
 
+export const getPublicResourceIndex = createResourceIndexCache();
+// The deployed Seed registry is static. Scope this stable catalog to the
+// unified index so legacy readers continue to resolve their own current data.
+let unifiedCatalog: ReturnType<typeof getResourceEntries> | undefined;
+export function getUnifiedResourceCatalog() {
+  return (unifiedCatalog ??= getResourceEntries());
+}
+
 export async function getPublicResourceDirectory() {
   const unified = unifiedSignalEnabled(process.env);
-  const [catalog, { taxonomy }, current] = await Promise.all([
-    getResourceEntries(),
+  const [catalog, { taxonomy }] = await Promise.all([
+    unified ? getUnifiedResourceCatalog() : getResourceEntries(),
     getSourceRegistryAndTaxonomy(),
-    unified
-      ? import('./server/unified-signals').then((reader) => reader.getUnifiedResourceRelations())
-      : getSignalEntries(),
   ]);
-  const relations = unified ? projectEditorialEntityLinks(current, catalog) : current;
-  const entities = buildPublicEntityDirectory(relations, catalog, new Date(), {
+  const live = usesLiveSignalData(process.env);
+  if (unified) {
+    const { withUnifiedPublicSnapshot } = await import('./server/unified-signals');
+    const { entities } = await withUnifiedPublicSnapshot((reader) =>
+      getPublicResourceIndex(reader, catalog),
+    );
+    return { entities, taxonomy, live };
+  }
+  const entities = buildPublicEntityDirectory(await getSignalEntries(), catalog, new Date(), {
     includeCooccurrences: false,
   });
-  return { entities, taxonomy, live: usesLiveSignalData(process.env) };
+  return { entities, taxonomy, live };
 }

@@ -61,7 +61,13 @@ test('metadata routes and custom 404 are available', async ({ page, request }) =
 
   const robotsResponse = await request.get('/robots.txt');
   expect(robotsResponse.ok()).toBeTruthy();
-  expect(await robotsResponse.text()).toContain('Sitemap: https://hzense.com/sitemap.xml');
+  const robots = await robotsResponse.text();
+  expect(robots).toContain('Sitemap: https://hzense.com/sitemap.xml');
+  expect(robots).toContain('User-Agent: GoogleOther\nUser-Agent: SemrushBot\nDisallow: /\n');
+  expect(robots).toContain(
+    'User-Agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/admin\nDisallow: /api/auth\n',
+  );
+  expect(robots).not.toContain('User-Agent: Googlebot');
 
   const response = await page.goto('/this-route-does-not-exist');
   expect(response?.status()).toBe(404);
@@ -74,6 +80,22 @@ test('baseline security headers are returned', async ({ request }) => {
   expect(response.headers()['x-frame-options']).toBe('DENY');
   expect(response.headers()['referrer-policy']).toBe('strict-origin-when-cross-origin');
   expect(response.headers()['permissions-policy']).toContain('camera=()');
+});
+
+test('only static branding is reusable while live content must be rechecked', async ({
+  request,
+}) => {
+  for (const asset of ['/hzense-logo.png', '/og.png']) {
+    const response = await request.head(asset);
+    expect(response.ok()).toBeTruthy();
+    expect(response.headers()['cache-control']).toBe('public, max-age=3600, must-revalidate');
+    expect(response.headers()['vercel-cdn-cache-control']).toBe(
+      'public, max-age=3600, must-revalidate',
+    );
+  }
+  const signals = await request.get('/signals');
+  expect(signals.ok()).toBeTruthy();
+  expect(signals.headers()['cache-control']).toContain('no-store');
 });
 
 test('legacy Insights index redirects to Topic insights', async ({ page }) => {
@@ -121,6 +143,10 @@ test('Signals show one chronological card stream with reachable detail pages', a
   page,
   request,
 }) => {
+  const speculativeRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.headers()['next-router-prefetch']) speculativeRequests.push(req.url());
+  });
   await page.goto('/signals');
   await expect(page).toHaveTitle('信号 · HZense');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('每一个变化，都有迹可循。');
@@ -164,6 +190,7 @@ test('Signals show one chronological card stream with reachable detail pages', a
     'href',
     'https://hzense.com' + detailHref,
   );
+  expect(speculativeRequests).toEqual([]);
 });
 
 async function disableWebGL(page: Page) {

@@ -14,15 +14,14 @@ async function read<T>(
   snapshot = false,
 ) {
   try {
-    // Readiness and content share one connection and one fresh ACL check. Nothing
-    // is retained after this operation, including successful role validation.
+    // Every operation gets one connection and a fresh ACL check. Neither the
+    // client nor the role validation can be retained by the resource index.
     return await withEditorialPublicReader(async (client) => {
-      const reader = createUnifiedSignalReader(client);
-      if (!snapshot) return operation(reader);
+      if (!snapshot) return operation(createUnifiedSignalReader(client));
       // All keyset batches in this request see the same public revisions.
       // The pool wrapper discards this connection on any error, rolling it back.
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', []);
-      const result = await operation(reader);
+      const result = await operation(createUnifiedSignalReader(client, { repeatableRead: true }));
       await client.query('COMMIT', []);
       return result;
     });
@@ -67,10 +66,6 @@ export async function getUnifiedSignalPage(
     return page;
   }, true);
 }
-export async function getUnifiedResourceRelations() {
-  await connection();
-  return read((reader) => reader.resourceRelations({ includeTitles: true }), true);
-}
 export async function getUnifiedSignalById(id: string) {
   await connection();
   return read((reader) => reader.byId(id));
@@ -79,7 +74,7 @@ export async function probeUnifiedSignals() {
   return read((reader) => reader.probe());
 }
 
-export async function withUnifiedRadarSnapshot<T>(
+export async function withUnifiedPublicSnapshot<T>(
   operation: (reader: ReturnType<typeof createUnifiedSignalReader>) => Promise<T>,
 ) {
   await connection();

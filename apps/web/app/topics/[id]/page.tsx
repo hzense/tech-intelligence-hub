@@ -86,7 +86,7 @@ export default async function TopicDetailPage({ params }: Props) {
     <SiteShell>
       <main className="article-main section-shell">
         <header className={styles.topicHero}>
-          <Link className={styles.backLink} href="/topics">
+          <Link prefetch={false} className={styles.backLink} href="/topics">
             ← 所有专题洞察
           </Link>
           <div className={styles.eyebrow}>持续跟踪 / 技术专题</div>
@@ -124,7 +124,7 @@ export default async function TopicDetailPage({ params }: Props) {
           {topicSignals.length ? (
             <div className={styles.signalLinks}>
               {topicSignals.slice(0, 12).map((signal) => (
-                <Link key={signal.id} href={`/signals/${signal.id}`}>
+                <Link prefetch={false} key={signal.id} href={`/signals/${signal.id}`}>
                   <time dateTime={signal.occurred_at}>
                     {formatZhDate(signal.occurred_at.slice(0, 10))}
                   </time>

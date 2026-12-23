@@ -1,10 +1,17 @@
 import 'server-only';
-import { getPublishedTopicInsight, getPublishedTopicInsights } from './automation-insights';
+import {
+  getPublishedTopicInsight,
+  getPublishedTopicInsights,
+  type PublishedTopicInsight,
+} from './automation-insights';
 import { createCurrentInsightValidator, currentInsight } from '../topic-insight-core';
 import type { SignalEntry } from '../public-signal-reader-core';
 
-export async function visibleTopicInsights(signals: SignalEntry[]) {
-  const rows = await getPublishedTopicInsights();
+export async function visibleTopicInsights(
+  signals: SignalEntry[],
+  selected?: PublishedTopicInsight[],
+) {
+  const rows = selected ?? (await getPublishedTopicInsights());
   if (!rows.length) return [];
   const validate = createCurrentInsightValidator(signals);
   return rows

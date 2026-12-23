@@ -44,7 +44,7 @@ export default async function InsightEdition({ params }: Props) {
     <SiteShell>
       <main className="article-main section-shell">
         <header className={styles.editionHero}>
-          <Link className={styles.backLink} href="/topics">
+          <Link prefetch={false} className={styles.backLink} href="/topics">
             ← 所有专题洞察
           </Link>
           <div className={styles.eyebrow}>HZENSE / 深度报告</div>

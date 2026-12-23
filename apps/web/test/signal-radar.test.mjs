@@ -445,7 +445,7 @@ test('homepage authority, redirect and navigation exclude retired report routes'
   const home = await read('../app/page.tsx');
   assert.match(home, /getPublicRadarModel/);
   const reader = await read('../lib/server/public-radar.ts');
-  assert.match(reader, /withUnifiedRadarSnapshot/);
+  assert.match(reader, /withUnifiedPublicSnapshot/);
   assert.match(reader, /buildRadarOverview/);
   assert.match(reader, /getPublicExploration/);
   assert.match(home, /showFooter=\{false\}/);

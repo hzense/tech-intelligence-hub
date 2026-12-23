@@ -426,7 +426,11 @@ test(
     timeout: 60000,
   },
   async (t) => {
-    const fixture = await startFixture(dashboard());
+    const fixture = await startFixture(
+      dashboard({
+        vercelUsage: { status: 'unconfigured', snapshot: null, stale: false },
+      }),
+    );
     let browser;
     // Register before launch so launch failures still release the fixture;
     // close the client before waiting for its server connections to disappear.
@@ -448,6 +452,43 @@ test(
     await expect(page.getByRole('heading', { name: '运营仪表盘', level: 1 })).toBeVisible();
     await expect(page.getByRole('button', { name: '立即采样' })).toBeVisible();
     assert.deepEqual(fixture.requests, [], 'Opening the dashboard must not sample or poll');
+    const vercel = page.getByRole('region', { name: 'Vercel 用量' });
+    await vercel.getByText(/预览团队用量/).click();
+    const paste = vercel.getByLabel('Vercel CLI 用量 JSON');
+    await paste.fill('{}');
+    await vercel.getByRole('button', { name: '预览用量' }).click();
+    await expect(vercel.getByRole('status')).toContainText('请粘贴完整');
+    await paste.fill(
+      JSON.stringify({
+        plan: 'hobby',
+        context: 'example-team',
+        period: { from: '2026-02-14T08:00:00.000Z', to: '2026-03-16T08:00:00.001Z' },
+        allowances: [
+          ['cdn-requests', 'requests', 100, 125],
+          ['function-invocations', 'invocations', 0, 200],
+          ['fast-origin-transfer', 'GB', 0.001, 10],
+          ['active-cpu', 'hours', 5, 4],
+          ['provisioned-memory', 'GB Hrs', 1, 5],
+          ['fast-data-transfer', 'GB', 10, 100],
+        ].map(([product, unit, used, limit]) => ({
+          product,
+          unit,
+          used,
+          limit,
+          period: 'rolling_30_days',
+        })),
+      }),
+    );
+    await vercel.getByRole('button', { name: '预览用量' }).click();
+    await expect(vercel.getByRole('status')).toContainText('仅在当前页面预览');
+    await expect(vercel.locator('dt')).toHaveCount(6);
+    await expect(vercel.locator('dt').first()).toHaveText('函数活跃 CPU');
+    await expect(vercel).toContainText('已达上限 · 125%');
+    await expect(vercel).toContainText('预警 · 80%');
+    await expect(vercel.getByRole('link')).toHaveAttribute(
+      'href',
+      'https://vercel.com/example-team/~/usage',
+    );
     const aiCosts = page.getByRole('region', { name: 'AI 调用费用', exact: true });
     const generation = page.getByRole('region', { name: '信号生成统计' });
     await expect(generation.getByRole('link', { name: '查看生成任务' })).toHaveAttribute(

@@ -26,7 +26,12 @@ export function MobileNavigation() {
       <div className="mobile-menu" id="mobile-menu" hidden={!isOpen}>
         <nav className="mobile-menu-nav" aria-label="移动导航">
           {primaryNavigation.map((item) => (
-            <Link key={item.href} href={item.href} onClick={() => setIsOpen(false)}>
+            <Link
+              prefetch={false}
+              key={item.href}
+              href={item.href}
+              onClick={() => setIsOpen(false)}
+            >
               {item.label}
             </Link>
           ))}

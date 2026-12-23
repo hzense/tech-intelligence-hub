@@ -1,0 +1,62 @@
+name: Vercel Hobby usage sampling
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vercel-hobby-usage
+  cancel-in-progress: false
+
+jobs:
+  sample:
+    permissions: {}
+    if: github.ref == 'refs/heads/main' && vars.VERCEL_USAGE_MONITOR_ENABLED == 'true' && vars.HZENSE_VERCEL_TEAM_SLUG != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.19.0
+          package-manager-cache: false
+      - name: Install pinned Vercel CLI without credentials
+        run: npm install --prefix "$RUNNER_TEMP/usage-cli" --ignore-scripts --no-fund --no-audit vercel@69.8.0
+      - name: Read and normalize rolling team allowances
+        shell: bash
+        env:
+          TEAM: ${{ vars.HZENSE_VERCEL_TEAM_SLUG }}
+          VERCEL_TOKEN: ${{ secrets.HZENSE_VERCEL_USAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -n "$VERCEL_TOKEN" && "$TEAM" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]
+          "$RUNNER_TEMP/usage-cli/node_modules/.bin/vercel" billing usage \
+            --non-interactive --scope "$TEAM" --json \
+            | env -u VERCEL_TOKEN jq -e '
+                select(.context == env.TEAM and .plan == "hobby") |
+                {context, plan, period: (.period | {from,to}), allowances: [
+                  .allowances[] | select(.product | IN("active-cpu","cdn-requests","fast-origin-transfer","function-invocations","provisioned-memory","fast-data-transfer")) |
+                  {product,period,unit,limit,used}
+                ]}' > "$RUNNER_TEMP/usage.json"
+      - name: Send only the six allowances to the protected endpoint
+        shell: bash
+        env:
+          SECRET: ${{ secrets.HZENSE_VERCEL_USAGE_CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export LC_ALL=C
+          [[ ${#SECRET} -ge 32 && ${#SECRET} -le 512 && "$SECRET" =~ ^[[:graph:]]+$ ]]
+          trap 'rm -f "$RUNNER_TEMP/usage-auth" "$RUNNER_TEMP/usage.json"' EXIT
+          printf 'Authorization: Bearer %s\n' "$SECRET" > "$RUNNER_TEMP/usage-auth"
+          unset SECRET
+          status="$(curl --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 --connect-timeout 5 \
+            --header "@$RUNNER_TEMP/usage-auth" --header 'Content-Type: application/json' \
+            --data-binary "@$RUNNER_TEMP/usage.json" --output /dev/null --write-out '%{http_code}' \
+            'https://hzense.com/api/internal/vercel-usage')"
+          [[ "$status" == '200' ]] || { echo "Vercel usage sampling failed (HTTP $status)." >&2; exit 1; }

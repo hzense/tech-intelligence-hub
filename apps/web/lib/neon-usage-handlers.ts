@@ -37,6 +37,19 @@ export function createNeonUsageAdminHandler<Session>(deps: Dependencies<Session>
   };
 }
 
+export function hasUsageAuthorization(request: Request, secret: string | undefined) {
+  const actual = request.headers.get('authorization') ?? '';
+  const expected = `Bearer ${secret ?? ''}`;
+  return (
+    !!secret &&
+    secret.length >= 32 &&
+    secret.length <= 512 &&
+    !/[^\x21-\x7e]/.test(secret) &&
+    Buffer.byteLength(actual) === Buffer.byteLength(expected) &&
+    timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
+  );
+}
+
 /** Separate scope from automation/AI cron secrets. Never accepts an arbitrary target or API key. */
 export function createNeonUsageScheduledHandler(deps: {
   secret(): string | undefined;
@@ -44,17 +57,7 @@ export function createNeonUsageScheduledHandler(deps: {
 }) {
   return async (request: Request) => {
     if (request.method !== 'POST') return importResponse({ error: 'method_not_allowed' }, 405);
-    const secret = deps.secret();
-    const actual = request.headers.get('authorization') ?? '';
-    const expected = `Bearer ${secret ?? ''}`;
-    if (
-      !secret ||
-      secret.length < 32 ||
-      secret.length > 512 ||
-      /[^\x21-\x7e]/.test(secret) ||
-      Buffer.byteLength(actual) !== Buffer.byteLength(expected) ||
-      !timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
-    )
+    if (!hasUsageAuthorization(request, deps.secret()))
       return importResponse({ error: 'unauthorized' }, 401);
     if (new URL(request.url).search) return importResponse({ error: 'invalid_request' }, 400);
     try {

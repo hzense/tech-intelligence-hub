@@ -29,6 +29,14 @@ export function projectEditorialEntityLinks<T extends SignalRelations>(
   signals: readonly T[],
   catalog: readonly EditorialEntityCatalogEntry[],
 ): T[] {
+  return signals.map(createEditorialEntityProjector(signals, catalog));
+}
+
+/** Build the identity lookup once, then apply it to any subset of the same snapshot. */
+export function createEditorialEntityProjector(
+  signals: readonly SignalRelations[],
+  catalog: readonly EditorialEntityCatalogEntry[],
+) {
   const index = new Map<string, Set<string>>();
   const add = (kind: EntityKind, id: string, names: readonly string[]) => {
     for (const name of names) {
@@ -75,7 +83,7 @@ export function projectEditorialEntityLinks<T extends SignalRelations>(
       add('organization', organization.id, [organization.name]);
     }
   }
-  return signals.map((signal) => {
+  return function project<T extends SignalRelations>(signal: T): T {
     if (!editorialBasis(signal)) return signal;
     // Explicit reviewed identity choices must survive an ambiguous name catalog.
     // Only the public reader can attach public_resources; name-only rows still
@@ -108,5 +116,5 @@ export function projectEditorialEntityLinks<T extends SignalRelations>(
     };
     publishedParticipants.set(projected, getPublishedParticipants(signal));
     return projected;
-  });
+  };
 }

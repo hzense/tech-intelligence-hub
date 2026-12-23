@@ -90,11 +90,16 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
         ) : query ? (
           <>
             <nav className="search-filters" aria-label="搜索结果类型">
-              <Link className={!selectedType ? 'active' : undefined} href={filterHref(query)}>
+              <Link
+                prefetch={false}
+                className={!selectedType ? 'active' : undefined}
+                href={filterHref(query)}
+              >
                 全部
               </Link>
               {visibleSearchTypes.map((type) => (
                 <Link
+                  prefetch={false}
                   className={selectedType === type ? 'active' : undefined}
                   href={filterHref(query, type)}
                   key={type}
@@ -111,7 +116,7 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
               <ol className="search-results" aria-label="搜索结果">
                 {results.map((result) => (
                   <li key={`${result.type}-${result.id}`}>
-                    <Link href={result.href}>
+                    <Link prefetch={false} href={result.href}>
                       <div className="search-result-meta">
                         <span>{searchTypeLabels[result.type]}</span>
                         {result.date ? (

@@ -10,8 +10,26 @@ import { readImportBytes } from './import-io.ts';
 
 export function createNeonUsageBlobStore(projectId: string, token: string): NeonUsageStore {
   if (!neonUsageProjectId(projectId)) throw new NeonUsageError('not_configured');
-  const path = `neon-usage/${projectId}/history-v1.json`;
-  const store: NeonUsageStore = {
+  return createPrivateUsageStore(
+    `neon-usage/${projectId}/history-v1.json`,
+    token,
+    neonUsageByteLimit,
+    (data) => parseNeonUsageHistory(data, projectId),
+  );
+}
+
+export interface PrivateUsageStore<T> {
+  read(): Promise<{ history: T; version: string } | null>;
+  compareAndSwap(history: T, version: string | null): Promise<boolean>;
+}
+
+export function createPrivateUsageStore<T>(
+  path: string,
+  token: string,
+  limit: number,
+  parse: (value: unknown) => T,
+) {
+  const store: PrivateUsageStore<T> = {
     async read() {
       try {
         const result = await get(path, {
@@ -24,9 +42,9 @@ export function createNeonUsageBlobStore(projectId: string, token: string): Neon
         if (!result) return null;
         if (result.statusCode !== 200 || !result.blob.etag)
           throw new NeonUsageError('storage_unavailable');
-        const bytes = await readImportBytes(result.stream, neonUsageByteLimit, 5_000);
+        const bytes = await readImportBytes(result.stream, limit, 5_000);
         return {
-          history: parseNeonUsageHistory(JSON.parse(bytes.toString('utf8')), projectId),
+          history: parse(JSON.parse(bytes.toString('utf8'))),
           version: result.blob.etag,
         };
       } catch (error) {
@@ -36,8 +54,7 @@ export function createNeonUsageBlobStore(projectId: string, token: string): Neon
     },
     async compareAndSwap(history, version) {
       const body = JSON.stringify(history);
-      if (Buffer.byteLength(body) > neonUsageByteLimit)
-        throw new NeonUsageError('storage_unavailable');
+      if (Buffer.byteLength(body) > limit) throw new NeonUsageError('storage_unavailable');
       try {
         await put(path, body, {
           token,

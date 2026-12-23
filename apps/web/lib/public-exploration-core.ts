@@ -276,6 +276,8 @@ export interface PublicEntitySummary<T extends SignalRelations = SignalEntry> {
   profile?: { introduction: string; sourceUrl: string; sourceUrls: string[] };
 }
 
+export const recentResourceWindowMs = 30 * 86_400_000;
+
 /** Shared event references are co-occurrence, not evidence of employment. */
 export function buildPublicEntityDirectory<T extends SignalRelations>(
   signals: readonly T[],
@@ -354,7 +356,7 @@ export function buildPublicEntityDirectory<T extends SignalRelations>(
       add(entity.id, entity.name, entity.type);
     }
   }
-  const cutoff = now.getTime() - 30 * 86_400_000;
+  const cutoff = now.getTime() - recentResourceWindowMs;
   const linkedSignals = new Map<string, Set<string>>();
   for (const signal of sorted) {
     const participants = publicSignalParticipants(signal);

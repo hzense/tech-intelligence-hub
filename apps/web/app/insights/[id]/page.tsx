@@ -62,7 +62,7 @@ export default async function InsightDetailPage({ params }: InsightDetailProps) 
     <SiteShell>
       <main className="article-main section-shell">
         <header className={pageStyles.editionHero}>
-          <Link className={pageStyles.backLink} href="/topics">
+          <Link prefetch={false} className={pageStyles.backLink} href="/topics">
             ← 所有专题洞察
           </Link>
           <p className={pageStyles.eyebrow}>HZENSE / 深度报告</p>
@@ -106,7 +106,9 @@ export default async function InsightDetailPage({ params }: InsightDetailProps) 
               <ul>
                 {evidence.map((signal) => (
                   <li key={signal.id}>
-                    <Link href={`/signals/${signal.id}`}>{signal.title} ↗</Link>
+                    <Link prefetch={false} href={`/signals/${signal.id}`}>
+                      {signal.title} ↗
+                    </Link>
                   </li>
                 ))}
               </ul>
