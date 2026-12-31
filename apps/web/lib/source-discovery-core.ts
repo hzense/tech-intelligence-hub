@@ -1,6 +1,7 @@
 import { validateImportManifest } from '../../../packages/ingestion/src/import-manifest.mjs';
 import type { AutomationConfig } from '../../../packages/database/src/automation-contract.mjs';
 import { specificEventHeadline } from './event-headline.ts';
+import { normalizeHost, siteDomain } from './public-source-article.ts';
 import { discoverySearchLimit, readDiscoveryDiagnostics } from './source-discovery-diagnostics.ts';
 import {
   decodeDiscoveryOutput,
@@ -78,6 +79,28 @@ export function discoveryWindow(config: AutomationConfig, now: string | Date) {
     windowEnd: end.toISOString(),
   };
 }
+// A publisher may deny access across all its subdomains. Use the existing
+// retry slots for distinct sites first, without dropping other cited reports.
+function prioritizeFallbacks(primary: DiscoverySource, reports: DiscoverySource[]) {
+  if (reports.length < 2) return reports;
+  const site = (source: DiscoverySource) => {
+    const host = normalizeHost(new URL(source.url).hostname);
+    return siteDomain(host) ?? host;
+  };
+  const seen = new Set([site(primary)]);
+  const independent: DiscoverySource[] = [];
+  const repeated: DiscoverySource[] = [];
+  for (const report of reports) {
+    const key = site(report);
+    if (seen.has(key)) repeated.push(report);
+    else {
+      seen.add(key);
+      independent.push(report);
+    }
+  }
+  return [...independent, ...repeated];
+}
+
 /** Search annotations are discovery evidence, never original text for Signal extraction. */
 export function parseDiscoveryResponse(
   body: unknown,
@@ -246,7 +269,10 @@ export function parseDiscoveryResponse(
     );
     // Every report has passed citation, date and URL checks. Keep all original
     // links in the receipt; the existing retry budget still permits two.
-    const linked = [...alternatives, ...event.slice(1).map((row) => row.source)];
+    const linked = prioritizeFallbacks(primary.source, [
+      ...alternatives,
+      ...event.slice(1).map((row) => row.source),
+    ]);
     return {
       ...primary.source,
       ...(supplied || linked.length

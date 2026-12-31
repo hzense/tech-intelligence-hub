@@ -499,6 +499,15 @@ test('source discovery orchestrates originals and private candidates without dro
     }
 
     f = fallbackFixture();
+    f.importErrors[itemIds[0]].fetch_diagnostic = { reason: 'encoding' };
+    await automationWorkflow('owner', 'run');
+    assert.deepEqual(f.importAttempts, itemIds.slice(0, 2));
+    assert.deepEqual(f.dispatched, [itemIds[1]]);
+    assert.equal(f.discoveries, 1);
+    assert.equal(f.run.result.queuedSources[0].originalUrl, primaryUrl);
+    assert.equal(f.run.result.sourceFailures[0].fetchDiagnostic.reason, 'encoding');
+
+    f = fallbackFixture();
     f.failedItems = [];
     await automationWorkflow('owner', 'run');
     assert.equal(createdImports(f).length, 1, 'an accessible original needs no fallback batch');
