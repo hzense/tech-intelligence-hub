@@ -62,7 +62,7 @@ test('only confirmed access failures admit a different source, not parser, polic
       true,
     );
   }
-  for (const reason of ['network', 'timeout']) {
+  for (const reason of ['network', 'timeout', 'encoding']) {
     assert.equal(canTrySourceFallback({ ...receipt, fetchDiagnostic: { reason } }), true);
   }
   for (const row of [

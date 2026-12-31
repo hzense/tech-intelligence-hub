@@ -94,5 +94,7 @@ export function canTrySourceFallback(failure: unknown): boolean {
   const diagnostic = readImportFetchDiagnostic(row.fetchDiagnostic);
   return diagnostic?.reason === 'http_status'
     ? [401, 403, 404, 410, 429, 500, 502, 503, 504].includes(diagnostic.status)
-    : diagnostic?.reason === 'timeout' || diagnostic?.reason === 'network';
+    : diagnostic?.reason === 'timeout' ||
+        diagnostic?.reason === 'network' ||
+        diagnostic?.reason === 'encoding';
 }

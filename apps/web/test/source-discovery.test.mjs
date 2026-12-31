@@ -1513,6 +1513,28 @@ test('a named organization in the headline can identify reprints without a model
   );
 });
 
+test('fallback slots prefer distinct sites over subdomains, keeping all cited reports', () => {
+  const title = 'Acme releases the Aurora X2 inference model';
+  const primary = { ...article('https://lab.co.uk/release'), title };
+  const mirror = { ...primary, url: 'https://news.lab.co.uk/release' };
+  const partner = { ...primary, url: 'https://partner.co.uk/release' };
+  const duplicateSite = { ...primary, url: 'https://press.partner.co.uk/release' };
+  const other = { ...primary, url: 'https://outlet.org/release' };
+  const result = parseDiscoveryResponse(
+    envelope(
+      [{ ...primary, alternatives: [mirror, partner] }, duplicateSite, other],
+      [primary, mirror, partner, duplicateSite, other].map((row) => row.url),
+    ),
+    config,
+    window,
+    [],
+  );
+  assert.deepEqual(result.articles, [
+    { ...primary, alternatives: [partner, other], additionalReports: [mirror, duplicateSite] },
+  ]);
+  assert.equal(result.alternativeValidation.acceptedCount, 2);
+});
+
 test('an independently cited fallback from a grouped report remains available', () => {
   const title = 'Acme releases the Aurora X2 inference model';
   const primary = { ...article('https://lab.org/release'), title };
