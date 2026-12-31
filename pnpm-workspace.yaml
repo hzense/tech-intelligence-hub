@@ -16,12 +16,11 @@ overrides:
   '@workflow/core>nanoid': '5.1.16'
   # Keep Workflow's devalue 5 API while applying serialization security fixes.
   '@workflow/core>devalue': '5.9.3'
-  # These consumers support minimatch 11's named APIs. 11.0.10 includes the
-  # compiler, escaping and matcher-cache fixes. Older ESLint uses the v3 API.
-  '@vercel/queue>minimatch': '11.0.10'
-  '@oclif/core>minimatch': '11.0.10'
-  'filelist>minimatch': '11.0.10'
-  'minimatch@>=11.0.0 <11.0.10': '11.0.10'
+  # Keep older ESLint on v3. Patch the v11 compiler and its glob cache.
+  '@vercel/queue>minimatch': '11.0.25'
+  '@oclif/core>minimatch': '11.0.25'
+  'filelist>minimatch': '11.0.25'
+  'minimatch@>=11.0.0 <11.0.25': '11.0.25'
   # minimatch 10 uses brace-expansion 5; patch its recursion/CPU DoS fixes only.
   'minimatch@10>brace-expansion': '5.0.12'
   # Preserve the source-map 1 API and patch indexed-map offset DoS.
@@ -34,7 +33,9 @@ overrides:
   'semver@7.7.4': '7.8.6'
   # gray-matter uses only js-yaml's library API, not its CLI. Omit the unused
   # argparse 1 -> sprintf-js chain (GHSA-hp3w-g68c-fv3c has no published fix).
-  'js-yaml@3.15.2>argparse': '-'
+  'js-yaml@3.15.3>argparse': '-'
+  'js-yaml@>=3.0.0 <3.15.3': '3.15.3'
+  'js-yaml@>=4.0.0 <4.3.3': '4.3.3'
 
 allowBuilds:
   '@swc/core': true

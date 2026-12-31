@@ -3,7 +3,7 @@ import {
   parseVercelUsage,
   staleVercelUsage,
   vercelUsageMetrics,
-  vercelUsageSize,
+  vercelUsagePasteSize,
   type VercelDashboard,
   type VercelUsage,
 } from '../lib/vercel-usage';
@@ -11,6 +11,8 @@ import controls from './admin-controls.module.css';
 import styles from './admin-neon-usage.module.css';
 
 const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 });
+const displayQuantity = (value: number) =>
+  value > 0 && value < 0.001 ? '<0.001' : number.format(value);
 const date = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Europe/Berlin',
   dateStyle: 'short',
@@ -38,7 +40,9 @@ export function AdminVercelUsage({
     try {
       sample = parseVercelUsage(JSON.parse(paste.current?.value ?? ''), Date.now());
     } catch {
-      setNote('请粘贴完整的 Hobby 近 30 天用量 JSON，核对六项额度、统计时间和单位。');
+      setNote(
+        '请粘贴完整的近 30 天用量 JSON，核对团队、时间和单位。支持 Hobby 额度及付费团队的美元计量。',
+      );
       return;
     }
     setBusy(true);
@@ -74,7 +78,11 @@ export function AdminVercelUsage({
         <div>
           <h2 id="usage-vercel-title">Vercel 用量</h2>
           <p className={styles.muted}>
-            Hobby · 团队近 30 天滚动额度
+            {snapshot?.plan === 'hobby'
+              ? 'Hobby · 团队近 30 天滚动额度'
+              : snapshot
+                ? '付费团队 · 近 30 天用量及折扣前费用'
+                : '团队近 30 天用量'}
             {snapshot &&
               ` · ${snapshot.context} · 截至 ${date.format(new Date(snapshot.period.to))}（柏林）`}
           </p>
@@ -101,7 +109,29 @@ export function AdminVercelUsage({
         <p className={styles.warning}>暂时无法读取 Vercel 记录，请稍后刷新。</p>
       )}
       {stale && <p className={styles.warning}>数据已超过 30 小时，请核对最新用量。</p>}
-      {snapshot ? (
+      {snapshot?.plan === 'paid' ? (
+        <>
+          <dl className={styles.allowances}>
+            {snapshot.services.map(({ product, quantity, included, cost }) => {
+              const [label, , unit] = vercelUsageMetrics[product];
+              return (
+                <div key={`${product}:${included}`}>
+                  <dt>
+                    {label} · {included ? '套餐内' : '按量'}
+                  </dt>
+                  <dd>
+                    {displayQuantity(quantity)} {unit}
+                  </dd>
+                  <dd>折扣前 {displayQuantity(cost)} USD</dd>
+                </div>
+              );
+            })}
+          </dl>
+          <p className={styles.sideNote}>
+            仅列出数据源返回的监控项，套餐内与按量用量分列。费用未扣减抵扣金与折扣，不代表最终账单。
+          </p>
+        </>
+      ) : snapshot ? (
         <dl className={styles.allowances}>
           {snapshot.allowances.map(({ product, used, limit }) => {
             const [label, , unit] = vercelUsageMetrics[product];
@@ -133,13 +163,17 @@ export function AdminVercelUsage({
         </p>
       )}
       <details className={styles.method}>
-        <summary>{persist ? '导入团队用量' : '预览团队用量'} · 达到 80% 时预警</summary>
+        <summary>
+          {persist ? '导入团队用量' : '预览团队用量'}
+          {snapshot?.plan === 'hobby' ? ' · 达到 80% 时预警' : ''}
+        </summary>
         <p>
           使用已登录的 Vercel CLI 获取团队数据。只粘贴 JSON 输出，请勿输入令牌。
           {!persist && '当前环境仅预览，不保存。'}
         </p>
         <code>
-          npx vercel@69.8.0 billing usage --scope {snapshot?.context ?? '<团队标识>'} --json
+          npx vercel@69.8.0 billing usage --scope {snapshot?.context ?? '<团队标识>'} --since 30d
+          --json
         </code>
         <form method="post" className={styles.usageImport} onSubmit={submit}>
           <textarea
@@ -149,7 +183,7 @@ export function AdminVercelUsage({
             placeholder="粘贴用量 JSON"
             required
             rows={3}
-            maxLength={vercelUsageSize}
+            maxLength={vercelUsagePasteSize}
             readOnly={busy}
             spellCheck={false}
           />

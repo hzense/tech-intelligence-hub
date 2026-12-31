@@ -24,6 +24,8 @@ export function vercelUsageStore() {
     !/^[\x21-\x7e]{1,2048}$/.test(token)
   )
     return null;
+  // Keep the original per-project, per-team key across plan changes so a later
+  // snapshot replaces the previous one using the same conditional write.
   const store = createPrivateUsageStore(
     `vercel-usage/${project}/${team}/hobby-v1.json`,
     token,
