@@ -1,4 +1,4 @@
-name: Vercel Hobby usage sampling
+name: Vercel team usage sampling
 
 on:
   schedule:
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   sample:
     permissions: {}
-    if: github.ref == 'refs/heads/main' && vars.VERCEL_USAGE_MONITOR_ENABLED == 'true' && vars.HZENSE_VERCEL_TEAM_SLUG != ''
+    if: github.ref == 'refs/heads/main' && vars.VERCEL_USAGE_MONITOR_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -26,7 +26,7 @@ jobs:
           package-manager-cache: false
       - name: Install pinned Vercel CLI without credentials
         run: npm install --prefix "$RUNNER_TEMP/usage-cli" --ignore-scripts --no-fund --no-audit vercel@69.8.0
-      - name: Read and normalize rolling team allowances
+      - name: Read and normalize rolling team usage
         shell: bash
         env:
           TEAM: ${{ vars.HZENSE_VERCEL_TEAM_SLUG }}
@@ -34,16 +34,24 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          [[ -n "$VERCEL_TOKEN" && "$TEAM" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]
+          [[ "$TEAM" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo 'Missing or invalid HZENSE_VERCEL_TEAM_SLUG.' >&2; exit 1; }
+          [[ -n "$VERCEL_TOKEN" ]] || { echo 'Missing HZENSE_VERCEL_USAGE_TOKEN.' >&2; exit 1; }
           "$RUNNER_TEMP/usage-cli/node_modules/.bin/vercel" billing usage \
-            --non-interactive --scope "$TEAM" --json \
+            --non-interactive --scope "$TEAM" --since 30d --json \
             | env -u VERCEL_TOKEN jq -e '
-                select(.context == env.TEAM and .plan == "hobby") |
-                {context, plan, period: (.period | {from,to}), allowances: [
-                  .allowances[] | select(.product | IN("active-cpu","cdn-requests","fast-origin-transfer","function-invocations","provisioned-memory","fast-data-transfer")) |
-                  {product,period,unit,limit,used}
-                ]}' > "$RUNNER_TEMP/usage.json"
-      - name: Send only the six allowances to the protected endpoint
+                def tracked: .product | IN("active-cpu","cdn-requests","fast-origin-transfer","function-invocations","provisioned-memory","fast-data-transfer");
+                select(.context == env.TEAM) |
+                {context, period: (.period | {from,to})} +
+                (if .plan == "hobby" and (has("services") or has("costUnit") | not) then
+                   {plan, allowances: [.allowances[] | select(tracked) | {product,period,unit,limit,used}]}
+                 elif (has("plan") or has("allowances") | not) and .costUnit == "USD"
+                    and (.totals.cost | type == "number") and (.services | type == "array") then
+                   {plan: "paid", costUnit, services: [
+                     .services[] | select(tracked) | {product,quantity,cost,included,category}
+                       + (if has("unit") then {unit} else {} end)
+                   ]}
+                 else error("Unsupported Vercel usage export") end)' > "$RUNNER_TEMP/usage.json"
+      - name: Send only the selected metrics to the protected endpoint
         shell: bash
         env:
           SECRET: ${{ secrets.HZENSE_VERCEL_USAGE_CRON_SECRET }}
@@ -51,7 +59,7 @@ jobs:
           set -euo pipefail
           umask 077
           export LC_ALL=C
-          [[ ${#SECRET} -ge 32 && ${#SECRET} -le 512 && "$SECRET" =~ ^[[:graph:]]+$ ]]
+          [[ ${#SECRET} -ge 32 && ${#SECRET} -le 512 && "$SECRET" =~ ^[[:graph:]]+$ ]] || { echo 'Missing or invalid HZENSE_VERCEL_USAGE_CRON_SECRET.' >&2; exit 1; }
           trap 'rm -f "$RUNNER_TEMP/usage-auth" "$RUNNER_TEMP/usage.json"' EXIT
           printf 'Authorization: Bearer %s\n' "$SECRET" > "$RUNNER_TEMP/usage-auth"
           unset SECRET
