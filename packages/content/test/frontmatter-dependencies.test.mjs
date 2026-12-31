@@ -7,8 +7,10 @@ import { expect, it } from 'vitest';
 
 it('keeps the YAML library but excludes its unused vulnerable CLI dependency chain', async () => {
   const lock = parse(await readFile(new URL('../../../pnpm-lock.yaml', import.meta.url), 'utf8'));
-  expect(lock.snapshots['js-yaml@3.15.2']).toBeDefined();
-  expect(lock.snapshots['js-yaml@3.15.2'].dependencies).not.toHaveProperty('argparse');
+  const matterVersion = lock.importers['packages/content'].dependencies['gray-matter'].version;
+  const yamlVersion = lock.snapshots[`gray-matter@${matterVersion}`].dependencies['js-yaml'];
+  expect(yamlVersion).toMatch(/^3\./);
+  expect(lock.snapshots[`js-yaml@${yamlVersion}`].dependencies).not.toHaveProperty('argparse');
   for (const section of ['packages', 'snapshots']) {
     expect(Object.keys(lock[section]).some((id) => id.startsWith('sprintf-js@'))).toBe(false);
     expect(lock[section]['source-map-js@1.2.1']).toBeUndefined();
