@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import {
   chmod,
@@ -45,6 +46,102 @@ function report() {
     })),
   };
 }
+
+// Paid CLI output has no plan marker; included and metered rows can share a slug.
+function paidReport() {
+  const { context, period } = report();
+  return {
+    context,
+    period,
+    costUnit: 'USD',
+    totals: { cost: 15.125 },
+    creditBalance: { private: 'never-store' },
+    services: [
+      {
+        product: 'active-cpu',
+        quantity: 1_800_000,
+        unit: 'millisecond',
+        cost: 0.125,
+        included: false,
+        category: 'usage',
+        name: 'never-store',
+      },
+      {
+        product: 'active-cpu',
+        quantity: 1,
+        unit: 'hour',
+        cost: 0,
+        included: true,
+        category: 'usage',
+      },
+      {
+        product: 'fast-data-transfer',
+        quantity: 2_000_000_000,
+        unit: 'byte',
+        cost: 0,
+        included: true,
+        category: 'usage',
+      },
+      { product: 'function-invocations', quantity: 35, cost: 0, included: true, category: 'usage' },
+      {
+        product: 'pro',
+        quantity: 1,
+        unit: 'licenses',
+        cost: 15,
+        included: false,
+        category: 'subscription',
+      },
+    ],
+  };
+}
+
+test('paid USD services retain actual units and costs without inventing Hobby limits or exposing the bill', () => {
+  const sample = parseVercelUsage(paidReport(), now);
+  assert.equal(sample.plan, 'paid');
+  assert.equal(sample.services.length, 4);
+  assert.deepEqual(
+    sample.services.map((r) => [r.product, r.included, r.quantity, r.unit, r.cost]),
+    [
+      ['active-cpu', false, 0.5, 'hours', 0.125],
+      ['active-cpu', true, 1, 'hours', 0],
+      ['fast-data-transfer', true, 2, 'GB', 0],
+      ['function-invocations', true, 35, 'invocations', 0],
+    ],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(sample),
+    /never-store|creditBalance|totals|allowances|limit|licenses/,
+  );
+  assert.deepEqual(parseVercelUsage(sample, now), sample);
+});
+
+test('rejects unknown, mixed, duplicate and unpriced paid reports', () => {
+  const base = paidReport();
+  for (const invalid of [
+    { plan: 'unknown' },
+    { totals: undefined },
+    { costUnit: 'managed_infrastructure_units' },
+    { allowances: [] },
+    { services: [] },
+    { services: [base.services.at(-1)] },
+    { services: [...base.services, base.services[0]] },
+    { period: { ...base.period, to: new Date(now + 86400_000).toISOString() } },
+  ])
+    assert.throws(() => parseVercelUsage({ ...base, ...invalid }, now));
+  for (const row of [
+    { unit: 'byte' },
+    { unit: '__proto__' },
+    { quantity: -1 },
+    { quantity: Infinity },
+    { included: 'false' },
+    { cost: null },
+    { cost: NaN },
+    { category: 'subscription' },
+  ])
+    assert.throws(() =>
+      parseVercelUsage({ ...base, services: [{ ...base.services[0], ...row }] }, now),
+    );
+});
 
 test('rolling team usage uses only official units and quantities, including zero and overages', () => {
   const snapshot = parseVercelUsage(report(), now);
@@ -182,9 +279,38 @@ test('opt-in Action separates credential scopes and never checks out code', asyn
   assert.deepEqual(Object.keys(steps[2].env), ['TEAM', 'VERCEL_TOKEN']);
   assert.doesNotMatch(steps[2].run, /--token\b/);
   assert.match(steps[2].run, /env -u VERCEL_TOKEN jq/);
+  assert.match(steps[2].run, /--since 30d/);
   assert.deepEqual(Object.keys(steps[3].env), ['SECRET']);
   assert.match(steps[2].run, /\.context == env\.TEAM/);
   assert.match(steps[3].run, /https:\/\/hzense\.com\/api\/internal\/vercel-usage/);
+});
+
+test('the actual Actions filter sends only the selected metrics for both plans', (t) => {
+  if (spawnSync('jq', ['--version']).error?.code === 'ENOENT') return t.skip('jq not installed');
+  return readFile(
+    new URL('../../../.github/workflows/vercel-usage.yml', import.meta.url),
+    'utf8',
+  ).then((text) => {
+    const step = parse(text).jobs.sample.steps[2];
+    const filter = step.run.match(/jq -e '([\s\S]+)' >/)[1];
+    const run = (data) =>
+      spawnSync('jq', ['-e', filter], {
+        input: JSON.stringify(data),
+        encoding: 'utf8',
+        env: { TEAM: 'example-team' },
+      });
+    for (const input of [report(), paidReport()]) {
+      const result = run(input);
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /never-store|creditBalance|totals|licenses/);
+      assert.deepEqual(
+        parseVercelUsage(JSON.parse(result.stdout), now),
+        parseVercelUsage(input, now),
+      );
+      assert.notEqual(run({ ...input, context: 'other-team' }).status, 0);
+    }
+    assert.notEqual(run({ ...paidReport(), costUnit: 'EUR' }).status, 0);
+  });
 });
 
 test('local dashboard only reads a private, bounded CLI export in local state', async (t) => {

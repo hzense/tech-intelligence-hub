@@ -148,6 +148,39 @@ test('generation statistics keep unavailable publication counts distinct from ze
   assert.match(render(dashboard({ configured: false })), /累计生成候选<\/dt><dd>78<\/dd>/);
 });
 
+test('paid Vercel usage shows metered charges, not Hobby progress or unreported usage', () => {
+  const html = render(
+    dashboard({
+      vercelUsage: {
+        status: 'ready',
+        stale: false,
+        snapshot: {
+          plan: 'paid',
+          context: 'example-team',
+          period: { from: '2026-02-14T08:00:00.000Z', to: '2026-03-16T08:00:00.001Z' },
+          costUnit: 'USD',
+          services: [
+            {
+              product: 'active-cpu',
+              unit: 'hours',
+              quantity: 0.125,
+              included: false,
+              cost: 0.0004,
+              category: 'usage',
+            },
+          ],
+        },
+      },
+    }),
+  );
+  const section = html.slice(html.indexOf('id="usage-vercel-title"')).split('</section>')[0];
+  assert.match(section, /付费团队/);
+  assert.match(section, /函数活跃 CPU · 按量/);
+  assert.match(section, /0\.125 小时/);
+  assert.match(section, /折扣前 &lt;0\.001 USD/);
+  assert.doesNotMatch(section, /Hobby|80%|CDN 请求|已达上限/);
+});
+
 test('usage dashboard distinguishes missing data, partial estimates, and observed zero', () => {
   const html = render(dashboard());
   assert.match(html, /<h1>运营仪表盘<\/h1>/);
